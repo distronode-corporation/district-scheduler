@@ -4,16 +4,12 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
-
-	type AuthStatus = {
-		claimed: boolean;
-		email_login: boolean;
-		providers: string[];
-		smtp_configured: boolean;
-		demo_mode: boolean;
-	};
+	import { loadAuthStatus, type AuthStatus } from '$lib/auth-status';
 
 	let status = $state<AuthStatus | null>(null);
+	// Set when the status call answered with no usable status, so the page shows
+	// why instead of staying on "Loading…" (#92).
+	let statusProblem = $state<'no_workspace' | 'error' | null>(null);
 	let email = $state('');
 	let password = $state('');
 	let submitting = $state(false);
@@ -38,16 +34,18 @@
 	const oauthError = $derived(errorKey ? (oauthErrorMessages[errorKey] ?? 'An error occurred. Please try again.') : '');
 
 	onMount(async () => {
-		const res = await fetch('/v1/auth/status');
-		if (res.ok) {
-			status = await res.json();
-			if (!status?.claimed) {
-				window.location.href = '/admin/claim';
-				return;
-			}
-			if (status?.demo_mode) {
-				window.location.href = '/v1/demo/enter';
-			}
+		const result = await loadAuthStatus();
+		if (result.kind !== 'ok') {
+			statusProblem = result.kind;
+			return;
+		}
+		status = result.status;
+		if (!status.claimed) {
+			window.location.href = '/admin/claim';
+			return;
+		}
+		if (status.demo_mode) {
+			window.location.href = '/v1/demo/enter';
 		}
 	});
 
@@ -128,7 +126,15 @@
 			<div class="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{loginError}</div>
 		{/if}
 
-		{#if status === null || status.demo_mode}
+		{#if statusProblem === 'no_workspace'}
+			<div class="text-center text-sm text-muted-foreground" role="alert">
+				There is no workspace at this address. Check the link you were given, or ask your workspace admin for its address.
+			</div>
+		{:else if statusProblem === 'error'}
+			<div class="text-center text-sm text-destructive" role="alert">
+				Could not load the sign-in options. Please reload the page to try again.
+			</div>
+		{:else if status === null || status.demo_mode}
 			<div class="text-center text-sm text-muted-foreground">
 				{status?.demo_mode ? 'Entering demo…' : 'Loading…'}
 			</div>
