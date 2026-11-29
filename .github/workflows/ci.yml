@@ -37,6 +37,17 @@ jobs:
         working-directory: frontend
         run: pnpm check
 
+      # The frontend tests run in a real headless Chromium (vitest browser mode,
+      # frontend/vitest.config.ts), so the browser comes from the locked
+      # Playwright version first.
+      - name: Install the browser for the frontend tests
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: pnpm exec vitest run
+
       - name: Build frontend (required by the Go embed)
         working-directory: frontend
         run: pnpm build
