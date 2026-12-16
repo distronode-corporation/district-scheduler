@@ -11,6 +11,7 @@ import (
 	"github.com/calnode/calnode/internal/caldav"
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/calendar/microsoft"
+	"github.com/calnode/calnode/internal/gcal"
 )
 
 // stateSep separates the fields inside the (encrypted) OAuth state, so the shared
@@ -325,7 +326,16 @@ func (h *Handler) CalendarCallback(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, microsoft.ErrNoAccountIdentity) {
 				reason = reasonNoAccountIdentity
 			}
+			// Unticking a scope on Google's consent screen is a partial denial, and the
+			// console already has copy for a denial.
+			if errors.Is(err, gcal.ErrScopesNotGranted) {
+				reason = reasonProviderDenied
+			}
 			h.finishReturnTo(w, r, returnTo, "calendar=error&reason="+reason)
+			return
+		}
+		if errors.Is(err, gcal.ErrScopesNotGranted) {
+			h.writeError(w, http.StatusBadRequest, "Google Calendar was connected without every permission it asks for: connect again and leave all the Calendar permissions ticked")
 			return
 		}
 		if errors.Is(err, microsoft.ErrNoAccountIdentity) {

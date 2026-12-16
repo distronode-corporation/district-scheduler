@@ -9,10 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -45,6 +47,63 @@ type Client struct {
 	apiBase string // base URL for Calendar API; overridable in tests
 }
 
+// Scopes is the narrowest set that covers every Calendar API call this package makes,
+// per the method reference pages (developers.google.com/workspace/calendar/api/v3/reference):
+//
+//	calendar.events                 events.insert/patch/delete on the destination calendar,
+//	                                which may be a shared calendar the host can write but
+//	                                does not own (accessRole "writer"), so not .events.owned
+//	calendar.events.freebusy        freeBusy.query across every selected calendar the host
+//	                                can see, including other people's (calendar.events does
+//	                                not authorize freeBusy.query)
+//	calendar.calendarlist.readonly  calendarList.list (the picker) and calendarList.get
+//	                                ("primary", whose id is the account email)
+//
+// ⛔ Adding a call means checking its reference page first: the full "calendar" scope this
+// replaced lets the app share and permanently delete every calendar the user can access,
+// and every scope here must also be declared on the Google consent screen.
+var Scopes = []string{
+	"https://www.googleapis.com/auth/calendar.events",
+	"https://www.googleapis.com/auth/calendar.events.freebusy",
+	"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+}
+
+// fullCalendarScope is the broad scope Scopes replaced. A grant that names it covers every
+// call the narrow three do, so missingScopes accepts it in their place.
+const fullCalendarScope = "https://www.googleapis.com/auth/calendar"
+
+// ErrScopesNotGranted is returned by Exchange when the person unticked one of Scopes on
+// Google's consent screen. Google lets a user grant each requested scope separately, so a
+// token can come back able to list calendars but not read free/busy or write events; saving
+// it would report a connection that cannot do its job, and could replace a working one for
+// the same account.
+var ErrScopesNotGranted = errors.New("gcal: not every requested Calendar scope was granted")
+
+// missingScopes returns the members of Scopes the token response did not grant. Google
+// documents "scope" as the granted set and says an app must check it; a response without
+// one says nothing either way and is accepted, which is what every connection did before
+// this check.
+func missingScopes(tok *oauth2.Token) []string {
+	granted, _ := tok.Extra("scope").(string)
+	if granted == "" {
+		return nil
+	}
+	have := make(map[string]bool)
+	for _, s := range strings.Fields(granted) {
+		have[s] = true
+	}
+	if have[fullCalendarScope] {
+		return nil
+	}
+	var missing []string
+	for _, s := range Scopes {
+		if !have[s] {
+			missing = append(missing, s)
+		}
+	}
+	return missing
+}
+
 // New creates a Client. encKeyHex is the 64-char hex AES-256 encryption key.
 func New(db *db.DB, clientID, clientSecret, redirectURL, encKeyHex string) (*Client, error) {
 	b, err := hex.DecodeString(encKeyHex)
@@ -59,7 +118,7 @@ func New(db *db.DB, clientID, clientSecret, redirectURL, encKeyHex string) (*Cli
 			ClientSecret: clientSecret,
 			Endpoint:     google.Endpoint,
 			RedirectURL:  redirectURL,
-			Scopes:       []string{"https://www.googleapis.com/auth/calendar"},
+			Scopes:       Scopes,
 		},
 		key:     key,
 		db:      db,
@@ -96,6 +155,9 @@ func (c *Client) Exchange(ctx context.Context, userID, code, calendarID string) 
 	if err != nil {
 		return fmt.Errorf("gcal: token exchange: %w", err)
 	}
+	if missing := missingScopes(tok); len(missing) > 0 {
+		return fmt.Errorf("%w: missing %s", ErrScopesNotGranted, strings.Join(missing, " "))
+	}
 	if calendarID == "" {
 		calendarID = "primary"
 	}
@@ -103,12 +165,15 @@ func (c *Client) Exchange(ctx context.Context, userID, code, calendarID string) 
 	return c.saveToken(ctx, userID, calendarID, email, tok)
 }
 
-// fetchAccountEmail returns the connected account's email — the primary calendar's id is the
-// account email. Best-effort: returns "" on any error (the connection still works; only
-// dedup/display degrade). Avoids needing extra OAuth scopes.
+// fetchAccountEmail returns the connected account's email: the id of the "primary" entry in
+// the account's calendar list is the account email. calendarList.get rather than
+// calendars.get, because calendar.calendarlist.readonly (already needed for the picker)
+// authorizes it and calendars.get would need a further calendars.readonly scope.
+// Best-effort: returns "" on any error (the connection still works; only dedup/display
+// degrade).
 func (c *Client) fetchAccountEmail(ctx context.Context, tok *oauth2.Token) string {
 	hc := oauth2.NewClient(ctx, c.config.TokenSource(ctx, tok))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase+"/calendars/primary", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase+"/users/me/calendarList/primary", nil)
 	if err != nil {
 		return ""
 	}

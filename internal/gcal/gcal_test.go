@@ -2,6 +2,11 @@ package gcal
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -393,5 +398,111 @@ func TestAuthURL_containsExpectedParams(t *testing.T) {
 	}
 	if !strings.Contains(u, "offline") {
 		t.Errorf("AuthURL %q missing access_type=offline", u)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Scopes — the consent-screen contract
+// ---------------------------------------------------------------------------
+
+// The consent URL asks for exactly the three narrow scopes and never the full "calendar"
+// scope. A new Calendar API call that needs more must change this pin, the Scopes comment
+// and the Google consent screen together.
+func TestAuthURL_requestsOnlyNarrowScopes(t *testing.T) {
+	c := newTestClient(t)
+	u, err := url.Parse(c.AuthURL("state"))
+	if err != nil {
+		t.Fatalf("parse AuthURL: %v", err)
+	}
+	got := strings.Fields(u.Query().Get("scope"))
+	want := []string{
+		"https://www.googleapis.com/auth/calendar.events",
+		"https://www.googleapis.com/auth/calendar.events.freebusy",
+		"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("scope = %q, want %q", got, want)
+	}
+}
+
+// The account email comes from calendarList.get("primary"), which the calendarlist
+// scope authorizes; calendars.get would need calendars.readonly, which is not requested.
+func TestFetchAccountEmail_readsCalendarListPrimary(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"host@example.com","primary":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t)
+	c.apiBase = srv.URL
+	tok := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(time.Hour)}
+	if got := c.fetchAccountEmail(context.Background(), tok); got != "host@example.com" {
+		t.Fatalf("fetchAccountEmail = %q, want host@example.com", got)
+	}
+	if gotPath != "/users/me/calendarList/primary" {
+		t.Fatalf("path = %q, want /users/me/calendarList/primary", gotPath)
+	}
+}
+
+// Google's consent screen lets the person untick any one of several requested scopes. A
+// token that came back without all three must not be saved as a working connection; one
+// that names them all, or the full scope they replaced, or no scope field at all (which
+// says nothing either way), is saved as before.
+func TestExchange_refusesAPartialGrant(t *testing.T) {
+	cases := []struct {
+		name    string
+		scope   string // "" omits the field from the token response
+		wantErr bool
+	}{
+		{"all three", strings.Join(Scopes, " "), false},
+		{"free/busy unticked", Scopes[0] + " " + Scopes[2], true},
+		{"events unticked", Scopes[1] + " " + Scopes[2], true},
+		{"only the picker", Scopes[2], true},
+		{"the full scope they replaced", "https://www.googleapis.com/auth/calendar", false},
+		{"no scope field", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/token" {
+					body := map[string]any{"access_token": "a", "refresh_token": "r", "token_type": "Bearer", "expires_in": 3600}
+					if tc.scope != "" {
+						body["scope"] = tc.scope
+					}
+					_ = json.NewEncoder(w).Encode(body)
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":"host@example.com","primary":true}`))
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestClient(t)
+			c.config.Endpoint.TokenURL = srv.URL + "/token"
+			c.apiBase = srv.URL
+			seedUser(t, c.db, "user-1")
+
+			err := c.Exchange(context.Background(), "user-1", "code", "primary")
+			connected, cErr := c.Connected(context.Background(), "user-1")
+			if cErr != nil {
+				t.Fatalf("Connected: %v", cErr)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrScopesNotGranted) {
+					t.Fatalf("Exchange err = %v; want ErrScopesNotGranted", err)
+				}
+				if connected {
+					t.Fatal("a partial grant was saved as a connection")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Exchange: %v", err)
+			}
+			if !connected {
+				t.Fatal("a full grant was not saved")
+			}
+		})
 	}
 }
