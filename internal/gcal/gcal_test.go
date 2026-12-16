@@ -2,6 +2,8 @@ package gcal
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -441,5 +443,66 @@ func TestFetchAccountEmail_readsCalendarListPrimary(t *testing.T) {
 	}
 	if gotPath != "/users/me/calendarList/primary" {
 		t.Fatalf("path = %q, want /users/me/calendarList/primary", gotPath)
+	}
+}
+
+// Google's consent screen lets the person untick any one of several requested scopes. A
+// token that came back without all three must not be saved as a working connection; one
+// that names them all, or the full scope they replaced, or no scope field at all (which
+// says nothing either way), is saved as before.
+func TestExchange_refusesAPartialGrant(t *testing.T) {
+	cases := []struct {
+		name    string
+		scope   string // "" omits the field from the token response
+		wantErr bool
+	}{
+		{"all three", strings.Join(Scopes, " "), false},
+		{"free/busy unticked", Scopes[0] + " " + Scopes[2], true},
+		{"events unticked", Scopes[1] + " " + Scopes[2], true},
+		{"only the picker", Scopes[2], true},
+		{"the full scope they replaced", "https://www.googleapis.com/auth/calendar", false},
+		{"no scope field", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/token" {
+					body := map[string]any{"access_token": "a", "refresh_token": "r", "token_type": "Bearer", "expires_in": 3600}
+					if tc.scope != "" {
+						body["scope"] = tc.scope
+					}
+					_ = json.NewEncoder(w).Encode(body)
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":"host@example.com","primary":true}`))
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestClient(t)
+			c.config.Endpoint.TokenURL = srv.URL + "/token"
+			c.apiBase = srv.URL
+			seedUser(t, c.db, "user-1")
+
+			err := c.Exchange(context.Background(), "user-1", "code", "primary")
+			connected, cErr := c.Connected(context.Background(), "user-1")
+			if cErr != nil {
+				t.Fatalf("Connected: %v", cErr)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrScopesNotGranted) {
+					t.Fatalf("Exchange err = %v; want ErrScopesNotGranted", err)
+				}
+				if connected {
+					t.Fatal("a partial grant was saved as a connection")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Exchange: %v", err)
+			}
+			if !connected {
+				t.Fatal("a full grant was not saved")
+			}
+		})
 	}
 }

@@ -9,10 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -66,6 +68,42 @@ var Scopes = []string{
 	"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 }
 
+// fullCalendarScope is the broad scope Scopes replaced. A grant that names it covers every
+// call the narrow three do, so missingScopes accepts it in their place.
+const fullCalendarScope = "https://www.googleapis.com/auth/calendar"
+
+// ErrScopesNotGranted is returned by Exchange when the person unticked one of Scopes on
+// Google's consent screen. Google lets a user grant each requested scope separately, so a
+// token can come back able to list calendars but not read free/busy or write events; saving
+// it would report a connection that cannot do its job, and could replace a working one for
+// the same account.
+var ErrScopesNotGranted = errors.New("gcal: not every requested Calendar scope was granted")
+
+// missingScopes returns the members of Scopes the token response did not grant. Google
+// documents "scope" as the granted set and says an app must check it; a response without
+// one says nothing either way and is accepted, which is what every connection did before
+// this check.
+func missingScopes(tok *oauth2.Token) []string {
+	granted, _ := tok.Extra("scope").(string)
+	if granted == "" {
+		return nil
+	}
+	have := make(map[string]bool)
+	for _, s := range strings.Fields(granted) {
+		have[s] = true
+	}
+	if have[fullCalendarScope] {
+		return nil
+	}
+	var missing []string
+	for _, s := range Scopes {
+		if !have[s] {
+			missing = append(missing, s)
+		}
+	}
+	return missing
+}
+
 // New creates a Client. encKeyHex is the 64-char hex AES-256 encryption key.
 func New(db *db.DB, clientID, clientSecret, redirectURL, encKeyHex string) (*Client, error) {
 	b, err := hex.DecodeString(encKeyHex)
@@ -116,6 +154,9 @@ func (c *Client) Exchange(ctx context.Context, userID, code, calendarID string) 
 	tok, err := c.config.Exchange(ctx, code)
 	if err != nil {
 		return fmt.Errorf("gcal: token exchange: %w", err)
+	}
+	if missing := missingScopes(tok); len(missing) > 0 {
+		return fmt.Errorf("%w: missing %s", ErrScopesNotGranted, strings.Join(missing, " "))
 	}
 	if calendarID == "" {
 		calendarID = "primary"

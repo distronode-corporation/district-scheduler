@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtest"
+	"github.com/calnode/calnode/internal/gcal"
 )
 
 // The `return_to` half of the calendar OAuth round trip.
@@ -459,6 +461,14 @@ func TestCalendarCallback_returnTo_everyFailureCarriesItsReason(t *testing.T) {
 		}
 	})
 
+	// Unticking one of the Google Calendar scopes is a partial denial.
+	t.Run("scopes not granted is a denial", func(t *testing.T) {
+		h, stub := newReturnToHandler(t, testConsoleOrigin)
+		stub.exchangeErr = fmt.Errorf("%w: missing x", gcal.ErrScopesNotGranted)
+		rec := callback(h, "?code=abc&state="+url.QueryEscape(mintState(t, stub, "user-1", returnTo)))
+		wantRedirect(t, rec, returnTo+"?calendar=error&reason=provider_denied")
+	})
+
 	// A state that decrypts but names nobody. The return_to in it is still trustworthy —
 	// it came out of the ciphertext — so the person goes home with a reason rather than
 	// looking at a JSON body on an OAuth callback URL.
@@ -629,6 +639,18 @@ func TestCalendarCallback_noReturnTo_withAValidState(t *testing.T) {
 		}
 		if got := errorBody(t, rec); got != "internal error" {
 			t.Errorf("error = %q; want %q", got, "internal error")
+		}
+	})
+
+	t.Run("a partial Google grant is a 400 that says what to do", func(t *testing.T) {
+		h, stub := newReturnToHandler(t, testConsoleOrigin)
+		stub.exchangeErr = fmt.Errorf("%w: missing x", gcal.ErrScopesNotGranted)
+		rec := callback(h, "?code=abc&state="+url.QueryEscape(mintState(t, stub, "user-1", "")))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d; want 400", rec.Code)
+		}
+		if got := errorBody(t, rec); !strings.Contains(got, "leave all the Calendar permissions ticked") {
+			t.Errorf("error = %q; want the reconnect instruction", got)
 		}
 	})
 
