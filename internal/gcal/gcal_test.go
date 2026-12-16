@@ -2,6 +2,9 @@ package gcal
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -393,5 +396,50 @@ func TestAuthURL_containsExpectedParams(t *testing.T) {
 	}
 	if !strings.Contains(u, "offline") {
 		t.Errorf("AuthURL %q missing access_type=offline", u)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Scopes — the consent-screen contract
+// ---------------------------------------------------------------------------
+
+// The consent URL asks for exactly the three narrow scopes and never the full "calendar"
+// scope. A new Calendar API call that needs more must change this pin, the Scopes comment
+// and the Google consent screen together.
+func TestAuthURL_requestsOnlyNarrowScopes(t *testing.T) {
+	c := newTestClient(t)
+	u, err := url.Parse(c.AuthURL("state"))
+	if err != nil {
+		t.Fatalf("parse AuthURL: %v", err)
+	}
+	got := strings.Fields(u.Query().Get("scope"))
+	want := []string{
+		"https://www.googleapis.com/auth/calendar.events",
+		"https://www.googleapis.com/auth/calendar.events.freebusy",
+		"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("scope = %q, want %q", got, want)
+	}
+}
+
+// The account email comes from calendarList.get("primary"), which the calendarlist
+// scope authorizes; calendars.get would need calendars.readonly, which is not requested.
+func TestFetchAccountEmail_readsCalendarListPrimary(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"host@example.com","primary":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t)
+	c.apiBase = srv.URL
+	tok := &oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(time.Hour)}
+	if got := c.fetchAccountEmail(context.Background(), tok); got != "host@example.com" {
+		t.Fatalf("fetchAccountEmail = %q, want host@example.com", got)
+	}
+	if gotPath != "/users/me/calendarList/primary" {
+		t.Fatalf("path = %q, want /users/me/calendarList/primary", gotPath)
 	}
 }
