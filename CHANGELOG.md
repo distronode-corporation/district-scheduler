@@ -227,8 +227,17 @@ both dialects.
   decoder runs), GO-2026-5932 (`x/crypto/openpgp`, never imported; govulncheck reports no
   reachable symbol) at the root, and GHSA-gcqx-w48m-w2h4 (`deepmerge` 4.3.1, reached only
   through `@sveltejs/vite-plugin-svelte` at build time; no fixed release) in `frontend/`.
-- **Go toolchain 1.27.4** (`toolchain` in `go.mod`, and the `golang:1.27.4-alpine` builder
-  in both Dockerfiles, pinned by digest). Go 1.27.3's `net/http` carries GO-2026-6859 (an
+- **Go toolchain 1.27.5** (`toolchain` in `go.mod`, and the `golang:1.27.5-alpine` builder
+  in both Dockerfiles, pinned by its image index digest). Go 1.27.4's standard library
+  carries six advisories that `govulncheck` reports as reachable from this module:
+  GO-2026-7037 (media type parsing allocations in `net/http` and `mime/multipart`),
+  GO-2026-7038 (`encoding/json` memory from unused decode errors), GO-2026-7039
+  (`mime/multipart` header pinning), GO-2026-7049 (`net/http` HTTPS-proxy HTTP/2
+  connection pooling), GO-2026-7051 (`net/http` IDNA CPU) and GO-2026-7052
+  (`httputil.ReverseProxy` trailer CPU); all are fixed in 1.27.5. No code or dependency
+  changed.
+- **Go toolchain 1.27.4** (superseded by 1.27.5 above; `toolchain` in `go.mod`, and the
+  `golang:1.27.4-alpine` builder in both Dockerfiles, pinned by digest). Go 1.27.3's `net/http` carries GO-2026-6859 (an
   HTTP/1 server crash from a `MaxBytesReader` header race), which `govulncheck` reports as
   reachable from this module (60 traces, among them `handler.Handler.CreateBooking`); it is
   fixed in 1.27.4. No code or dependency changed.
