@@ -169,7 +169,14 @@ func dialGuardTransport(resolve func(context.Context, string) ([]net.IPAddr, err
 
 // IsPrivateIP reports whether ip is a loopback, unspecified, link-local, or
 // private-use address. Used to block SSRF-prone webhook delivery targets.
+//
+// An address in NAT64's well-known prefix is judged by the IPv4 address it carries: on an
+// IPv6-only network every public IPv4 host resolves to one.
 func IsPrivateIP(ip net.IP) bool {
+	if nat64WellKnown.Contains(ip) {
+		v6 := ip.To16()
+		ip = net.IPv4(v6[12], v6[13], v6[14], v6[15])
+	}
 	return ip.IsLoopback() ||
 		ip.IsUnspecified() ||
 		ip.IsLinkLocalUnicast() ||
@@ -188,8 +195,15 @@ func inPrivateRange(ip net.IP) bool {
 
 // privateRanges lists IPv4/IPv6 blocks that must never be reachable as
 // webhook delivery targets: RFC 1918, CGNAT (RFC 6598), IPv6 ULA (RFC 4193), and the
-// IPv6 prefixes that carry an IPv4 address (Teredo, 6to4, NAT64).
+// IPv6 prefixes that carry an IPv4 address (Teredo, 6to4, local-use NAT64). The
+// well-known NAT64 prefix is not here: IsPrivateIP judges the address inside it.
 var privateRanges []*net.IPNet
+
+// nat64WellKnown is 64:ff9b::/96 (RFC 6052); the low 32 bits are the IPv4 address.
+var nat64WellKnown = &net.IPNet{
+	IP:   net.ParseIP("64:ff9b::"),
+	Mask: net.CIDRMask(96, 128),
+}
 
 func init() {
 	for _, s := range []string{
@@ -201,7 +215,6 @@ func init() {
 		"fc00::/7",       // IPv6 ULA (RFC 4193)
 		"2001::/32",      // Teredo; encodes IPv4 inside IPv6
 		"2002::/16",      // 6to4; encodes IPv4 inside IPv6
-		"64:ff9b::/96",   // NAT64 well-known prefix (RFC 6052); encodes IPv4 inside IPv6
 		"64:ff9b:1::/48", // NAT64 local-use prefix (RFC 8215)
 	} {
 		_, cidr, err := net.ParseCIDR(s)

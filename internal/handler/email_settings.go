@@ -258,7 +258,7 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		SMTPUser      string `json:"smtp_user"`
 		SMTPPass      string `json:"smtp_pass"` // optional; omit to keep existing
 		SMTPTLS       bool   `json:"smtp_tls"`
-		SMTPStartTLS  *bool  `json:"smtp_starttls"` // omitted: on unless smtp_tls; see smtpStartTLSOrDefault
+		SMTPStartTLS  *bool  `json:"smtp_starttls"` // omitted: see the UPDATE below
 		EmailFrom     string `json:"email_from"`
 		EmailFromName string `json:"email_from_name"`
 		// Optional; omit to keep the existing key, send "" explicitly to clear it and
@@ -324,16 +324,23 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
+	// An omitted smtp_starttls keeps the stored choice while the server it was made for
+	// (same host, same smtp_tls) stays the same; for a new one it is the default.
+	startTLS := "?"
+	startTLSArgs := []any{boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS))}
+	if req.SMTPStartTLS == nil {
+		startTLS = "CASE WHEN smtp_host = ? AND smtp_tls = ? THEN smtp_starttls ELSE ? END"
+		startTLSArgs = append([]any{req.SMTPHost, boolToInt(req.SMTPTLS)}, startTLSArgs...)
+	}
+	args := append([]any{req.SMTPHost, req.SMTPPort, req.SMTPUser, boolToInt(req.SMTPTLS)}, startTLSArgs...)
+	args = append(args, req.EmailFrom, req.EmailFromName, dbtime.Now())
 	if _, err := tx.ExecContext(r.Context(), `
 		UPDATE server_settings SET
 		  smtp_host = ?, smtp_port = ?, smtp_user = ?,
-		  smtp_tls = ?, smtp_starttls = ?,
+		  smtp_tls = ?, smtp_starttls = `+startTLS+`,
 		  email_from = ?, email_from_name = ?,
 		  updated_at = ?
-		WHERE id = 1`,
-		req.SMTPHost, req.SMTPPort, req.SMTPUser,
-		boolToInt(req.SMTPTLS), boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS)),
-		req.EmailFrom, req.EmailFromName, dbtime.Now()); err != nil {
+		WHERE id = 1`, args...); err != nil {
 		h.logger.ErrorContext(r.Context(), "email settings: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return

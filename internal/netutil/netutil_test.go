@@ -42,6 +42,8 @@ func TestIsPrivateIP(t *testing.T) {
 		// the low 32 bits are an IPv4 address, here 127.0.0.1 and 10.0.0.1
 		{"64:ff9b::7f00:1", true},
 		{"64:ff9b::a00:1", true},
+		{"64:ff9b::a9fe:a9fe", true}, // 169.254.169.254
+		{"64:ff9b::808:808", false},  // 8.8.8.8: how an IPv6-only network reaches it
 		{"64:ff9b:1::a00:1", true},
 		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", true},
 		// just outside both prefixes

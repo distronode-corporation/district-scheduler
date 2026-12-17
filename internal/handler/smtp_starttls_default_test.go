@@ -73,3 +73,49 @@ func TestPlatform_createSMTPStartTLSDefault(t *testing.T) {
 		})
 	}
 }
+
+// Leaving the field out of a later save keeps the stored choice for the same server, and
+// takes the default for a different one.
+func TestPatchEmailSettings_omittedStarttlsKeepsStoredChoice(t *testing.T) {
+	h, db, key, _ := setupWorkspaceWithDB(t)
+	for _, step := range []struct {
+		name, body string
+		want       int
+	}{
+		{"explicit plaintext relay", `{"smtp_host":"relay.example.com","smtp_starttls":false}`, 0},
+		{"same server, omitted", `{"smtp_host":"relay.example.com","email_from":"new@example.com"}`, 0},
+		{"new server, omitted", `{"smtp_host":"smtp.example.com"}`, 1},
+		{"implicit TLS, omitted", `{"smtp_host":"smtp.example.com","smtp_tls":true}`, 0},
+		{"implicit TLS off again, omitted", `{"smtp_host":"smtp.example.com"}`, 1},
+	} {
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.PatchEmailSettings)(rec, authReq(http.MethodPatch, "/v1/settings/email", step.body, key))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", step.name, rec.Code, rec.Body)
+		}
+		var got int
+		if err := db.QueryRow(`SELECT smtp_starttls FROM server_settings WHERE id = 1`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != step.want {
+			t.Errorf("%s: stored smtp_starttls = %d, want %d", step.name, got, step.want)
+		}
+	}
+}
+
+func TestPlatform_createWithoutSMTPStoresStartTLSOn(t *testing.T) {
+	routes, _, platform := newPlatformAPI(t)
+	body := platformCreateBody("nosmtp", "nosmtp.example")
+	delete(body["defaults"].(map[string]any), "smtp")
+	rec := doPlatform(t, routes["create"], http.MethodPost, "/v1/platform/workspaces", body, platformToken)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var got int
+	if err := platform.QueryRow(`SELECT smtp_starttls FROM server_settings WHERE workspace_id = 'nosmtp' AND id = 1`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 1 {
+		t.Errorf("stored smtp_starttls = %d, want 1", got)
+	}
+}
