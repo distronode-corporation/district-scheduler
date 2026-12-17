@@ -1,0 +1,67 @@
+# Test coverage
+
+How much of the code the automated tests run, how it is measured, and what the floor is.
+
+## How it is measured
+
+- **Go, statement coverage.** Both CI lanes run the whole suite with
+  `-covermode=atomic -coverpkg=./...`: the `check` job on SQLite and the `postgres` job on
+  PostgreSQL 17. `-coverpkg=./...` counts a statement as covered when any package's tests
+  run it, so code exercised through the HTTP handlers counts even when its own package has
+  few tests. The `coverage` job merges the two profiles (a statement counts if either
+  engine ran it) and fails when the total is below `COVERAGE_FLOOR` in
+  [ci.yml](../.github/workflows/ci.yml). The merge and the check are
+  [scripts/coverage-floor.sh](../scripts/coverage-floor.sh).
+- **Admin app (Svelte and TypeScript), statement coverage.** `vitest run --coverage` in the
+  `check` job, with V8 coverage in a real Chromium. Every file under `frontend/src` counts,
+  tested or not, apart from the tests themselves. The number is printed by the `coverage`
+  job beside the Go number; it has no floor yet.
+- **Booking-page JavaScript, line coverage.** The pure logic the booking and video-room
+  pages share lives in `internal/handler/assets/booking-logic.js` and `room-logic.js`, and
+  their `node:test` suites run in the `check` job with Node's built-in coverage. The rest
+  of the framework-free page code (`embed.js`, `livekit-room.js`) runs only in a browser
+  and is not measured yet.
+- **What counts.** All of the project's own source, including the code this fork shares
+  with upstream Calnode: the OpenSSF criterion asks for the coverage of the project's test
+  suite and makes no exception for inherited code, so none is excluded. Third-party
+  dependencies are not in the denominator (they are not in this repository), and neither
+  is the vendored, minified LiveKit browser SDK.
+
+## Current numbers
+
+Measured in December 2026, on the commit that introduced this page:
+
+| suite | statements | covered | coverage |
+|---|---|---|---|
+| Go, SQLite lane | 15,603 | 9,944 | 63.7% |
+| Admin app | 5,263 | 72 | 1.4% |
+| Booking-page logic modules (lines, Node) | 239 | 235 | 98.3% |
+
+The floor is set just below the merged Go number, so it stops coverage from falling while
+it is raised. The target is 80% statement coverage (the OpenSSF Best Practices silver
+level), then 90% with 80% branch coverage (gold). The largest gaps, in statements not
+covered: `internal/handler` (the HTTP handlers, about 60% of all Go statements),
+`cmd/calnode` (the command-line entry points) and `internal/caldav`. The admin app has
+browser tests for the theme and the sign-in status only; its routes are untested.
+
+## Running it locally
+
+```sh
+go test -covermode=atomic -coverpkg=./... -coverprofile=coverage-sqlite.out ./...
+CALNODE_TEST_POSTGRES_DSN='postgres://postgres:pw@127.0.0.1:5432/calnode?sslmode=disable' \
+  go test -covermode=atomic -coverpkg=./... -coverprofile=coverage-postgres.out ./...
+COVERAGE_FLOOR=0 scripts/coverage-floor.sh coverage-sqlite.out coverage-postgres.out
+go tool cover -html=coverage-sqlite.out     # which lines are not run
+
+cd frontend && pnpm exec vitest run --coverage
+```
+
+The frontend build must exist first (`cd frontend && pnpm build`), because the Go binary
+embeds it.
+
+## Raising the floor
+
+Raise `COVERAGE_FLOOR` in the same pull request that raises coverage, to just below the
+new merged number. Never lower it to make a pull request pass: add the tests instead. A
+test earns its place by asserting behaviour; one that only runs code to move the number
+is not accepted in review.

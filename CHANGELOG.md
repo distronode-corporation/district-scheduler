@@ -72,6 +72,27 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### OpenSSF Best Practices, silver
+
+Fork-only. Operators: the first item changes a default.
+
+- **⚠️ SMTP now upgrades with STARTTLS by default.** `EMAIL_SMTP_STARTTLS` defaults to
+  `true` unless `EMAIL_SMTP_TLS=true`. An instance that relied on plaintext SMTP (a local
+  mail catcher, for instance) must now set `EMAIL_SMTP_STARTTLS=false`. Settings saved in
+  the admin console are unchanged: they were already stored explicitly, and new ones
+  already defaulted to STARTTLS.
+- **CI measures statement coverage** for Go (both database lanes, merged) and the admin
+  app, and fails below a recorded floor ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
+  CI also runs the Go tests under the race detector: every package, and the handler
+  tests that exercise concurrency.
+- **CI builds the binary twice and compares the bytes** (the `repeatable` job;
+  [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)).
+- **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
+- **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
+  (threat model and assurance case).
+- **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
+  commits; `svelte-check` now fails on any warning, accessibility warnings included.
+
 ### Upstream picks, 2026-11
 
 Nine fixes from upstream v0.11.2 to v0.14.0, taken as commits (`git cherry-pick -x`,
