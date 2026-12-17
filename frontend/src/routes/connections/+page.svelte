@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type OAuthConnection } from '$lib/api';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { api, type OAuthConnection } from '#lib/api.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import { toast } from 'svelte-sonner';
 
 	let items: OAuthConnection[] = $state([]);

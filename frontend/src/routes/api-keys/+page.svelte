@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type APIKey } from '$lib/api';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { api, type APIKey } from '#lib/api.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 
 	let items: APIKey[] = $state([]);
 	let loading = $state(true);

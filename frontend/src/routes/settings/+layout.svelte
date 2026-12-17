@@ -1,23 +1,23 @@
 <script lang="ts">
-	import { page } from '$app/stores';
-	import { base } from '$app/paths';
-	import { currentUser, authStatus, meetingRecordingOn } from '$lib/stores';
+	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
+	import { currentUser, authStatus, meetingRecordingOn } from '#lib/stores.ts';
 	import type { Snippet } from 'svelte';
 
 	let { children }: { children: Snippet } = $props();
 
 	const navItems = [
-		{ section: 'Your account', href: `${base}/settings/profile`, label: 'Profile' },
-		{ section: 'Your account', href: `${base}/settings/notifications`, label: 'Notifications' },
-		{ section: 'Workspace', href: `${base}/settings/branding`, label: 'Branding', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/email`, label: 'Email', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/google`, label: 'Google OAuth', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/zoom`, label: 'Zoom', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/video`, label: 'Video', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/storage`, label: 'Storage', adminOnly: true, recording: true },
-		{ section: 'Workspace', href: `${base}/settings/payments`, label: 'Payments', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/ai`, label: 'AI', adminOnly: true },
-		{ section: 'Workspace', href: `${base}/settings/tracking`, label: 'Tracking', adminOnly: true },
+		{ section: 'Your account', href: resolve('/settings/profile'), label: 'Profile' },
+		{ section: 'Your account', href: resolve('/settings/notifications'), label: 'Notifications' },
+		{ section: 'Workspace', href: resolve('/settings/branding'), label: 'Branding', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/email'), label: 'Email', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/google'), label: 'Google OAuth', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/zoom'), label: 'Zoom', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/video'), label: 'Video', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/storage'), label: 'Storage', adminOnly: true, recording: true },
+		{ section: 'Workspace', href: resolve('/settings/payments'), label: 'Payments', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/ai'), label: 'AI', adminOnly: true },
+		{ section: 'Workspace', href: resolve('/settings/tracking'), label: 'Tracking', adminOnly: true },
 	];
 
 	// Storage holds only the recordings toggle, so it goes with MEETING_RECORDING=off.
@@ -46,7 +46,7 @@
 						{item.section}
 					</li>
 				{/if}
-				{@const active = $page.url.pathname.startsWith(item.href)}
+				{@const active = page.url.pathname.startsWith(item.href)}
 				<li>
 					<a
 						href={item.href}

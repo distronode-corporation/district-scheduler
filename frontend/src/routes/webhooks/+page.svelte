@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type Webhook, type WebhookDelivery } from '$lib/api';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Badge } from '$lib/components/ui/badge';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { authStatus, meetingRecordingOn } from '$lib/stores';
+	import { api, type Webhook, type WebhookDelivery } from '#lib/api.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { authStatus, meetingRecordingOn } from '#lib/stores.ts';
 
 	let items: Webhook[] = $state([]);
 	let loading = $state(true);

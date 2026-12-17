@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { base } from '$app/paths';
-	import { api, type CalendarStatus, type AvailabilityRule, type EventType, type User } from '$lib/api';
-	import { authStatus } from '$lib/stores';
+	import { resolve } from '$app/paths';
+	import { api, type CalendarStatus, type AvailabilityRule, type EventType, type User } from '#lib/api.ts';
+	import { authStatus } from '#lib/stores.ts';
 
 	let calendarConnected = $state(false);
 	let calendarConfigured = $state(true);
@@ -163,7 +163,7 @@
 		<!-- Calendar (hidden in the demo — connect is disabled there) -->
 		{#if !$authStatus.demo_mode}
 		<a
-			href="{base}/{calendarConfigured ? 'calendar' : 'settings/google'}"
+			href={calendarConfigured ? resolve('/calendar') : resolve('/settings/google')}
 			class="flex items-start gap-4 px-5 py-4 transition-colors hover:bg-muted/40 group"
 		>
 			<div class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2
@@ -190,7 +190,7 @@
 
 		<!-- Availability -->
 		<a
-			href="{base}/availability"
+			href={resolve('/availability')}
 			class="flex items-start gap-4 px-5 py-4 transition-colors hover:bg-muted/40 group"
 		>
 			<div class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2
@@ -216,7 +216,7 @@
 
 		<!-- Event type -->
 		<a
-			href="{base}/event-types"
+			href={resolve('/event-types')}
 			class="flex items-start gap-4 px-5 py-4 transition-colors hover:bg-muted/40 group"
 		>
 			<div class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2

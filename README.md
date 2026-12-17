@@ -138,7 +138,7 @@ or the full **[DEPLOY.md](DEPLOY.md)**.
   **HMAC-signed webhooks configured *via API*** — script every booking action from
   Claude, ChatGPT, n8n, or curl. Plus a native **MCP server** built into the binary
   (official Go SDK; stdio + Streamable HTTP) so agents get first-class booking tools.
-- **Modern, no bloat.** Go backend + a SvelteKit 5 admin app; public booking pages
+- **Modern, no bloat.** Go backend + a SvelteKit 3 admin app; public booking pages
   are server-rendered Go templates for instant first paint and a tiny payload.
 - **Correct by construction.** DST-safe time handling (UTC instant + IANA name),
   a transactional double-booking guard, and native-API calendar free/busy (never
@@ -337,7 +337,7 @@ domains, Resend email, Google & Microsoft OAuth, Litestream backups, troubleshoo
 ## Stack
 
 - **Backend:** Go (`go 1.26` minimum, built and tested with 1.27.5) · PostgreSQL 17 via `pgx` in the fork image (row-level security, multi-tenant), or pure-Go SQLite (`modernc.org/sqlite`, CGO-free, the upstream single-binary shape) · `goose` migrations
-- **Admin UI:** SvelteKit 2 / Svelte 5 · Vite 8 · Tailwind 4 · shadcn-svelte (embedded at compile time via `go:embed`)
+- **Admin UI:** SvelteKit 3 / Svelte 5 · Vite 8 · Tailwind 4 · shadcn-svelte (embedded at compile time via `go:embed`)
 - **Public pages:** server-rendered Go `html/template` + vanilla JS (no framework runtime)
 - **Durability:** PostgreSQL in the fork image (back it up the way you back up PostgreSQL); SQLite WAL + optional Litestream replication (S3/R2) in the upstream single-binary shape
 - **Background work:** in-process job queue on the same DB — reminders, webhook delivery, calendar reconciliation. No broker.

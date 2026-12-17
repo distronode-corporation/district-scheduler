@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api } from '$lib/api';
-	import { authStatus } from '$lib/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
+	import { api } from '#lib/api.ts';
+	import { authStatus } from '#lib/stores.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
 
 	let resetOpen = $state(false);
 	let resetting = $state(false);

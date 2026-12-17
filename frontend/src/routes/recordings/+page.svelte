@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type LLMSettings } from '$lib/api';
-	import { currentUser, authStatus, meetingRecordingOn } from '$lib/stores';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { Input } from '$lib/components/ui/input';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { api, type LLMSettings } from '#lib/api.ts';
+	import { currentUser, authStatus, meetingRecordingOn } from '#lib/stores.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import { toast } from 'svelte-sonner';
 
 	type Recording = {

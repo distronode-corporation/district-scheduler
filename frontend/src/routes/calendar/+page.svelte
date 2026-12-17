@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page } from '$app/stores';
-	import { api, type CalendarStatus, type ZoomStatus, type CalendarPick, type CalendarConnection } from '$lib/api';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { authStatus } from '$lib/stores';
+	import { page } from '$app/state';
+	import { api, type CalendarStatus, type ZoomStatus, type CalendarPick, type CalendarConnection } from '#lib/api.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { authStatus } from '#lib/stores.ts';
 
 	// Display names for known calendar providers.
 	const PROVIDER_LABELS: Record<string, string> = {
@@ -115,8 +115,8 @@
 	}
 
 	onMount(() => {
-		justConnected = $page.url.searchParams.get('connected') === 'true';
-		zoomJustConnected = $page.url.searchParams.get('zoom') === 'connected';
+		justConnected = page.url.searchParams.get('connected') === 'true';
+		zoomJustConnected = page.url.searchParams.get('zoom') === 'connected';
 		load();
 		loadZoom();
 	});
