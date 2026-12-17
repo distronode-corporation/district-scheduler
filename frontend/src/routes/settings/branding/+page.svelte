@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api } from '$lib/api';
-	import { currentUser } from '$lib/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import * as Select from '$lib/components/ui/select';
+	import { api } from '#lib/api.ts';
+	import { currentUser } from '#lib/stores.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
 	import { toast } from 'svelte-sonner';
-	import { saveOnCmdS } from '$lib/save-shortcut';
-	import { createAsyncFlag } from '$lib/async-action.svelte';
+	import { saveOnCmdS } from '#lib/save-shortcut.ts';
+	import { createAsyncFlag } from '#lib/async-action.svelte.ts';
 	import type CropperType from 'cropperjs';
 
 	type Branding = {

@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type AvailabilityRule, type AvailabilityOverride } from '$lib/api';
-	import { prefs, fmtDate } from '$lib/prefs';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { Badge } from '$lib/components/ui/badge';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import * as Select from '$lib/components/ui/select';
-	import { DatePicker } from '$lib/components/ui/date-picker';
+	import { api, type AvailabilityRule, type AvailabilityOverride } from '#lib/api.ts';
+	import { prefs, fmtDate } from '#lib/prefs.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { DatePicker } from '#lib/components/ui/date-picker/index.ts';
 
 	const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 

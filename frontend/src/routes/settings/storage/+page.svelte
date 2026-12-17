@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api } from '$lib/api';
-	import { currentUser } from '$lib/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { Switch } from '$lib/components/ui/switch';
+	import { api } from '#lib/api.ts';
+	import { currentUser } from '#lib/stores.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Switch } from '#lib/components/ui/switch/index.ts';
 	import { toast } from 'svelte-sonner';
-	import { saveOnCmdS } from '$lib/save-shortcut';
-	import { createAsyncFlag } from '$lib/async-action.svelte';
+	import { saveOnCmdS } from '#lib/save-shortcut.ts';
+	import { createAsyncFlag } from '#lib/async-action.svelte.ts';
 
 	type StorageSettings = {
 		backups_configured: boolean;

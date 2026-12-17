@@ -42,7 +42,7 @@ COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY frontend/ .
-# The commit names the admin app's SvelteKit version (frontend/svelte.config.js), which
+# The commit names the admin app's SvelteKit version (frontend/vite.config.ts), which
 # keeps the bundle's chunk hashes the same for the same commit; this stage has no .git.
 # The workflow passes the same COMMIT build-arg the Go stage reads below.
 ARG COMMIT=""

@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type EventType } from '$lib/api';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Switch } from '$lib/components/ui/switch';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { api, type EventType } from '#lib/api.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Switch } from '#lib/components/ui/switch/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import { toast } from 'svelte-sonner';
 
 	let items: EventType[] = $state([]);

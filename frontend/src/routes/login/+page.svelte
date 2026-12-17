@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page } from '$app/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { loadAuthStatus, type AuthStatus } from '$lib/auth-status';
+	import { page } from '$app/state';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { loadAuthStatus, type AuthStatus } from '#lib/auth-status.ts';
 
 	let status = $state<AuthStatus | null>(null);
 	// Set when the status call answered with no usable status, so the page shows
@@ -30,7 +30,7 @@
 		link: 'This login link is invalid or has expired. Request a new one below.'
 	};
 
-	const errorKey = $derived($page.url.searchParams.get('error') ?? '');
+	const errorKey = $derived(page.url.searchParams.get('error') ?? '');
 	const oauthError = $derived(errorKey ? (oauthErrorMessages[errorKey] ?? 'An error occurred. Please try again.') : '');
 
 	onMount(async () => {

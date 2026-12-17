@@ -1,9 +1,9 @@
 import { describe, test, expect, afterEach } from 'vitest';
 import { render, cleanup } from 'vitest-browser-svelte';
 import { today, getLocalTimeZone } from '@internationalized/date';
-import Switch from '$lib/components/ui/switch/switch.svelte';
-import Checkbox from '$lib/components/ui/checkbox/checkbox.svelte';
-import Calendar from '$lib/components/ui/calendar/calendar.svelte';
+import Switch from '#lib/components/ui/switch/switch.svelte';
+import Checkbox from '#lib/components/ui/checkbox/checkbox.svelte';
+import Calendar from '#lib/components/ui/calendar/calendar.svelte';
 
 // Resolve a CSS value (e.g. `var(--primary)`) to the browser's computed color
 // string, so comparisons are exact and color-space-agnostic (same engine, same

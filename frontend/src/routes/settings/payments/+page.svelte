@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type StripeSettings } from '$lib/api';
-	import { currentUser } from '$lib/stores';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
+	import { api, type StripeSettings } from '#lib/api.ts';
+	import { currentUser } from '#lib/stores.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
 	import { toast } from 'svelte-sonner';
-	import { saveOnCmdS } from '$lib/save-shortcut';
-	import { createAsyncFlag } from '$lib/async-action.svelte';
+	import { saveOnCmdS } from '#lib/save-shortcut.ts';
+	import { createAsyncFlag } from '#lib/async-action.svelte.ts';
 
 	const loadingFlag = createAsyncFlag(true);
 	const savingFlag = createAsyncFlag();

@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type Booking } from '$lib/api';
-	import { currentUser } from '$lib/stores';
-	import { prefs, fmtDateTime, fmtTime } from '$lib/prefs';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { Badge } from '$lib/components/ui/badge';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import * as Select from '$lib/components/ui/select';
-	import { DatePicker } from '$lib/components/ui/date-picker';
-	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
+	import { api, type Booking } from '#lib/api.ts';
+	import { currentUser } from '#lib/stores.ts';
+	import { prefs, fmtDateTime, fmtTime } from '#lib/prefs.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import { DatePicker } from '#lib/components/ui/date-picker/index.ts';
+	import { ConfirmDialog } from '#lib/components/ui/confirm-dialog/index.ts';
 
 	let items: Booking[] = $state([]);
 	let loading = $state(true);

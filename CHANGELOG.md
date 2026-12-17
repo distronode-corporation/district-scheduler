@@ -72,6 +72,21 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Admin app on SvelteKit 3
+
+- **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
+  Svelte 5.59 and TypeScript 6). It clears GHSA-3r8g-jcqq-3p5j and GHSA-6cf5-gc4q-fm3x,
+  which are in SvelteKit's server runtime for remote functions; the admin app is a
+  static single-page app and never ran that code, but the version is no longer flagged.
+- What moved: the configuration from `frontend/svelte.config.js` into the `sveltekit()`
+  plugin in `frontend/vite.config.ts` (the commit-based version name comes with it, and
+  SvelteKit 3's new hourly version polling is turned off, as before); `$lib` imports
+  became `#lib` subpath imports declared in `frontend/package.json`; `$app/stores`
+  became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
+  checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
+- Renaming an event type's slug and then saving again now addresses the new slug: the
+  page reads its slug from the route's typed `params`, which follow the rename.
+
 ### OpenSSF Best Practices, silver
 
 Fork-only. Operators: the first item changes a default.

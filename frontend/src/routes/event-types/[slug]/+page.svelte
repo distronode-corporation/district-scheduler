@@ -1,22 +1,22 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { base } from '$app/paths';
-	import { api, type EventType, type EventTypeHost, type TeamMember, type Team, type CalendarStatus, type ZoomStatus } from '$lib/api';
-	import { currentUser } from '$lib/stores';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Textarea } from '$lib/components/ui/textarea';
-	import { Switch } from '$lib/components/ui/switch';
-	import * as Select from '$lib/components/ui/select';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { resolve } from '$app/paths';
+	import type { PageProps } from './$types';
+	import { api, type EventType, type EventTypeHost, type TeamMember, type Team, type CalendarStatus, type ZoomStatus } from '#lib/api.ts';
+	import { currentUser } from '#lib/stores.ts';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
+	import { Switch } from '#lib/components/ui/switch/index.ts';
+	import * as Select from '#lib/components/ui/select/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import { toast } from 'svelte-sonner';
-	import { saveOnCmdS } from '$lib/save-shortcut';
-	import QuestionsPanel from '$lib/components/event-types/QuestionsPanel.svelte';
-	import EmbedPanel from '$lib/components/event-types/EmbedPanel.svelte';
+	import { saveOnCmdS } from '#lib/save-shortcut.ts';
+	import QuestionsPanel from '#lib/components/event-types/QuestionsPanel.svelte';
+	import EmbedPanel from '#lib/components/event-types/EmbedPanel.svelte';
 
 	// Ordered by expected usage. 'custom_video' is retired from the picker but the
 	// backend still renders any legacy event types that use it.
@@ -124,7 +124,7 @@
 		try {
 			await api.post(`/v1/event-types/${slug}/transfer`, { expected_owner_id: $currentUser.id, new_owner_id: transferOwner });
 			toast.success('Event transferred');
-			await goto(`${base}/event-types`);
+			await goto(resolve('/event-types'));
 		} catch (error) {
 			toast.error(error instanceof Error ? error.message : 'Could not transfer event');
 		} finally {
@@ -276,7 +276,10 @@
 	let testError   = $state<Partial<Record<MsgKey, string>>>({});
 
 	let allowPhoneCall = $state(false);
-	const slug = $page.params.slug;
+	// The route's own params, typed { slug: string } for this route. Derived, so after a
+	// rename moves the page to the new slug (below), later saves address the new one.
+	let { params }: PageProps = $props();
+	const slug = $derived(params.slug);
 
 	async function loadET() {
 		etError = '';
@@ -403,10 +406,10 @@
 			}
 			toast.success('Changes saved');
 			// The URL carries the slug, so a rename has to move the page too or a reload
-			// lands on a 404. replaceState: the old address no longer resolves, and
+			// lands on a 404. replace: the old address no longer resolves, and
 			// leaving it in history is a back button that breaks.
 			if (effSlug !== slug) {
-				await goto(`${base}/event-types/${effSlug}`, { replaceState: true });
+				await goto(resolve('/event-types/[slug]', { slug: effSlug }), { replace: true });
 				return;
 			}
 			await loadET();
@@ -522,7 +525,7 @@
 <svelte:window onkeydown={saveOnCmdS(saveET, () => !etSaving)} />
 
 <div class="mb-8">
-	<a href="{base}/event-types" class="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+	<a href={resolve('/event-types')} class="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
 		<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
 		Event Types
 	</a>
@@ -751,7 +754,7 @@
 				<p class="self-end text-xs text-muted-foreground">
 					{#if form.invite_delivery === 'calnode'}
 						Invitees get the invite from your workspace's email sender
-						(<a href="{base}/settings/email" class="underline">Settings → Email</a>), never from a host's
+						(<a href={resolve('/settings/email')} class="underline">Settings → Email</a>), never from a host's
 						own address. Hosts still see the meeting on their own calendar, with the meeting link.
 					{:else}
 						The host's connected calendar invites the booker, so the invite shows the host's own
@@ -762,7 +765,7 @@
 			{#if form.invite_delivery === 'calnode' && et?.invite_sender_ready === false}
 				<p class="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
 					Email isn't set up, so bookers won't receive an invite. Add a sender in
-					<a href="{base}/settings/email" class="underline">Settings → Email</a>.
+					<a href={resolve('/settings/email')} class="underline">Settings → Email</a>.
 				</p>
 			{/if}
 		</div>
@@ -1113,7 +1116,7 @@
 									{#if testError[item.key]}
 										<span class="text-xs text-destructive">
 											{#if testError[item.key] === 'Email is not configured on this server — add SMTP settings to enable sending'}
-												SMTP is not configured — <a href="{base}/settings/email" class="underline">configure it in Settings</a>.
+												SMTP is not configured — <a href={resolve('/settings/email')} class="underline">configure it in Settings</a>.
 											{:else}
 												{testError[item.key]}
 											{/if}
