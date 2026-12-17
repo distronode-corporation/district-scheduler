@@ -253,9 +253,13 @@ func Load() *Config {
 		SMTPUser:        getEnv("EMAIL_SMTP_USER", ""),
 		SMTPPass:        getEnv("EMAIL_SMTP_PASS", ""),
 		SMTPTLS:         getBool("EMAIL_SMTP_TLS", false),
-		SMTPStartTLS:    getBool("EMAIL_SMTP_STARTTLS", false),
-		EmailFrom:       getEnv("EMAIL_FROM_ADDRESS", "bookings@localhost"),
-		EmailFromName:   getEnv("EMAIL_FROM_NAME", "District AI Scheduling"),
+		// Fork divergence: STARTTLS is on unless implicit TLS is chosen or the operator
+		// turns it off, so an instance that sets only a host and port never sends mail,
+		// or the SMTP AUTH exchange, in clear by accident. Upstream defaults it off. An
+		// unparseable value falls back to this default, which is the encrypted one.
+		SMTPStartTLS:  getBool("EMAIL_SMTP_STARTTLS", !getBool("EMAIL_SMTP_TLS", false)),
+		EmailFrom:     getEnv("EMAIL_FROM_ADDRESS", "bookings@localhost"),
+		EmailFromName: getEnv("EMAIL_FROM_NAME", "District AI Scheduling"),
 
 		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
