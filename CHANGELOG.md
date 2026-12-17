@@ -86,7 +86,9 @@ Fork-only. Operators: the first item changes a default.
   CI also runs the Go tests under the race detector: every package, and the handler
   tests that exercise concurrency.
 - **CI builds the binary twice and compares the bytes** (the `repeatable` job;
-  [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)).
+  [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)). The admin app's SvelteKit
+  version name is now the commit rather than the build time, which was the one input that
+  made two builds differ.
 - **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
 - **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
   (threat model and assurance case).

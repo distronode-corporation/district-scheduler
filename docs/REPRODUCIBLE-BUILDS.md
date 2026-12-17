@@ -17,11 +17,12 @@ two separate checkouts with two empty Go build caches, compared byte for byte.
 
 | input | pinned by |
 |---|---|
-| Go toolchain | `toolchain` line in `go.mod`; the `go` command fetches exactly that version |
+| Go toolchain | `toolchain` line in `go.mod`, which CI's `setup-go` installs; locally, the default `GOTOOLCHAIN=auto` fetches it, and the script prints the version it used |
 | Go modules | `go.sum` |
 | Node packages | `frontend/pnpm-lock.yaml`, installed with `--frozen-lockfile` |
+| Admin app version name | the commit (`frontend/svelte.config.js`); SvelteKit's default, the build time, would change every chunk hash |
 | pnpm | `packageManager` in `frontend/package.json` and the version in CI |
-| Build metadata | the version string and commit are passed explicitly; VCS stamping reads the commit, not the clock |
+| Build metadata | the version string and commit are passed with `-ldflags -X`; nothing reads the clock |
 | Timestamps | `SOURCE_DATE_EPOCH` is set to the commit time for any tool that reads it; nothing in the build reads the clock today |
 | Container base images | pinned by digest in `Dockerfile.district` |
 
