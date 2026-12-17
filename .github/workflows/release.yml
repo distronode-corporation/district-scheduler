@@ -1,0 +1,100 @@
+name: Release
+
+# Cuts a release: creates the `vX.Y.Z` tag on the commit `district` points at, signs it with
+# gitsign, pushes it, and starts the Docker publish workflow on it, which builds and attests
+# the image, moves `:X.Y.Z`, `:X.Y` and `:latest`, and creates the GitHub Release.
+# Run it from the Actions tab (or `gh workflow run release.yml -f version=X.Y.Z`) on
+# `district`; the procedure is in CONTRIBUTING.md, "Releases".
+#
+# The tag is signed keyless (Sigstore): gitsign trades this run's GitHub Actions OIDC token
+# for a short-lived Fulcio certificate naming this workflow on `district`, signs with a key
+# that exists only for this run, and records the signature in the Rekor log. No person's key
+# and no stored secret is involved. docs/VERIFYING.md shows how to check a tag, and
+# docker-publish.yml refuses to publish a version tag that does not verify.
+#
+# A tag pushed with GITHUB_TOKEN starts no `push` workflow, so the publish run is started
+# explicitly with a workflow_dispatch, which GITHUB_TOKEN is allowed to trigger.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, as X.Y.Z (no leading v)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # Release tags come from the default branch only; the signer identity checked later
+    # names `refs/heads/district`, so a run from any other ref could not verify anyway.
+    if: github.ref == 'refs/heads/district'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the tag
+      id-token: write # gitsign: the OIDC token Fulcio issues the signing certificate against
+      actions: write # start docker-publish.yml on the new tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z, got '$VERSION'"
+            exit 1
+          fi
+          tag="v$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists; release tags are never moved"
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Install gitsign
+        run: scripts/release-tag.sh install
+
+      - name: Create the signed tag
+        env:
+          # Use the runner's ambient OIDC token and fail rather than fall back to a
+          # browser sign-in.
+          GITSIGN_TOKEN_PROVIDER: github-actions
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config gpg.format x509
+          git config gpg.x509.program gitsign
+          git config tag.gpgsign true
+          git tag -s -m "District Scheduler $TAG" "$TAG" "$GITHUB_SHA"
+
+      # The same check a user runs (docs/VERIFYING.md), before anything leaves the runner.
+      - name: Verify the tag locally
+        run: |
+          gitsign verify-tag "$TAG" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      # persist-credentials is off, so the token is handed to this one push and never
+      # written to .git/config.
+      - name: Push the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push origin "refs/tags/$TAG"
+
+      - name: Start the publish workflow on the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docker-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

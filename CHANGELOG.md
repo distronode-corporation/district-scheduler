@@ -72,6 +72,14 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Signed release tags
+
+- **Version tags are created and signed by a workflow.** The new Release workflow tags
+  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
+  and starts the image publish, which refuses a version tag that does not verify. The
+  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
+  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+
 ### Admin app on SvelteKit 3
 
 - **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,

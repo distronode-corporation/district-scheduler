@@ -99,9 +99,10 @@ Saltzer and Schroeder's principles, with where each shows up:
   the recovery secret is a separate escrow path.
 - **Least privilege.** The image is distroless and runs as UID 10001 with no shell
   (`Dockerfile.district`). Workflows start read-only and widen per job: only the `build`
-  job in `docker-publish.yml` may push packages, and it and the `scorecard` job in
-  `audit.yml` are the only ones that may request an OIDC token (to sign the image's
-  provenance and to publish the Scorecard result). In multi-tenant mode the routes that
+  job in `docker-publish.yml` may push packages, and it, the `tag` job in `release.yml`
+  and the `scorecard` job in `audit.yml` are the only ones that may request an OIDC token
+  (to sign the image's provenance, to sign a release tag with gitsign, and to publish the
+  Scorecard result). In multi-tenant mode the routes that
   configure the whole process answer 403 to a tenant (MULTI_TENANT.md, "What a tenant
   credential cannot do").
 - **Least common mechanism.** Rate-limit buckets key on the workspace and the credential,

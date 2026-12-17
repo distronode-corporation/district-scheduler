@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Installs gitsign and checks a release tag's keyless signature. Release tags are created
+# and signed by .github/workflows/release.yml with gitsign, using that workflow run's own
+# GitHub Actions OIDC identity (Sigstore keyless: no stored key, no secret); the release
+# procedure is in CONTRIBUTING.md, "Releases", and docs/VERIFYING.md says how anyone can
+# check a tag. The workflows call this script so the pinned gitsign version, its checksum
+# and the expected signer identity live in one place.
+#
+# Usage:
+#   scripts/release-tag.sh install        download gitsign, check its SHA-256, put it on PATH
+#   scripts/release-tag.sh verify vX.Y.Z  fetch that annotated tag from origin and verify it
+# Needs: curl, sha256sum, git; `install` writes under RUNNER_TEMP and appends to GITHUB_PATH
+# when they are set (in GitHub Actions), else under TMPDIR and prints the directory.
+set -euo pipefail
+
+# sigstore/gitsign release v0.18.0, linux_amd64 binary. The digest is the one in that
+# release's checksums.txt, which also matches the digest GitHub records for the asset.
+GITSIGN_VERSION=0.18.0
+GITSIGN_SHA256=2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483
+
+# The certificate a release tag must carry: issued by Fulcio to release.yml on the default
+# branch of this repository, after it checked a GitHub Actions OIDC token.
+SIGNER_IDENTITY=https://github.com/distronode-corporation/district-scheduler/.github/workflows/release.yml@refs/heads/district
+SIGNER_ISSUER=https://token.actions.githubusercontent.com
+
+die() {
+	echo "release-tag: $*" >&2
+	exit 1
+}
+
+install_gitsign() {
+	local dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
+	local url="https://github.com/sigstore/gitsign/releases/download/v${GITSIGN_VERSION}/gitsign_${GITSIGN_VERSION}_linux_amd64"
+	mkdir -p "$dir"
+	curl -fsSL --retry 3 -o "$dir/gitsign" "$url"
+	echo "${GITSIGN_SHA256}  $dir/gitsign" | sha256sum -c - >/dev/null ||
+		die "gitsign download does not match the pinned SHA-256; refusing to use it"
+	chmod 0755 "$dir/gitsign"
+	if [ -n "${GITHUB_PATH:-}" ]; then
+		echo "$dir" >>"$GITHUB_PATH"
+	else
+		echo "$dir"
+	fi
+}
+
+verify_tag() {
+	local tag=$1
+	[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a release tag: '$tag'"
+	# actions/checkout can leave a tag ref pointing straight at the commit, which drops the
+	# annotated tag object that carries the signature, so fetch the tag object itself.
+	git fetch --quiet --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}"
+	[ "$(git cat-file -t "refs/tags/${tag}")" = tag ] ||
+		die "$tag is a lightweight tag; a release tag must be an annotated, signed tag"
+	gitsign verify-tag "$tag" \
+		--certificate-identity "$SIGNER_IDENTITY" \
+		--certificate-oidc-issuer "$SIGNER_ISSUER"
+}
+
+case "${1:-}" in
+install) install_gitsign ;;
+verify)
+	[ $# -eq 2 ] || die "usage: $0 verify vX.Y.Z"
+	verify_tag "$2"
+	;;
+*) die "usage: $0 install | verify vX.Y.Z" ;;
+esac
