@@ -27,7 +27,13 @@ so any of them fails the build like a type error. No rule is filtered out: there
 - media without captions (`a11y_media_has_caption`) and distracting elements.
 
 This covers the admin app only. The booking surfaces are not Svelte, so no linter reads
-them; they rely on the practices below and on review.
+them. For them, the Go test suite (run by the same CI workflow) holds a narrower set of
+source checks in `internal/handler/booking_surfaces_contract_test.go`: the calendar is a
+labelled group and never an ARIA grid, the month label is a live region, each page has
+exactly one `<main>` and the widget none, the widget's form labels name their controls and
+its errors and assistant log are announced, and on each default palette the subtlest text
+colour (`--bk-subtle`) and the primary button's hover state meet 4.5:1. Everything else relies on the practices below
+and on review.
 
 ## What the pages follow
 
@@ -37,12 +43,17 @@ them; they rely on the practices below and on review.
   because it does not implement a grid's arrow-key navigation. In the admin app, dialogs,
   menus and selects come from shadcn-svelte and bits-ui rather than hand-rolled markup,
   so focus handling is the library's, not each page's.
-- **Visible focus.** Admin components draw a `focus-visible` ring; booking-page inputs show
-  a border and ring on focus. Never remove an outline without putting a visible one back.
-- **Labels.** Every booking-form field has a `<label for>`, including the host's custom
-  questions; controls without visible text (time zone, close buttons) carry an
-  `aria-label`. Errors are announced (`role="alert"`) and the slot list and assistant log
-  are `aria-live="polite"` regions.
+- **Visible focus.** Admin components draw a `focus-visible` ring. On the booking
+  surfaces, text inputs, selects and the assistant input show a border-colour change and a
+  light ring on focus; the time-zone select, which has no border, shows a 2px outline on
+  keyboard focus. Never remove an outline without putting a visible one back.
+- **Labels.** Every booking-form field, on the pages and in the embed widget, has a
+  `<label for>`, including the host's custom questions; controls without visible text
+  (time zone, close buttons) carry an `aria-label`. Booking errors are announced
+  (`role="alert"`) and the assistant log is an `aria-live="polite"` region on all three
+  surfaces. On the booking and manage pages the slot list is a polite live region too; the
+  embed widget rebuilds its slot list on every change instead, so a new list is not
+  announced there (see Known gaps).
 - **Colour.** Text and controls aim for WCAG AA contrast: 4.5:1 for body text, 3:1 for large
   text and for control boundaries and focus indicators. When a host picks a booking accent
   colour, the text on it is chosen black or white by luminance. Colour is never the only
@@ -56,9 +67,12 @@ them; they rely on the practices below and on review.
 
 ## Known gaps
 
-- No automated contrast check, including of a host's accent colour against the page.
-- No automated accessibility test of the booking surfaces or the video room (no axe or
-  similar run in CI).
+- Contrast is checked automatically only for the two colour pairs above, on the default
+  palettes; no check covers the other colours, or a host's accent colour against the page.
+- No browser-based accessibility audit of the booking surfaces or the video room (no axe
+  or similar run in CI); the source checks above are the only automated ones.
+- The embed widget's slot list is not announced when it changes, because the widget
+  re-renders its card rather than updating a persistent live region.
 - No screen-reader testing as part of the release routine.
 - The selected calendar day and time slot are shown visually but not yet exposed to
   assistive technology (for example with `aria-pressed`).

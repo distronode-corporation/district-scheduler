@@ -376,3 +376,33 @@ func TestEmbedJSDoesNotDependOnBookingLogic(t *testing.T) {
 		}
 	}
 }
+
+// TestEmbedFormIsLabelledAndAnnounced pins what docs/ACCESSIBILITY.md promises for the
+// widget's form and assistant, the way book.html already does it: every <label> the
+// widget builds names its control with for/id, a booking error is a role="alert", and the
+// assistant log is a polite live region. The widget builds these in JS, so no template
+// check reaches them.
+func TestEmbedFormIsLabelledAndAnnounced(t *testing.T) {
+	js := string(embedJS)
+	labels := regexp.MustCompile(`el\('label', \{([^}]*)`).FindAllStringSubmatch(js, -1)
+	if len(labels) < 6 {
+		t.Fatalf("found %d el('label', ...) calls in embed.js; expected the name, email, phone "+
+			"and three custom-question labels, so this test no longer reads the form", len(labels))
+	}
+	for _, m := range labels {
+		if !strings.Contains(m[1], "for: ") {
+			t.Errorf("embed.js: a label without for= is not associated with its control: el('label', {%s", m[1])
+		}
+	}
+	for _, id := range []string{"id: 'f-name'", "id: 'f-email'", "id: qid"} {
+		if !strings.Contains(js, id) {
+			t.Errorf("embed.js: no control carries %s, so its label's for= points at nothing", id)
+		}
+	}
+	if !strings.Contains(js, `el('p', { class: 'form-error', role: 'alert' })`) {
+		t.Error("embed.js: the booking error box is not role=\"alert\", so a failed booking is silent")
+	}
+	if !strings.Contains(js, `el('div', { class: 'asst-log', 'aria-live': 'polite' }`) {
+		t.Error("embed.js: the assistant log is not a live region, so replies are not announced")
+	}
+}
