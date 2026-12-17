@@ -11,6 +11,8 @@
 #   scripts/release-tag.sh verify vX.Y.Z  fetch that annotated tag from origin and verify it
 # Needs: curl, sha256sum, git; `install` writes under RUNNER_TEMP and appends to GITHUB_PATH
 # when they are set (in GitHub Actions), else under TMPDIR and prints the directory.
+# `verify` uses the copy `install` left there when it exists, else gitsign from PATH, so
+# `install` then `verify` works outside GitHub Actions without touching PATH.
 set -euo pipefail
 
 # sigstore/gitsign release v0.18.0, linux_amd64 binary. The digest is the one in that
@@ -28,8 +30,11 @@ die() {
 	exit 1
 }
 
+# Where `install` puts the pinned binary; `verify` looks here first.
+GITSIGN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
+
 install_gitsign() {
-	local dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
+	local dir=$GITSIGN_DIR
 	local url="https://github.com/sigstore/gitsign/releases/download/v${GITSIGN_VERSION}/gitsign_${GITSIGN_VERSION}_linux_amd64"
 	mkdir -p "$dir"
 	curl -fsSL --retry 3 -o "$dir/gitsign" "$url"
@@ -45,13 +50,21 @@ install_gitsign() {
 
 verify_tag() {
 	local tag=$1
-	[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a release tag: '$tag'"
+	# The same rule as release.yml: X.Y.Z with no leading zeros.
+	local n='(0|[1-9][0-9]*)'
+	[[ "$tag" =~ ^v$n\.$n\.$n$ ]] || die "not a release tag: '$tag'"
 	# actions/checkout can leave a tag ref pointing straight at the commit, which drops the
 	# annotated tag object that carries the signature, so fetch the tag object itself.
 	git fetch --quiet --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}"
 	[ "$(git cat-file -t "refs/tags/${tag}")" = tag ] ||
 		die "$tag is a lightweight tag; a release tag must be an annotated, signed tag"
-	gitsign verify-tag "$tag" \
+	local gitsign=gitsign
+	if [ -x "$GITSIGN_DIR/gitsign" ]; then
+		gitsign="$GITSIGN_DIR/gitsign"
+	elif ! command -v gitsign >/dev/null; then
+		die "gitsign not found; run '$0 install' first"
+	fi
+	"$gitsign" verify-tag "$tag" \
 		--certificate-identity "$SIGNER_IDENTITY" \
 		--certificate-oidc-issuer "$SIGNER_ISSUER"
 }
