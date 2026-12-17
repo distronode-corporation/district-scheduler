@@ -1,0 +1,145 @@
+package caldav
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseICSDuration(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+		ok   bool
+	}{
+		{"PT1H30M", 90 * time.Minute, true},
+		{"P1D", 24 * time.Hour, true},
+		{"P2W", 14 * 24 * time.Hour, true},
+		{"P1DT2H3M4S", 26*time.Hour + 3*time.Minute + 4*time.Second, true},
+		{"-PT15M", -15 * time.Minute, true},
+		{"+PT45S", 45 * time.Second, true},
+		{"  PT5M  ", 5 * time.Minute, true},
+		// RFC 5545 durations have no months, so an M before T contributes nothing rather
+		// than being read as minutes.
+		{"P1M", 0, true},
+		{"", 0, false},
+		{"-", 0, false},
+		{"1H", 0, false},
+		{"PT1X", 0, false},
+	} {
+		got, ok := parseICSDuration(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("parseICSDuration(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestParseICSTime(t *testing.T) {
+	toronto, err := time.LoadLocation("America/Toronto")
+	if err != nil {
+		t.Skipf("no tzdata: %v", err)
+	}
+	for _, tc := range []struct {
+		name         string
+		params       map[string]string
+		in           string
+		want         time.Time
+		isDate, okay bool
+	}{
+		{"utc", nil, "20261217T150000Z", time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC), false, true},
+		{"date by VALUE", map[string]string{"VALUE": "DATE"}, "20261217", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), true, true},
+		{"date by shape", nil, "20261217", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), true, true},
+		{"tzid", map[string]string{"TZID": "America/Toronto"}, "20261217T100000",
+			time.Date(2026, 12, 17, 10, 0, 0, 0, toronto).UTC(), false, true},
+		// An unknown zone falls back to UTC rather than dropping the event.
+		{"unknown tzid", map[string]string{"TZID": "Mars/Olympus"}, "20261217T100000",
+			time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC), false, true},
+		{"floating", nil, " 20261217T100000 ", time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC), false, true},
+		{"bad date", map[string]string{"VALUE": "DATE"}, "2026-12-17", time.Time{}, false, false},
+		{"bad utc", nil, "2026121715Z", time.Time{}, false, false},
+		{"bad local", nil, "tomorrow at ten", time.Time{}, false, false},
+	} {
+		got, isDate, ok := parseICSTime(tc.params, tc.in)
+		if ok != tc.okay || isDate != tc.isDate || !got.Equal(tc.want) {
+			t.Errorf("%s: parseICSTime(%q) = %v, %v, %v; want %v, %v, %v",
+				tc.name, tc.in, got, isDate, ok, tc.want, tc.isDate, tc.okay)
+		}
+	}
+}
+
+// TestParseVEvents covers what conflict checking reads from a calendar body: folded
+// lines, quoted parameters, DURATION instead of DTEND, the defaults for a missing end,
+// and the transparency and cancellation flags.
+func TestParseVEvents(t *testing.T) {
+	body := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"BEGIN:VTIMEZONE", // components other than VEVENT are skipped
+		"DTSTART:19700101T000000",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"DTSTART;TZID=\"UTC\":20261217T",
+		" 090000", // folded continuation
+		"DTEND:20261217T100000Z",
+		"TRANSP:TRANSPARENT",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"DTSTART:20261218T090000Z",
+		"DURATION:PT45M",
+		"STATUS:CANCELLED",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"DTSTART;VALUE=DATE:20261219",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"DTSTART:20261220T090000Z",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"DURATION:PT1H", // no start: the duration has nothing to apply to
+		"NOCOLONLINE",
+		"END:VEVENT",
+		"END:VCALENDAR",
+	}, "\r\n")
+
+	got := parseVEvents(body)
+	if len(got) != 5 {
+		t.Fatalf("parsed %d events, want 5: %+v", len(got), got)
+	}
+	d := func(day, h, m int) time.Time { return time.Date(2026, 12, day, h, m, 0, 0, time.UTC) }
+	want := []icsEvent{
+		{start: d(17, 9, 0), end: d(17, 10, 0), transparent: true},
+		{start: d(18, 9, 0), end: d(18, 9, 45), cancelled: true},
+		{start: d(19, 0, 0), end: d(20, 0, 0)}, // all-day defaults to one day
+		{start: d(20, 9, 0), end: d(20, 9, 0)}, // timed defaults to zero length
+		{},
+	}
+	for i := range want {
+		if !got[i].start.Equal(want[i].start) || !got[i].end.Equal(want[i].end) ||
+			got[i].transparent != want[i].transparent || got[i].cancelled != want[i].cancelled {
+			t.Errorf("event %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestFoldLine(t *testing.T) {
+	if got := foldLine("SUMMARY:short"); got != "SUMMARY:short" {
+		t.Errorf("a short line was folded: %q", got)
+	}
+	long := "DESCRIPTION:" + strings.Repeat("abcdefghij", 20)
+	folded := foldLine(long)
+	parts := strings.Split(folded, "\r\n")
+	if len(parts) < 3 {
+		t.Fatalf("a %d-octet line folded into %d parts", len(long), len(parts))
+	}
+	for i, p := range parts {
+		if len(p) > 75 {
+			t.Errorf("part %d is %d octets, over the RFC 5545 limit of 75", i, len(p))
+		}
+		if i > 0 && !strings.HasPrefix(p, " ") {
+			t.Errorf("continuation %d does not start with a space: %q", i, p)
+		}
+	}
+	// Unfolding gives the original back.
+	if un := unfold(folded); len(un) != 1 || un[0] != long {
+		t.Errorf("unfold(foldLine(x)) != x: %q", un)
+	}
+}
