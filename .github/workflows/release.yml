@@ -49,21 +49,38 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::version must be X.Y.Z, got '$VERSION'"
+          # No leading zeros: docker/metadata-action rejects 1.02.3 as SemVer and would
+          # publish no version tags for it.
+          n='(0|[1-9][0-9]*)'
+          if ! [[ "$VERSION" =~ ^$n\.$n\.$n$ ]]; then
+            echo "::error::version must be X.Y.Z with no leading zeros, got '$VERSION'"
             exit 1
           fi
           tag="v$VERSION"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "::error::$tag already exists; release tags are never moved"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          # A release tag is never re-created or moved. If it already exists on this very
+          # commit, an earlier run pushed it and then failed to start the publish, so this
+          # run only redoes that last step (Docker publish verifies the signature itself).
+          # Anywhere else, the version is taken.
+          on=$(git ls-remote --tags origin "refs/tags/$tag^{}" | cut -f1)
+          if [ -n "$on" ]; then
+            if [ "$on" != "$GITHUB_SHA" ]; then
+              echo "::error::$tag already exists on $on; release tags are never moved"
+              exit 1
+            fi
+            echo "::notice::$tag already exists on this commit; only starting the publish"
+            echo "RESUME=true" >> "$GITHUB_ENV"
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists as a lightweight tag; release tags are never moved"
             exit 1
           fi
-          echo "TAG=$tag" >> "$GITHUB_ENV"
 
       - name: Install gitsign
+        if: env.RESUME != 'true'
         run: scripts/release-tag.sh install
 
       - name: Create the signed tag
+        if: env.RESUME != 'true'
         env:
           # Use the runner's ambient OIDC token and fail rather than fall back to a
           # browser sign-in.
@@ -78,6 +95,7 @@ jobs:
 
       # The same check a user runs (docs/VERIFYING.md), before anything leaves the runner.
       - name: Verify the tag locally
+        if: env.RESUME != 'true'
         run: |
           gitsign verify-tag "$TAG" \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
@@ -86,6 +104,7 @@ jobs:
       # persist-credentials is off, so the token is handed to this one push and never
       # written to .git/config.
       - name: Push the tag
+        if: env.RESUME != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

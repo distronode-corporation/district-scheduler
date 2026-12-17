@@ -14,7 +14,10 @@ name: Docker publish
 #   * push to district  → push `:edge` + `:sha-<short>` (bleeding edge).
 #   * a `vX.Y.Z` tag    → push `:X.Y.Z`, `:X.Y`, and `:latest`, then cut a GitHub
 #                         Release. So `:latest` always tracks the newest *release*,
-#                         never raw district. Release tags are created and gitsign-signed
+#                         never raw district. A run on an older tag (a re-run, say)
+#                         pushes `:X.Y.Z` but moves `:latest` only if no newer release
+#                         tag exists, and `:X.Y` only if no newer patch of that minor
+#                         does. Release tags are created and gitsign-signed
 #                         by release.yml, which starts this workflow on the tag with a
 #                         workflow_dispatch (a tag pushed with GITHUB_TOKEN starts no
 #                         `push` run). A version tag whose signature does not verify is
@@ -48,9 +51,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch cancels the superseded run. A dispatch (release.yml starting
+# a publish on a tag) gets a group of its own and never cancels anything, so it cannot
+# interrupt a branch publish, nor a second dispatch on the same tag a running one.
 concurrency:
-  group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-publish-${{ github.event_name == 'workflow_dispatch' && 'dispatch-' || '' }}${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   REGISTRY: ghcr.io
@@ -63,6 +69,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      latest: ${{ steps.newest.outputs.latest }}
     permissions:
       contents: read
       packages: write
@@ -86,6 +94,32 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: scripts/release-tag.sh verify "$GITHUB_REF_NAME"
 
+      # `:latest` and `:X.Y` only move forward. Compares this tag with the versions of
+      # this repository's GitHub Releases, which only this workflow creates. Not with every
+      # tag: the repository also carries upstream's version tags, which were never
+      # published from here. latest=false when a newer release exists, minor=false when a
+      # newer patch of the same X.Y does. Off a tag the step is skipped and both outputs
+      # stay empty.
+      - name: Check whether this is the newest release
+        id: newest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          this="${GITHUB_REF_NAME#v}"
+          versions=$({
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName'
+            echo "$GITHUB_REF_NAME"
+          } | sed 's|^v||' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+          newest=$(printf '%s\n' "$versions" | sort -V | tail -n 1)
+          newest_minor=$(printf '%s\n' "$versions" |
+            awk -F. -v m="${this%.*}" '$1 "." $2 == m' | sort -V | tail -n 1)
+          if [ "$newest" = "$this" ]; then latest=auto; else latest=false; fi
+          if [ "$newest_minor" = "$this" ]; then minor=true; else minor=false; fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "minor=$minor" >> "$GITHUB_OUTPUT"
+          echo "newest release $newest, newest of ${this%.*} $newest_minor: latest=$latest, X.Y=$minor"
+
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -101,7 +135,8 @@ jobs:
       # Computes the tag set from the git ref:
       #   district   → edge, sha-<short>
       #   dev        → dev, sha-<short>
-      #   vX.Y.Z tag → X.Y.Z, X.Y, and latest (latest=auto only fires on a semver tag)
+      #   vX.Y.Z tag → X.Y.Z, X.Y, and latest (latest=auto only fires on a semver tag;
+      #                X.Y and latest are left alone on an older tag, see above)
       #
       # sha- is emitted for every branch build, not just the default one, so a
       # pre-release deploy can be pinned to an immutable tag that names its commit.
@@ -110,12 +145,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=${{ steps.newest.outputs.latest || 'auto' }}
           tags: |
             type=edge,branch=district
             type=ref,event=branch,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.newest.outputs.minor != 'false' }}
 
       - name: Build (push on branch pushes and on tags)
         id: push
@@ -181,16 +218,19 @@ jobs:
 
       # Preinstalled gh CLI + GITHUB_TOKEN (no third-party action — keeps the
       # supply-chain surface small). With both flags, gh puts the file's text first and
-      # the generated notes after it.
+      # the generated notes after it. A release for an older tag is not marked Latest,
+      # matching `:latest` above.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAVE_NOTES: ${{ steps.notes.outputs.have_notes }}
+          LATEST: ${{ needs.build.outputs.latest }}
         run: |
+          set -- --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
           if [ "$HAVE_NOTES" = "true" ]; then
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-              --notes-file release-notes.md --generate-notes --verify-tag
-          else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-              --generate-notes --verify-tag
+            set -- "$@" --notes-file release-notes.md
           fi
+          if [ "$LATEST" = "false" ]; then
+            set -- "$@" --latest=false
+          fi
+          gh release create "$GITHUB_REF_NAME" "$@"
