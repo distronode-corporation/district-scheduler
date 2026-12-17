@@ -1,12 +1,12 @@
 # District Scheduler — agent notes
 
-Go backend (SQLite, `go:embed`s the built SvelteKit SPA) + SvelteKit 5 admin UI
+Go backend (SQLite, `go:embed`s the built SvelteKit SPA) + SvelteKit 3 admin UI
 served under `/admin/`. Public booking pages are server-rendered Go templates
 (`internal/handler/templates/*.html`), distinct from the Svelte admin app.
 
 ## Frontend toolchain
 
-- Vite 8 (Rolldown) · SvelteKit 2 · Svelte 5 · Tailwind v4 (`@tailwindcss/vite`)
+- Vite 8 (Rolldown) · SvelteKit 3 · Svelte 5 · Tailwind v4 (`@tailwindcss/vite`)
   · bits-ui / shadcn-svelte · Vitest 4 browser mode.
 - The frontend is embedded at Go compile time (`frontend/embed.go` →
   `//go:embed all:build`). To see frontend changes in the running app: rebuild
