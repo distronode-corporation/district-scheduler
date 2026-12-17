@@ -8,6 +8,7 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/distronode-corporation/district-scheduler/badge)](https://scorecard.dev/viewer/?uri=github.com/distronode-corporation/district-scheduler)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18262/badge)](https://www.bestpractices.dev/projects/18262)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18262/baseline)](https://www.bestpractices.dev/projects/18262)
 
 **A fork of [Calnode](https://github.com/Calnode/calnode)**, the Apache-2.0 scheduling engine,
 run by Distronode Corporation as the scheduling engine behind every
