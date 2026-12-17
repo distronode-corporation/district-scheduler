@@ -89,9 +89,9 @@ Entries below are a mixture, and which is which decides where a patch should go:
   reloads the event type, so its booking link and embed snippet are the new ones.
 - Building the admin app now needs Node 22.17 or newer.
 - **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
-  development server that is exposed to the network; fixed in 8.3.7). Vite only builds and
-  serves the app in development, `pnpm dev` listens on localhost, and the published image
-  does not contain it.
+  development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
+  locally and in the image's build stage, and serves it only on a developer's machine,
+  where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
 ### OpenSSF Best Practices, silver
 
