@@ -81,8 +81,8 @@ Fork-only. Operators: the first item changes a default.
   mail catcher, for instance) must now set `EMAIL_SMTP_STARTTLS=false`. Settings already in
   the database are not changed, whether saved in the admin console or seeded from the
   environment on first boot, because they are the operator's recorded choice: an instance
-  first booted with only `EMAIL_SMTP_HOST` keeps the plaintext setting it stored then, so
-  check Settings → Email and turn STARTTLS on there. New settings saved in the console
+  first booted before this release with only `EMAIL_SMTP_HOST` keeps the plaintext setting
+  it stored then, so check Settings → Email and turn STARTTLS on there. New settings saved in the console
   already defaulted to STARTTLS.
 - **CI measures statement coverage** for Go (both database lanes, merged) and the admin
   app, and fails when the Go number is below a recorded floor (the admin app's number is

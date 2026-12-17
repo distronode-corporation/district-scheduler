@@ -34,8 +34,8 @@ fi
 # count". A block appears once per test binary and once per lane, so the merge keys on
 # the block and counts its statements as covered if any copy ran. The percentage is
 # computed here, unrounded, so the floor is compared with the exact ratio rather than
-# with `go tool cover`'s one-decimal display. That tool reads the same merged file and
-# agrees to the decimal, which is what `go tool cover -html` shows a contributor.
+# with `go tool cover`'s one-decimal display. The output is only these three numbers, not
+# a profile; `go tool cover -html` reads one lane's profile (docs/TESTING-COVERAGE.md).
 tail -q -n +2 "${profiles[@]}" | awk '
 	{ n[$1] = $2; if ($3 > 0) hit[$1] = 1 }
 	END {
