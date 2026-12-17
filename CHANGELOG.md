@@ -84,6 +84,10 @@ Fork-only. Operators: the first item changes a default.
   first booted before this release with only `EMAIL_SMTP_HOST` keeps the plaintext setting
   it stored then, so check Settings → Email and turn STARTTLS on there. New settings saved in the console
   already defaulted to STARTTLS.
+  The same default now applies when a request leaves the field out: `smtp_starttls` in
+  `PATCH /v1/settings/email` and `defaults.smtp.starttls` in `POST /v1/platform/workspaces`
+  mean on unless implicit TLS is set. Stored rows are still not changed, and a later
+  `PATCH` without the field keeps the stored choice for the same server.
 - **CI measures statement coverage** for Go (both database lanes, merged) and the admin
   app, and fails when the Go number is below a recorded floor (the admin app's number is
   reported, not gated) ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
@@ -97,6 +101,9 @@ Fork-only. Operators: the first item changes a default.
   https-only rule applied to the URL a tenant configured; a 307 or 308 from that URL
   could still move the delivery to `http://`. Single-tenant instances still follow any
   redirect.
+- **The webhook target check understands NAT64 addresses**: one in `64:ff9b::/96` is
+  judged by the IPv4 address it carries, and `64:ff9b:1::/48` (local use) is treated like
+  Teredo and 6to4.
 - **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
 - **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
   (threat model and assurance case).

@@ -74,7 +74,9 @@ var awsIPv6MetadataAddr = net.ParseIP("fd00:ec2::254")
 // best-effort validation (e.g. at config-save time) that want to treat "definitely
 // metadata" and "failed to resolve right now" differently — a save-time DNS hiccup
 // shouldn't block saving a setting the way an actual metadata address should.
+// Like IsPrivateIP, it judges a NAT64 address by the IPv4 address it carries.
 func IsLinkLocal(ip net.IP) bool {
+	ip = carriedIPv4(ip)
 	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.Equal(awsIPv6MetadataAddr)
 }
 
@@ -169,12 +171,26 @@ func dialGuardTransport(resolve func(context.Context, string) ([]net.IPAddr, err
 
 // IsPrivateIP reports whether ip is a loopback, unspecified, link-local, or
 // private-use address. Used to block SSRF-prone webhook delivery targets.
+//
+// An address in NAT64's well-known prefix is judged by the IPv4 address it carries: on an
+// IPv6-only network every public IPv4 host resolves to one.
 func IsPrivateIP(ip net.IP) bool {
+	ip = carriedIPv4(ip)
 	return ip.IsLoopback() ||
 		ip.IsUnspecified() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		inPrivateRange(ip)
+}
+
+// carriedIPv4 returns the IPv4 address inside an address in NAT64's well-known prefix,
+// and any other address unchanged.
+func carriedIPv4(ip net.IP) net.IP {
+	if !nat64WellKnown.Contains(ip) {
+		return ip
+	}
+	v6 := ip.To16()
+	return net.IPv4(v6[12], v6[13], v6[14], v6[15])
 }
 
 func inPrivateRange(ip net.IP) bool {
@@ -187,8 +203,16 @@ func inPrivateRange(ip net.IP) bool {
 }
 
 // privateRanges lists IPv4/IPv6 blocks that must never be reachable as
-// webhook delivery targets: RFC 1918, CGNAT (RFC 6598), IPv6 ULA (RFC 4193).
+// webhook delivery targets: RFC 1918, CGNAT (RFC 6598), IPv6 ULA (RFC 4193), and the
+// IPv6 prefixes that carry an IPv4 address (Teredo, 6to4, local-use NAT64). The
+// well-known NAT64 prefix is not here: IsPrivateIP judges the address inside it.
 var privateRanges []*net.IPNet
+
+// nat64WellKnown is 64:ff9b::/96 (RFC 6052); the low 32 bits are the IPv4 address.
+var nat64WellKnown = &net.IPNet{
+	IP:   net.ParseIP("64:ff9b::"),
+	Mask: net.CIDRMask(96, 128),
+}
 
 func init() {
 	for _, s := range []string{
@@ -196,10 +220,11 @@ func init() {
 		"10.0.0.0/8",
 		"172.16.0.0/12",
 		"192.168.0.0/16",
-		"100.64.0.0/10", // CGNAT (RFC 6598)
-		"fc00::/7",      // IPv6 ULA (RFC 4193)
-		"2001::/32",     // Teredo; encodes IPv4 inside IPv6
-		"2002::/16",     // 6to4; encodes IPv4 inside IPv6
+		"100.64.0.0/10",  // CGNAT (RFC 6598)
+		"fc00::/7",       // IPv6 ULA (RFC 4193)
+		"2001::/32",      // Teredo; encodes IPv4 inside IPv6
+		"2002::/16",      // 6to4; encodes IPv4 inside IPv6
+		"64:ff9b:1::/48", // NAT64 local-use prefix (RFC 8215)
 	} {
 		_, cidr, err := net.ParseCIDR(s)
 		if err != nil {

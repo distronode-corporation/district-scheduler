@@ -217,7 +217,8 @@ which `git commit -s` adds when your git `user.name` and `user.email` are the on
 commit is authored under (the check compares the sign-off's address with the author's).
 It certifies that you wrote the change, or otherwise have the
 right to submit it under the project's licence. The `DCO` check on each pull request
-lists any commit without one, merge commits included; fix it with `git commit --amend -s`,
+lists any commit without one, including a merge commit that carries changes of its own
+(a plain GitHub "Update branch" merge needs none); fix it with `git commit --amend -s`,
 or `git fetch origin && git rebase --signoff origin/district` for several (`origin` being
 this repository). The rebase leaves out merge commits: a merge of `district` into your
 branch is not needed after it, but a change made only inside a merge commit is dropped, so

@@ -49,14 +49,17 @@ log in to that registry first (`docker login`), since `gh` reads the image's dig
 gh attestation verify \
   oci://ghcr.io/distronode-corporation/district-scheduler@sha256:<digest> \
   --repo distronode-corporation/district-scheduler \
-  --signer-workflow distronode-corporation/district-scheduler/.github/workflows/docker-publish.yml
+  --signer-workflow distronode-corporation/district-scheduler/.github/workflows/docker-publish.yml \
+  --source-ref refs/heads/district
 ```
 
 It exits 0 only when a provenance attestation for that exact digest exists, its signature
 chains to Sigstore's root, the certificate was issued to the named workflow in this
 repository, and the log entry is present. Add `--format json` to see the statement,
-including the commit (`resolvedDependencies`) and the run (`runDetails`). To accept only
-images built from the default branch, also pass `--source-ref refs/heads/district`.
+including the commit (`resolvedDependencies`) and the run (`runDetails`).
+`--source-ref` accepts only images built from that ref: `refs/heads/district` for the
+default branch's images, `refs/heads/dev` for a `:dev` image, or `refs/tags/vX.Y.Z` for a
+version tag.
 
 ## Verify from a saved bundle
 
@@ -75,6 +78,7 @@ gh attestation verify \
   oci://ghcr.io/distronode-corporation/district-scheduler@sha256:<digest> \
   --repo distronode-corporation/district-scheduler \
   --signer-workflow distronode-corporation/district-scheduler/.github/workflows/docker-publish.yml \
+  --source-ref refs/heads/district \
   --bundle sha256:<digest>.jsonl \
   --custom-trusted-root trusted_root.jsonl
 ```

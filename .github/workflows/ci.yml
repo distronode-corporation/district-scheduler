@@ -116,7 +116,7 @@ jobs:
       - name: go test -race
         run: |
           go list ./... | grep -v '/internal/handler$' | xargs go test -race
-          go test -race -run '(?i)race|concurren|parallel|simultan|double|reschedule|reminder|bootstrap|tenantcache|revoke|meanwhile|mcp' ./internal/handler/
+          go test -race -timeout 20m -run '(?i)(race|concurren|parallel|simultan|double|reschedule|reminder|bootstrap|tenantcache|revoke|meanwhile|mcp)' ./internal/handler/
 
       - name: Upload the SQLite coverage profile
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

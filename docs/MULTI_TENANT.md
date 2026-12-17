@@ -369,6 +369,11 @@ local `HH:MM` and defaulting the zone would move the workspace's hours), the fir
 webhook subscribed to **every** event the codebase emits, the default event type, and the owner's
 working hours. Either the tenant exists complete or it does not exist.
 
+`defaults.smtp.starttls` left out means on unless `tls` is true, the same default as
+`EMAIL_SMTP_STARTTLS`; plaintext SMTP needs an explicit `false`. `PATCH /v1/settings/email`
+treats an omitted `smtp_starttls` the same way for a new server, and keeps the stored
+choice while `smtp_host` and `smtp_tls` stay the same.
+
 ⛔ **`defaults.event_type.availability` becomes the OWNER's working hours, not the event type's.**
 The rules are written as global rules (`event_type_id` NULL) belonging to the owner, despite where
 the field sits in the body; the name is the website client's and is kept. Slot generation offers
