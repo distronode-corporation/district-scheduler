@@ -40,7 +40,7 @@ Deliberate split (see CLAUDE.md):
 
 | Surface | Tech | Served at | Why |
 |---|---|---|---|
-| **Admin app** | SvelteKit 2 SPA (Svelte 5, Vite 8, Tailwind 4, shadcn-svelte/bits-ui) | `/admin/*` | Rich, authenticated, many interactive pages → a framework SPA earns its weight. Embedded via `//go:embed all:build` (`frontend/embed.go`). |
+| **Admin app** | SvelteKit 3 SPA (Svelte 5, Vite 8, Tailwind 4, shadcn-svelte/bits-ui) | `/admin/*` | Rich, authenticated, many interactive pages → a framework SPA earns its weight. Embedded via `//go:embed all:build` (`frontend/embed.go`). |
 | **Public pages** | Server-rendered Go `html/template` + vanilla JS | `/book/{slug}`, `/manage/{token}` | A booker clicking an email link should get instant first paint and a tiny payload — hand-written HTML beats shipping a framework runtime. |
 | **Favicon** | single embedded `favicon.svg` | `/favicon.svg`, `/favicon.ico`, `/admin/favicon.svg` | One source (`frontend.FaviconHandler`) shared by all pages. |
 
@@ -1037,7 +1037,7 @@ as the desired state:
 
 Each account can set `booking_accent` in its profile. The default preserves the dark booking controls. Booking pages, management pages, and the embed widget use the event owner's color, with a contrasting text color chosen by luminance. The profile API accepts only six-digit hex colors. In this fork the hosted booking and management pages apply the accent only when it differs from the column default (`#111827`), so a host who never picked one keeps the page theme's primary (the District palette); the widget keeps the neutral ink either way.
 
-- Svelte 5, SvelteKit 2 (adapter-static SPA), Vite 8 (Rolldown), Tailwind v4
+- Svelte 5, SvelteKit 3 (adapter-static SPA), Vite 8 (Rolldown), Tailwind v4
   (`@tailwindcss/vite`), shadcn-svelte (nova style) + bits-ui, tailwind-variants 3,
   **tailwind-merge v3** (must match Tailwind v4 — v2 mis-merges v4 classes; memory
   `tailwind-merge-version`). `pnpm` only; `pnpm exec` for local bins (`pnpm dlx` has

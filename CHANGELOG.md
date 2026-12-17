@@ -85,7 +85,9 @@ Entries below are a mixture, and which is which decides where a patch should go:
   became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
   checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
 - Renaming an event type's slug and then saving again now addresses the new slug: the
-  page reads its slug from the route's typed `params`, which follow the rename.
+  page reads its slug from the route's typed `params`, which follow the rename, and
+  reloads the event type, so its booking link and embed snippet are the new ones.
+- Building the admin app now needs Node 22.17 or newer.
 
 ### OpenSSF Best Practices, silver
 

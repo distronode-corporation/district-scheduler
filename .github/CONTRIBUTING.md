@@ -21,7 +21,7 @@ which applies to this repository. Where the project is heading is in
 
 - **Go 1.26+**; `go.mod` pins the 1.27.5 toolchain, which is what CI tests and both
   Dockerfiles build with (the SQLite build is pure-Go, so no CGO and no C toolchain)
-- **Node 20+** and **pnpm** (the admin UI is SvelteKit; we use `pnpm`, not npm)
+- **Node 22.17+** (SvelteKit 3's minimum; CI uses 24) and **pnpm** (the admin UI is SvelteKit; we use `pnpm`, not npm)
 - **PostgreSQL 17** (what CI's `postgres` job runs), only if you are touching SQL or the
   tenancy model. See Tests.
 

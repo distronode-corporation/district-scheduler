@@ -410,8 +410,9 @@
 			// leaving it in history is a back button that breaks.
 			if (effSlug !== slug) {
 				await goto(resolve('/event-types/[slug]', { slug: effSlug }), { replace: true });
-				return;
 			}
+			// Reloaded after a rename too: the page stays mounted, and the booking link and
+			// embed snippet come from the loaded event type.
 			await loadET();
 			await loadHosts();
 		} catch (e: any) {
