@@ -4,7 +4,7 @@
 # CI's `coverage` job runs it on the SQLite and PostgreSQL lanes' profiles;
 # docs/TESTING-COVERAGE.md says how to produce the same profiles locally.
 #
-# Usage: COVERAGE_FLOOR=63 scripts/coverage-floor.sh go-a.out [go-b.out ...] [frontend-summary.json]
+# Usage: COVERAGE_FLOOR=70 scripts/coverage-floor.sh go-a.out [go-b.out ...] [frontend-summary.json]
 # Needs: Go (go tool cover) and, for the frontend summary, jq.
 set -euo pipefail
 
