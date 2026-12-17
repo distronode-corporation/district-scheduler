@@ -1,4 +1,4 @@
-# Verifying a published image
+# Verifying a published image or release tag
 
 District Scheduler is released as a container image,
 `ghcr.io/distronode-corporation/district-scheduler`, published by the
@@ -7,6 +7,8 @@ District Scheduler is released as a container image,
 GitHub Release; this fork has published none so far). All three paths are signed the same
 way. The fork publishes no source tarballs or binaries of its own; the
 image is the release. Pin it by digest (see the README, "Releases and versioning").
+Version tags are signed too, from the first one this fork cuts; see
+[Verify a release tag](#verify-a-release-tag) below.
 
 ## What is signed
 
@@ -82,6 +84,61 @@ gh attestation verify \
   --bundle sha256:<digest>.jsonl \
   --custom-trusted-root trusted_root.jsonl
 ```
+
+## Verify a release tag
+
+Release tags (`vX.Y.Z`) are created by the [Release](../.github/workflows/release.yml)
+workflow, never pushed by hand, and signed there with [gitsign](https://github.com/sigstore/gitsign),
+Sigstore's keyless signing for git. As with the image, there is no project key: Fulcio
+issues the run a short-lived certificate after checking its GitHub Actions OIDC token, and
+the signature is recorded in Rekor. The certificate names:
+
+- identity `https://github.com/distronode-corporation/district-scheduler/.github/workflows/release.yml@refs/heads/district`
+- issuer `https://token.actions.githubusercontent.com`
+
+Upstream Calnode's tags, which this repository inherits, are upstream's and are not signed
+this way.
+
+[Install gitsign](https://github.com/sigstore/gitsign#installation) (no configuration is
+needed to verify), then, in a clone of this repository:
+
+```sh
+git fetch origin tag vX.Y.Z
+gitsign verify-tag vX.Y.Z \
+  --certificate-identity https://github.com/distronode-corporation/district-scheduler/.github/workflows/release.yml@refs/heads/district \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+It exits 0 only when the tag's signature is valid, its certificate chains to Sigstore's
+root and was issued to that workflow on the default branch, and the signature is in the
+Rekor log. Plain `git verify-tag` (with `gpg.format x509` and `gpg.x509.program gitsign`
+set) checks the signature and prints the signer, but does not require a particular
+identity, so prefer `gitsign verify-tag`. `git rev-parse vX.Y.Z^{commit}` then prints the
+commit the release is.
+
+The [Docker publish](../.github/workflows/docker-publish.yml) workflow runs the same check
+on a version tag before it pushes anything, so an unsigned or wrongly signed tag gets no
+image and no GitHub Release.
+
+### Verify a GitHub Release
+
+A GitHub Release is created only by that publish run, after the tag verified and the image
+was built and attested. To check one, verify its tag as above, then verify the image it
+ships with the image command earlier in this document, built from the tag:
+
+```sh
+gh attestation verify \
+  oci://ghcr.io/distronode-corporation/district-scheduler@sha256:<digest> \
+  --repo distronode-corporation/district-scheduler \
+  --signer-workflow distronode-corporation/district-scheduler/.github/workflows/docker-publish.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+where `<digest>` is the one `docker buildx imagetools inspect
+ghcr.io/distronode-corporation/district-scheduler:X.Y.Z` prints. The attestation's commit
+(`--format json`, `resolvedDependencies`) should be the one the tag points at. The
+Release's text is notes, not evidence: it is not signed, and an account with write access
+can edit it.
 
 ## What a passing check does and does not tell you
 

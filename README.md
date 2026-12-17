@@ -279,6 +279,8 @@ upstream's, and this repository inherits them without publishing releases of its
 which is deliberately empty, and [CHANGELOG.md](CHANGELOG.md), which is the record. Every
 published image carries a Sigstore-signed build provenance attestation;
 [docs/VERIFYING.md](docs/VERIFYING.md) shows how to check it before you deploy a digest.
+If this fork does cut a version tag, a workflow creates it and signs it keyless with
+gitsign, and the same document shows how to verify the tag.
 
 Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
 the owner account, connect a calendar, add an event type). Put a TLS-terminating
@@ -388,7 +390,7 @@ due-diligence accelerator.
 | [AUDIT.md](AUDIT.md) + [audit/claims.yaml](audit/claims.yaml) | Audit it yourself: the scanner block, the adversarial prompt-pack, and every claim mapped to how to falsify it |
 | [CONTRIBUTING.md](.github/CONTRIBUTING.md) | Building, running and testing locally, and how a change gets forwarded upstream |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | The threat model, trust boundaries and assurance case: how the design applies secure design principles and counters common weaknesses |
-| [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance |
+| [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance, and a release tag's signature |
 | [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md) | The repeatable-build check and how to run it yourself |
 | [docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md) | How test coverage is measured, the current numbers and the floor |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |

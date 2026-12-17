@@ -12,9 +12,13 @@ name: Docker publish
 #                         branch to a real instance to test it before it reaches district.
 #                         Deliberately does NOT move `:edge` or `:latest`.
 #   * push to district  → push `:edge` + `:sha-<short>` (bleeding edge).
-#   * push a `vX.Y.Z` tag → push `:X.Y.Z`, `:X.Y`, and `:latest`, then cut a GitHub
+#   * a `vX.Y.Z` tag    → push `:X.Y.Z`, `:X.Y`, and `:latest`, then cut a GitHub
 #                         Release. So `:latest` always tracks the newest *release*,
-#                         never raw district. This fork publishes no release tags.
+#                         never raw district. Release tags are created and gitsign-signed
+#                         by release.yml, which starts this workflow on the tag with a
+#                         workflow_dispatch (a tag pushed with GITHUB_TOKEN starts no
+#                         `push` run). A version tag whose signature does not verify is
+#                         refused before anything is pushed.
 #
 # Pin a deployment to `:sha-<short>`, never to `:dev` or `:edge` — those move under
 # you, and then nothing records which commit an instance is actually running.
@@ -35,6 +39,9 @@ on:
     branches: [district, dev]
     tags: ['v*.*.*']
   pull_request:
+  # Only release.yml is meant to use this, on a version tag; the build job refuses a
+  # dispatch on any other ref.
+  workflow_dispatch:
 
 # Read-only by default; the two jobs below widen it to exactly what each needs
 # (packages: write to push to GHCR, contents: write to cut the Release).
@@ -53,6 +60,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -66,6 +74,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A version tag publishes `:latest` and a Release, so it must carry release.yml's
+      # gitsign signature (scripts/release-tag.sh, docs/VERIFYING.md). Tags from before
+      # signing began are not rebuilt, so none is exempted.
+      - name: Install gitsign
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: scripts/release-tag.sh install
+
+      - name: Verify the release tag's signature
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: scripts/release-tag.sh verify "$GITHUB_REF_NAME"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -140,10 +159,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Pull the matching version's section out of CHANGELOG.md for the release body,
-      # so the GitHub Release and the CHANGELOG stay identical. Index-based (not a `\[`
-      # regex) so it's portable across awk flavours. Falls back to GitHub's
-      # auto-generated notes if there's no CHANGELOG entry for the tag.
+      # Pull the matching version's section out of CHANGELOG.md, if there is one, to
+      # head the release body. Index-based (not a `\[` regex) so it's portable across awk
+      # flavours. GitHub's generated notes always follow it: every merged pull request
+      # "by @login in #N", and a New Contributors section.
       - name: Extract release notes from CHANGELOG
         id: notes
         run: |
@@ -161,7 +180,8 @@ jobs:
           fi
 
       # Preinstalled gh CLI + GITHUB_TOKEN (no third-party action — keeps the
-      # supply-chain surface small).
+      # supply-chain surface small). With both flags, gh puts the file's text first and
+      # the generated notes after it.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -169,7 +189,7 @@ jobs:
         run: |
           if [ "$HAVE_NOTES" = "true" ]; then
             gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-              --notes-file release-notes.md --verify-tag
+              --notes-file release-notes.md --generate-notes --verify-tag
           else
             gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
               --generate-notes --verify-tag
