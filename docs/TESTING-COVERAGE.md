@@ -32,15 +32,17 @@ How much of the code the automated tests run, how it is measured, and what the f
 
 ## Current numbers
 
-Measured in December 2026, on the commit that introduced this page:
+Measured in December 2026, in CI on the pull request that introduced this page:
 
 | suite | statements | covered | coverage |
 |---|---|---|---|
-| Go, SQLite lane | 15,603 | 9,944 | 63.7% |
+| Go, both lanes merged (the gated number) | 15,603 | 11,085 | 71.0% |
+| Go, SQLite lane | 15,603 | 9,948 | 63.8% |
+| Go, PostgreSQL lane | 15,603 | 11,062 | 70.9% |
 | Admin app | 5,263 | 72 | 1.4% |
 | Booking-page logic modules (lines, Node) | 239 | 235 | 98.3% |
 
-The floor is set just below the merged Go number, so it stops coverage from falling while
+The floor (70%) is set just below the merged Go number, so it stops coverage from falling while
 it is raised. The target is 80% statement coverage (the OpenSSF Best Practices silver
 level), then 90% with 80% branch coverage (gold). The largest gaps, in statements not
 covered: `internal/handler` (the HTTP handlers, about 60% of all Go statements),
