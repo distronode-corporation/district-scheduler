@@ -7,6 +7,7 @@
 # District Scheduler
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/distronode-corporation/district-scheduler/badge)](https://scorecard.dev/viewer/?uri=github.com/distronode-corporation/district-scheduler)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18262/badge)](https://www.bestpractices.dev/projects/18262)
 
 **A fork of [Calnode](https://github.com/Calnode/calnode)**, the Apache-2.0 scheduling engine,
 run by Distronode Corporation as the scheduling engine behind every
@@ -275,7 +276,9 @@ docker run -d -p 3000:3000 \
 nothing records which commit an instance is running. Upstream's own tags and releases are
 upstream's, and this repository inherits them without publishing releases of its own. See
 [this fork's releases](https://github.com/distronode-corporation/district-scheduler/releases),
-which is deliberately empty, and [CHANGELOG.md](CHANGELOG.md), which is the record.
+which is deliberately empty, and [CHANGELOG.md](CHANGELOG.md), which is the record. Every
+published image carries a Sigstore-signed build provenance attestation;
+[docs/VERIFYING.md](docs/VERIFYING.md) shows how to check it before you deploy a digest.
 
 Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
 the owner account, connect a calendar, add an event type). Put a TLS-terminating
@@ -326,8 +329,8 @@ domains, Resend email, Google & Microsoft OAuth, Litestream backups, troubleshoo
 - **`MULTI_TENANT`**: many isolated workspaces in one process, PostgreSQL row-level security,
   a platform API, a signed session hand-off, export, import and per-attendee erasure
 
-**On the roadmap**
-- OpenAPI spec
+**On the roadmap**: an OpenAPI spec, and the rest of the next twelve months in
+[ROADMAP.md](ROADMAP.md), including what this fork will not do.
 
 ---
 
@@ -384,7 +387,12 @@ due-diligence accelerator.
 | [docs/VIDEO.md](docs/VIDEO.md) | Built-in video meetings: LiveKit setup, recording, consent, the AI notetaker |
 | [AUDIT.md](AUDIT.md) + [audit/claims.yaml](audit/claims.yaml) | Audit it yourself: the scanner block, the adversarial prompt-pack, and every claim mapped to how to falsify it |
 | [CONTRIBUTING.md](.github/CONTRIBUTING.md) | Building, running and testing locally, and how a change gets forwarded upstream |
+| [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | The threat model, trust boundaries and assurance case: how the design applies secure design principles and counters common weaknesses |
+| [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance |
+| [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md) | The repeatable-build check and how to run it yourself |
+| [docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md) | How test coverage is measured, the current numbers and the floor |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
+| [ROADMAP.md](ROADMAP.md) | What the next twelve months hold, and what this fork will not do |
 | [CHANGELOG.md](CHANGELOG.md) | What changed, and which entries are this fork's |
 
 There are no screenshots here on purpose. To see the booking surface, run either image
@@ -428,6 +436,10 @@ belongs here: upstream does not ship them.
   change belongs upstream.
 - [SECURITY.md](SECURITY.md): report a vulnerability privately, never in a public issue.
 - [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md): how we expect people to behave here.
+- [GOVERNANCE.md](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md):
+  the organization's governance, which applies to this repository: roles, how a change is
+  accepted, disputes and continuity.
+- [ROADMAP.md](ROADMAP.md): what is planned for the next twelve months.
 - [SUPPORT.md](.github/SUPPORT.md): where questions, bugs and District AI product support go.
 
 ---
