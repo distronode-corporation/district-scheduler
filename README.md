@@ -392,6 +392,7 @@ due-diligence accelerator.
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | The threat model, trust boundaries and assurance case: how the design applies secure design principles and counters common weaknesses |
 | [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance, and a release tag's signature |
 | [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md) | The repeatable-build check and how to run it yourself |
+| [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) | The accessibility target (WCAG 2.2 AA), what CI enforces, what the pages follow, and the known gaps |
 | [docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md) | How test coverage is measured, the current numbers and the floor |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
 | [ROADMAP.md](ROADMAP.md) | What the next twelve months hold, and what this fork will not do |
