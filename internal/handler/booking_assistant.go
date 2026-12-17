@@ -30,6 +30,19 @@ func stripReasoning(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// partialReasoningTag returns how many trailing bytes of s could be the start of a
+// reasoning tag that is still arriving ("<", "<thi", "<thinking"). A stream holds them
+// back: once sent, a token cannot be taken back when the rest of the tag shows up.
+func partialReasoningTag(s string) int {
+	for n := min(len(s), len("<thinking>")-1); n > 0; n-- {
+		suffix := s[len(s)-n:]
+		if strings.HasPrefix("<think>", suffix) || strings.HasPrefix("<thinking>", suffix) {
+			return n
+		}
+	}
+	return 0
+}
+
 // Conversational booking assistant (PRD §8.11) — the public, user-facing AI feature. A
 // booker chats in natural language; the LLM drives a NARROW, event-type-scoped tool set
 // (find slots, book) over the same deterministic cores the rest of the app uses. The LLM
@@ -174,17 +187,24 @@ func (h *Handler) BookingAssistant(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if sse {
 			// Stream content deltas, stripping <think> as we go (recompute the cleaned
-			// text each fragment and emit only the new suffix).
+			// text each fragment and emit only the new suffix). A tag split across
+			// fragments is held back until it is complete or proves not to be one.
 			var full strings.Builder
 			var prevClean string
-			res, err = client.ChatStream(r.Context(), chatReq, func(frag string) {
-				full.WriteString(frag)
-				clean := stripReasoning(full.String())
+			emit := func(clean string) {
 				if len(clean) > len(prevClean) {
 					sendSSE(map[string]any{"type": "token", "text": clean[len(prevClean):]})
 					prevClean = clean
 				}
+			}
+			res, err = client.ChatStream(r.Context(), chatReq, func(frag string) {
+				full.WriteString(frag)
+				clean := stripReasoning(full.String())
+				emit(clean[:len(clean)-partialReasoningTag(clean)])
 			})
+			if err == nil {
+				emit(stripReasoning(full.String())) // whatever was held back and was not a tag
+			}
 		} else {
 			res, err = client.Chat(r.Context(), chatReq)
 		}
