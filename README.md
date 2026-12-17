@@ -272,16 +272,17 @@ docker run -d -p 3000:3000 \
 
 **This fork has no release lines and no backports.** It ships by digest: a push to
 `district` publishes `:edge` and `:sha-<short>`, a push to `dev` publishes `:dev` and
-`:sha-<short>`, and nothing moves `:latest`. Pin the **digest** you tested, or at least
+`:sha-<short>`, and only a release moves `:latest`. Pin the **digest** you tested, or at least
 `:sha-<short>`, which names the commit; `:edge` and `:dev` move under you, and then
 nothing records which commit an instance is running. Upstream's own tags and releases are
-upstream's, and this repository inherits them without publishing releases of its own. See
-[this fork's releases](https://github.com/distronode-corporation/district-scheduler/releases),
-which is deliberately empty, and [CHANGELOG.md](CHANGELOG.md), which is the record. Every
+upstream's, and this repository inherits them. This fork cuts a release of its own only on
+demand, so [its releases page](https://github.com/distronode-corporation/district-scheduler/releases)
+holds few or none, and [CHANGELOG.md](CHANGELOG.md) is the record. Every
 published image carries a Sigstore-signed build provenance attestation;
 [docs/VERIFYING.md](docs/VERIFYING.md) shows how to check it before you deploy a digest.
-If this fork does cut a version tag, a workflow creates it and signs it keyless with
-gitsign, and the same document shows how to verify the tag.
+When this fork cuts a release, a workflow creates its `vX.Y.Z` tag and signs it keyless
+with gitsign, the image publish moves `:latest` to it, and the same document shows how to
+verify the tag.
 
 Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
 the owner account, connect a calendar, add an event type). Put a TLS-terminating

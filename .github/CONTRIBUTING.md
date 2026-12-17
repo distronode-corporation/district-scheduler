@@ -205,18 +205,24 @@ This fork ships by digest, so a release is rare. When one is cut:
    a `## [X.Y.Z]` section if the release should carry hand-written notes.
 2. Run the **Release** workflow on `district`, from the Actions tab or with
    `gh workflow run release.yml --ref district -f version=X.Y.Z` (needs write access).
-3. The workflow refuses a malformed version or an existing tag, creates the annotated tag
+3. The workflow refuses a malformed version (X.Y.Z, no leading zeros) or a tag that
+   already exists on another commit, creates the annotated tag
    `vX.Y.Z` on that commit, signs it with gitsign (keyless: the run's GitHub Actions OIDC
    identity, no personal key and no stored secret), checks the signature, pushes the tag
    and starts **Docker publish** on it.
-4. Docker publish verifies the tag again, builds and attests the image, moves `:X.Y.Z`,
-   `:X.Y` and `:latest`, and creates the GitHub Release: the CHANGELOG section, if any,
-   followed by GitHub's generated notes (each pull request "by @login in #N", and New
-   Contributors).
+4. Docker publish verifies the tag again, builds and attests the image, pushes `:X.Y.Z`,
+   moves `:X.Y` and `:latest` unless a newer release already holds them, and creates the
+   GitHub Release: the CHANGELOG section, if any, followed by GitHub's generated notes
+   (each pull request "by @login in #N", and New Contributors).
 
-Never push a version tag by hand: it is unsigned, so Docker publish refuses it, and the
-version tags cannot be moved or deleted afterwards. Tags cannot be signed from a
-laptop session either, because the expected signer is the workflow, not a person.
+If the tag was pushed but starting Docker publish failed, run **Release** again with the
+same version on the same `district` commit: it finds the tag already there and only starts
+the publish. Running Docker publish on the tag from the Actions tab does the same.
+
+Never push a version tag by hand: it is unsigned, so Docker publish refuses it. The Release
+workflow never re-creates or moves an existing version tag; do not move or delete one by
+hand either, since a published release and its image are tied to it. Tags cannot be signed
+from a laptop session, because the expected signer is the workflow, not a person.
 [docs/VERIFYING.md](../docs/VERIFYING.md) shows how anyone checks a tag and a release.
 
 ## Pull requests

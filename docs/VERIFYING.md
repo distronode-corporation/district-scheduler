@@ -3,8 +3,8 @@
 District Scheduler is released as a container image,
 `ghcr.io/distronode-corporation/district-scheduler`, published by the
 [Docker publish](../.github/workflows/docker-publish.yml) workflow on every push to
-`district` and `dev`, and on any `vX.Y.Z` version tag (which also moves `:latest` and cuts a
-GitHub Release; this fork has published none so far). All three paths are signed the same
+`district` and `dev`, and on any `vX.Y.Z` version tag (which also cuts a GitHub Release, and
+moves `:latest` unless a newer release exists; this fork has published none so far). All three paths are signed the same
 way. The fork publishes no source tarballs or binaries of its own; the
 image is the release. Pin it by digest (see the README, "Releases and versioning").
 Version tags are signed too, from the first one this fork cuts; see

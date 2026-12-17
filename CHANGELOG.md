@@ -5,8 +5,9 @@ All notable changes to District Scheduler are recorded here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 **This fork ships by digest, not by a release line.** A push to `district` publishes
-`ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`; nothing
-publishes `:latest`, there are no fork release tags and there are no backports. The
+`ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
+release tags (`vX.Y.Z`, which also move `:latest`) are cut only on demand by the Release
+workflow, and there are no backports. The
 version headings below are therefore **upstream Calnode's**, kept so the two
 histories line up and so an entry can sit in the release it actually belongs to. Pin
 the digest of the image you tested. `[Unreleased]` is what `district` carries beyond
@@ -73,6 +74,8 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#57]: https://github.com/Calnode/calnode/pull/57
 
 ### Signed release tags
+
+Fork-only.
 
 - **Version tags are created and signed by a workflow.** The new Release workflow tags
   `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
