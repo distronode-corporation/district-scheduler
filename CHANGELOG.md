@@ -88,6 +88,10 @@ Entries below are a mixture, and which is which decides where a patch should go:
   page reads its slug from the route's typed `params`, which follow the rename, and
   reloads the event type, so its booking link and embed snippet are the new ones.
 - Building the admin app now needs Node 22.17 or newer.
+- **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
+  development server that is exposed to the network; fixed in 8.3.7). Vite only builds and
+  serves the app in development, `pnpm dev` listens on localhost, and the published image
+  does not contain it.
 
 ### OpenSSF Best Practices, silver
 
