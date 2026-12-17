@@ -93,6 +93,10 @@ Fork-only. Operators: the first item changes a default.
   [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)). The admin app's SvelteKit
   version name is now the commit rather than the build time, which was the one input that
   made two builds differ.
+- **Multi-tenant webhook deliveries refuse a redirect to a non-https URL.** The
+  https-only rule applied to the URL a tenant configured; a 307 or 308 from that URL
+  could still move the delivery to `http://`. Single-tenant instances still follow any
+  redirect.
 - **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
 - **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
   (threat model and assurance case).

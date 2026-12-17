@@ -70,6 +70,7 @@ gh attestation trusted-root > trusted_root.jsonl
 gh attestation verify \
   oci://ghcr.io/distronode-corporation/district-scheduler@sha256:<digest> \
   --repo distronode-corporation/district-scheduler \
+  --signer-workflow distronode-corporation/district-scheduler/.github/workflows/docker-publish.yml \
   --bundle sha256:<digest>.jsonl \
   --custom-trusted-root trusted_root.jsonl
 ```

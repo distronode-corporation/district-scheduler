@@ -4,8 +4,9 @@ This document argues why District Scheduler meets its security requirements: wha
 protects, from whom, where the trust boundaries are, how the design applies secure design
 principles, and how it counters the common classes of implementation weakness. Each claim
 names the code that implements it, and most are also entries in
-[audit/claims.yaml](../audit/claims.yaml), which CI re-checks on every pull request (the
-"Deterministic claims guard" job in [audit.yml](../.github/workflows/audit.yml)).
+[audit/claims.yaml](../audit/claims.yaml). Some of those entries are checked by CI on every
+pull request (the "Deterministic claims guard" job in
+[audit.yml](../.github/workflows/audit.yml)); the rest are for a reader to verify.
 
 Related documents: [AUDIT.md](../AUDIT.md) (how to audit it yourself),
 [MULTI_TENANT.md](MULTI_TENANT.md) (the multi-tenant contract in full),
@@ -126,7 +127,7 @@ By class, following the OWASP Top 10 and the CWE Top 25:
 | Credential storage (CWE-256, 257, 916) | Passwords hashed with bcrypt; API keys, magic-link and reset tokens stored as SHA-256 digests; secret columns sealed with AES-256-GCM under a data key wrapped by an Argon2id-derived key | `internal/handler/email_auth.go`, `internal/handler/apikey.go`, `internal/handler/magic_link.go`, `internal/keyvault/keyvault.go` |
 | Weak randomness (CWE-330) | Tokens, keys, salts and nonces come from `crypto/rand` (256-bit session ids and API keys) | `internal/handler/session.go`, `internal/uid` |
 | Timing side channels (CWE-208) | The metrics bearer token is compared with `subtle.ConstantTimeCompare` over digests; API keys and one-time tokens are looked up by their SHA-256 digest, so the comparison never touches the secret itself; login hashes a dummy password for unknown users so the response time does not reveal which emails exist | `internal/handler/metrics.go`, `internal/handler/email_auth.go` |
-| Cleartext transmission (CWE-319) | Outbound HTTP clients verify certificates (no `InsecureSkipVerify` anywhere); SMTP defaults to STARTTLS and refuses to send AUTH credentials over an unencrypted connection, except to `localhost`, which Go's `smtp.PlainAuth` allows; multi-tenant webhooks and CalDAV require https; HSTS on https responses | `internal/mailer/smtp.go`, `internal/handler/webhook_handler.go`, `internal/caldav/webdav.go` |
+| Cleartext transmission (CWE-319) | Outbound HTTP clients verify certificates (no `InsecureSkipVerify` anywhere); SMTP defaults to STARTTLS and refuses to send AUTH credentials over an unencrypted connection, except to `localhost`, which Go's `smtp.PlainAuth` allows; multi-tenant webhooks require https for the configured URL and for every redirect hop, and CalDAV requires https and follows no redirects; HSTS on https responses | `internal/mailer/smtp.go`, `internal/handler/webhook_handler.go`, `internal/caldav/webdav.go` |
 | Authentication flaws (CWE-287, 307) | Rate limits on login, token, invite and reset endpoints; sessions expire and can all be revoked; the MCP OAuth server supports only PKCE with S256 | `internal/server/middleware.go` (`RateLimit`), `internal/handler/session.go`, `internal/handler/mcp_oauth.go` |
 | Resource exhaustion (CWE-400, 770) | Request bodies are capped with `http.MaxBytesReader`; outbound dials and SMTP conversations have deadlines; per-bucket rate limits | handlers throughout, `internal/mailer/smtp.go` |
 | Webhook forgery (CWE-345) | Outgoing webhooks carry an HMAC-SHA256 signature; incoming vendor webhooks (LiveKit, Stripe) are verified before they are acted on | `internal/webhook/webhook.go`, `internal/handler/livekit_*.go` |
@@ -151,8 +152,10 @@ By class, following the OWASP Top 10 and the CWE Top 25:
 - **Coverage.** Statement coverage is measured on every pull request
   ([TESTING-COVERAGE.md](TESTING-COVERAGE.md)).
 - **The claims guard.** `audit/claims.yaml` maps each security claim to the code and a
-  check; the deterministic part runs on every pull request, so a claim that stops being
-  true fails the build.
+  way to check it. On every pull request the guard job re-runs the mechanical ones: no
+  second server-database driver, every tenant table under a row-level security policy with
+  its proof tests present, and clean `govulncheck`, `gosec` and `gitleaks` runs. The other
+  claims are reviewed by people, not by CI.
 
 ## 7. Residual risk and assumptions
 

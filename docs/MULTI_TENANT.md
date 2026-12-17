@@ -277,7 +277,9 @@ The reasoning, per row:
 - **Webhook URLs must be https.** A booking payload carries the attendee's name, email
   address and intake answers. A self-hoster posting to their own machine over plaintext is
   their own data on their own network; a tenant's URL sends the operator's customers'
-  details off the operator's network.
+  details off the operator's network. The rule holds at delivery too: the worker's client
+  refuses a redirect to anything but https (`httpsOnlyRedirects`, `internal/worker`),
+  because a 307 or 308 would resend the payload to the new URL.
 - **CalDAV requires https, and resolves through the strict guard.** Two separate checks
   answering two separate questions: whether the credential travels in clear, and which
   addresses may be reached. CalDAV authenticates with HTTP Basic, so the app-specific

@@ -220,7 +220,9 @@ right to submit it under the project's licence. The `DCO` check on each pull req
 lists any commit without one, merge commits included; fix it with `git commit --amend -s`,
 or `git fetch origin && git rebase --signoff origin/district` for several (`origin` being
 this repository). Commits that arrive from upstream Calnode in a sync pull request, and
-commits authored by Dependabot, are exempt. Like the DCO itself, the check relies on the
+commits authored by Dependabot, are exempt. A sign-off can only be given by the commit's
+author: if a pull request carries someone else's unsigned commit, ask them to sign it off
+(or to resubmit it), rather than adding your own. Like the DCO itself, the check relies on the
 identities in the commits: it records a statement, it does not prove one. Earlier history
 is not rewritten.
 
