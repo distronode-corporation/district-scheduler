@@ -6,9 +6,11 @@ name: DCO
 #
 # Two kinds of commit are exempt, because their authors never agreed to the DCO here and
 # cannot be asked to: commits already in upstream Calnode, which arrive with an upstream
-# sync pull request, and commits authored by Dependabot. Merge commits are checked like any
-# other, since a conflict resolution can carry changes of its own. Like the DCO itself, the
-# check reads the identities recorded in the commits; it does not authenticate them.
+# sync pull request, and Dependabot's commits in a pull request Dependabot opened (the pull
+# request's author is GitHub's own record, so a commit cannot claim the exemption by its
+# author address alone). Merge commits are checked like any other, since a conflict
+# resolution can carry changes of its own. Like the DCO itself, the check otherwise reads
+# the identities recorded in the commits; it does not authenticate them.
 on:
   pull_request:
 
@@ -34,6 +36,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           git fetch --quiet --no-tags https://github.com/Calnode/calnode.git main
@@ -45,7 +48,8 @@ jobs:
           checked=0
           for c in $commits; do
             email=$(git log -1 --format='%ae' "$c")
-            if [ "$email" = '49699333+dependabot[bot]@users.noreply.github.com' ]; then
+            if [ "$PR_AUTHOR" = 'dependabot[bot]' ] \
+                && [ "$email" = '49699333+dependabot[bot]@users.noreply.github.com' ]; then
               continue
             fi
             checked=$((checked + 1))

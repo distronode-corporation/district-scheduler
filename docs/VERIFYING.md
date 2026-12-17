@@ -27,6 +27,10 @@ The signed subject is the digest of the multi-architecture image **index**, whic
 digest a deployment pins and the one `crane digest` or `docker buildx imagetools inspect`
 prints for a tag.
 
+The attestation is made in the same run, just after the push. A digest that does not
+verify, for instance one from a run that stopped in between, is not a release: do not
+deploy it, use a digest that verifies.
+
 ## Where the public keys come from
 
 There is no long-lived project key to download. What you trust instead is Sigstore's public
