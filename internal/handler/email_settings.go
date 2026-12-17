@@ -326,21 +326,19 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 
 	// An omitted smtp_starttls keeps the stored choice while the server it was made for
 	// (same host, same smtp_tls) stays the same; for a new one it is the default.
-	startTLS := "?"
-	startTLSArgs := []any{boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS))}
-	if req.SMTPStartTLS == nil {
-		startTLS = "CASE WHEN smtp_host = ? AND smtp_tls = ? THEN smtp_starttls ELSE ? END"
-		startTLSArgs = append([]any{req.SMTPHost, boolToInt(req.SMTPTLS)}, startTLSArgs...)
-	}
-	args := append([]any{req.SMTPHost, req.SMTPPort, req.SMTPUser, boolToInt(req.SMTPTLS)}, startTLSArgs...)
-	args = append(args, req.EmailFrom, req.EmailFromName, dbtime.Now())
 	if _, err := tx.ExecContext(r.Context(), `
 		UPDATE server_settings SET
 		  smtp_host = ?, smtp_port = ?, smtp_user = ?,
-		  smtp_tls = ?, smtp_starttls = `+startTLS+`,
+		  smtp_tls = ?,
+		  smtp_starttls = CASE WHEN ? = 1 AND smtp_host = ? AND smtp_tls = ?
+		    THEN smtp_starttls ELSE ? END,
 		  email_from = ?, email_from_name = ?,
 		  updated_at = ?
-		WHERE id = 1`, args...); err != nil {
+		WHERE id = 1`,
+		req.SMTPHost, req.SMTPPort, req.SMTPUser, boolToInt(req.SMTPTLS),
+		boolToInt(req.SMTPStartTLS == nil), req.SMTPHost, boolToInt(req.SMTPTLS),
+		boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS)),
+		req.EmailFrom, req.EmailFromName, dbtime.Now()); err != nil {
 		h.logger.ErrorContext(r.Context(), "email settings: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return

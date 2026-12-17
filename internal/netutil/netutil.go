@@ -74,7 +74,9 @@ var awsIPv6MetadataAddr = net.ParseIP("fd00:ec2::254")
 // best-effort validation (e.g. at config-save time) that want to treat "definitely
 // metadata" and "failed to resolve right now" differently — a save-time DNS hiccup
 // shouldn't block saving a setting the way an actual metadata address should.
+// Like IsPrivateIP, it judges a NAT64 address by the IPv4 address it carries.
 func IsLinkLocal(ip net.IP) bool {
+	ip = carriedIPv4(ip)
 	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.Equal(awsIPv6MetadataAddr)
 }
 
@@ -173,15 +175,22 @@ func dialGuardTransport(resolve func(context.Context, string) ([]net.IPAddr, err
 // An address in NAT64's well-known prefix is judged by the IPv4 address it carries: on an
 // IPv6-only network every public IPv4 host resolves to one.
 func IsPrivateIP(ip net.IP) bool {
-	if nat64WellKnown.Contains(ip) {
-		v6 := ip.To16()
-		ip = net.IPv4(v6[12], v6[13], v6[14], v6[15])
-	}
+	ip = carriedIPv4(ip)
 	return ip.IsLoopback() ||
 		ip.IsUnspecified() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		inPrivateRange(ip)
+}
+
+// carriedIPv4 returns the IPv4 address inside an address in NAT64's well-known prefix,
+// and any other address unchanged.
+func carriedIPv4(ip net.IP) net.IP {
+	if !nat64WellKnown.Contains(ip) {
+		return ip
+	}
+	v6 := ip.To16()
+	return net.IPv4(v6[12], v6[13], v6[14], v6[15])
 }
 
 func inPrivateRange(ip net.IP) bool {

@@ -85,6 +85,10 @@ func TestIsLinkLocal_awsIPv6Metadata(t *testing.T) {
 		{"fd12:3456:789a::254", false},
 		{"10.0.0.1", false}, // RFC1918 — narrow tier deliberately allows this
 		{"1.1.1.1", false},
+		// NAT64 (64:ff9b::/96), judged by the IPv4 address in the low 32 bits
+		{"64:ff9b::a9fe:a9fe", true}, // 169.254.169.254
+		{"64:ff9b::a00:1", false},    // 10.0.0.1: allowed here, as above
+		{"64:ff9b::808:808", false},  // 8.8.8.8
 	}
 	for _, tc := range cases {
 		ip := net.ParseIP(tc.ip)
