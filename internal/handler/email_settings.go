@@ -258,7 +258,7 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		SMTPUser      string `json:"smtp_user"`
 		SMTPPass      string `json:"smtp_pass"` // optional; omit to keep existing
 		SMTPTLS       bool   `json:"smtp_tls"`
-		SMTPStartTLS  bool   `json:"smtp_starttls"`
+		SMTPStartTLS  *bool  `json:"smtp_starttls"` // omitted: see the UPDATE below
 		EmailFrom     string `json:"email_from"`
 		EmailFromName string `json:"email_from_name"`
 		// Optional; omit to keep the existing key, send "" explicitly to clear it and
@@ -324,15 +324,20 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
+	// An omitted smtp_starttls keeps the stored choice while the server it was made for
+	// (same host, same smtp_tls) stays the same; for a new one it is the default.
 	if _, err := tx.ExecContext(r.Context(), `
 		UPDATE server_settings SET
 		  smtp_host = ?, smtp_port = ?, smtp_user = ?,
-		  smtp_tls = ?, smtp_starttls = ?,
+		  smtp_tls = ?,
+		  smtp_starttls = CASE WHEN ? = 1 AND smtp_host = ? AND smtp_tls = ?
+		    THEN smtp_starttls ELSE ? END,
 		  email_from = ?, email_from_name = ?,
 		  updated_at = ?
 		WHERE id = 1`,
-		req.SMTPHost, req.SMTPPort, req.SMTPUser,
-		boolToInt(req.SMTPTLS), boolToInt(req.SMTPStartTLS),
+		req.SMTPHost, req.SMTPPort, req.SMTPUser, boolToInt(req.SMTPTLS),
+		boolToInt(req.SMTPStartTLS == nil), req.SMTPHost, boolToInt(req.SMTPTLS),
+		boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS)),
 		req.EmailFrom, req.EmailFromName, dbtime.Now()); err != nil {
 		h.logger.ErrorContext(r.Context(), "email settings: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -485,4 +490,14 @@ func (h *Handler) TestEmailConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"sent": true, "to": user.Email})
+}
+
+// smtpStartTLSOrDefault is the STARTTLS setting a request asked for, or, when it left
+// the field out, the same default EMAIL_SMTP_STARTTLS has (internal/config): on unless
+// implicit TLS is chosen. Plaintext SMTP is only ever an explicit false.
+func smtpStartTLSOrDefault(starttls *bool, implicitTLS bool) bool {
+	if starttls != nil {
+		return *starttls
+	}
+	return !implicitTLS
 }

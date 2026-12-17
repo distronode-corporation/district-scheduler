@@ -151,7 +151,7 @@ type platformWorkspaceRequest struct {
 			User     string `json:"user"`
 			Pass     string `json:"pass"`
 			TLS      bool   `json:"tls"`
-			StartTLS bool   `json:"starttls"`
+			StartTLS *bool  `json:"starttls"` // omitted: on unless tls
 			From     string `json:"from"`
 			FromName string `json:"from_name"`
 		} `json:"smtp"`
@@ -353,15 +353,15 @@ func (h *Handler) seedWorkspaceSettings(ctx context.Context, tx *db.Tx, req *pla
 	}
 
 	smtpHost, smtpPort, smtpUser, emailFrom, emailFromName := "", "", "", "", ""
-	smtpTLS, smtpStartTLS := 0, 0
+	smtpTLS, smtpStartTLS := 0, 1 // without a smtp block, the column defaults
 	if s := req.Defaults.SMTP; s != nil {
 		smtpHost, smtpPort, smtpUser = s.Host, s.Port, s.User
 		emailFrom, emailFromName = s.From, s.FromName
 		if s.TLS {
 			smtpTLS = 1
 		}
-		if s.StartTLS {
-			smtpStartTLS = 1
+		if !smtpStartTLSOrDefault(s.StartTLS, s.TLS) {
+			smtpStartTLS = 0
 		}
 	}
 	llmEndpoint, llmModel, llmExtra := "", "", ""
