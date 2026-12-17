@@ -69,11 +69,12 @@ jobs:
 
       # The booking and video-room pages share their pure logic through two plain
       # JavaScript modules with node:test suites beside them; run them here, with
-      # Node's built-in line coverage, so they are gated like everything else.
+      # Node's built-in line coverage, failing below 95% of lines (98.3% when added).
       - name: Booking-page JavaScript tests (with coverage)
         run: >-
           node --test --experimental-test-coverage
           --test-coverage-include='internal/handler/assets/*-logic.js'
+          --test-coverage-lines=95
           internal/handler/assets/booking-logic.test.js
           internal/handler/assets/room-logic.test.js
 

@@ -4,9 +4,11 @@ import { execSync } from 'node:child_process';
 
 // Fork divergence: SvelteKit's version name defaults to the build's timestamp, which ends
 // up in _app/version.json and in every chunk hash, so two builds of one commit differ.
-// Name it after the commit instead (docs/REPRODUCIBLE-BUILDS.md). Without git, as in the
-// image's frontend stage, SOURCE_DATE_EPOCH is used if set, else SvelteKit's default.
+// Name it after the commit instead (docs/REPRODUCIBLE-BUILDS.md): BUILD_COMMIT when the
+// build passes it (the image's frontend stage, which has no .git), else `git rev-parse
+// HEAD`, else SOURCE_DATE_EPOCH if set, else SvelteKit's default.
 function versionName() {
+	if (process.env.BUILD_COMMIT) return process.env.BUILD_COMMIT;
 	try {
 		return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
 			.toString()

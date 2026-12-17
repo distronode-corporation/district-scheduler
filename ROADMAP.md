@@ -16,15 +16,15 @@ record of what moved and why. Decisions are made as described in the organizatio
   security and the platform API are what this fork exists for. Each change there keeps its
   proof tests, its entry in [audit/claims.yaml](audit/claims.yaml) and its section in
   [docs/MULTI_TENANT.md](docs/MULTI_TENANT.md) current.
-- **Stay current on dependencies and the Go toolchain.** Dependabot and `govulncheck` run on
-  every change; a vulnerability in a dependency is fixed within 60 days of its disclosure,
+- **Stay current on dependencies and the Go toolchain.** Dependabot proposes updates every
+  week and `govulncheck` runs on every change; a vulnerability in a dependency is fixed within 60 days of its disclosure,
   usually much sooner, and a reported vulnerability in this code follows the timeline in
   [SECURITY.md](SECURITY.md).
 - **Publish an OpenAPI description of the HTTP API** (already listed in the README).
-- **Raise the test bar.** Statement coverage is measured in CI with an 80% floor
-  ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)). Next: 90% statement coverage,
-  branch coverage measured for Go and the admin app, and more tests for the admin app,
-  which has few today.
+- **Raise the test bar.** Statement coverage is measured in CI, with a floor just below
+  today's number that only moves up ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
+  The target is 80% statement coverage for Go, then 90% with branch coverage measured for
+  Go and the admin app, and more tests for the admin app, which has few today.
 - **Work toward the OpenSSF Best Practices gold level**: per-file licence information
   (through `REUSE.toml`, so files shared with upstream stay unchanged), a documented
   third-party rebuild that reproduces the published image, and a recorded security review

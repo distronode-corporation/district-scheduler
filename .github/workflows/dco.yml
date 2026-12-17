@@ -6,8 +6,9 @@ name: DCO
 #
 # Two kinds of commit are exempt, because their authors never agreed to the DCO here and
 # cannot be asked to: commits already in upstream Calnode, which arrive with an upstream
-# sync pull request, and commits authored by a bot account (Dependabot). Merge commits are
-# skipped; the commits they bring in are checked on their own.
+# sync pull request, and commits authored by Dependabot. Merge commits are checked like any
+# other, since a conflict resolution can carry changes of its own. Like the DCO itself, the
+# check reads the identities recorded in the commits; it does not authenticate them.
 on:
   pull_request:
 
@@ -37,13 +38,16 @@ jobs:
           set -euo pipefail
           git fetch --quiet --no-tags https://github.com/Calnode/calnode.git main
           upstream=$(git rev-parse FETCH_HEAD)
+          # Listed first, so a failing rev-list stops the step (set -e) instead of
+          # leaving an empty loop that would pass.
+          commits=$(git rev-list "$BASE_SHA..$HEAD_SHA" --not "$upstream")
           missing=0
           checked=0
-          for c in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA" --not "$upstream"); do
+          for c in $commits; do
             email=$(git log -1 --format='%ae' "$c")
-            case "$email" in
-              *'[bot]@users.noreply.github.com') continue ;;
-            esac
+            if [ "$email" = '49699333+dependabot[bot]@users.noreply.github.com' ]; then
+              continue
+            fi
             checked=$((checked + 1))
             if git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$c" \
                 | grep -qiF "<$email>"; then

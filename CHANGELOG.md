@@ -78,13 +78,17 @@ Fork-only. Operators: the first item changes a default.
 
 - **⚠️ SMTP now upgrades with STARTTLS by default.** `EMAIL_SMTP_STARTTLS` defaults to
   `true` unless `EMAIL_SMTP_TLS=true`. An instance that relied on plaintext SMTP (a local
-  mail catcher, for instance) must now set `EMAIL_SMTP_STARTTLS=false`. Settings saved in
-  the admin console are unchanged: they were already stored explicitly, and new ones
+  mail catcher, for instance) must now set `EMAIL_SMTP_STARTTLS=false`. Settings already in
+  the database are not changed, whether saved in the admin console or seeded from the
+  environment on first boot, because they are the operator's recorded choice: an instance
+  first booted with only `EMAIL_SMTP_HOST` keeps the plaintext setting it stored then, so
+  check Settings → Email and turn STARTTLS on there. New settings saved in the console
   already defaulted to STARTTLS.
 - **CI measures statement coverage** for Go (both database lanes, merged) and the admin
-  app, and fails below a recorded floor ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
-  CI also runs the Go tests under the race detector: every package, and the handler
-  tests that exercise concurrency.
+  app, and fails when the Go number is below a recorded floor (the admin app's number is
+  reported, not gated) ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
+  CI also runs the Go tests under the race detector: every package except
+  `internal/handler`, plus the handler tests that exercise concurrency.
 - **CI builds the binary twice and compares the bytes** (the `repeatable` job;
   [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)). The admin app's SvelteKit
   version name is now the commit rather than the build time, which was the one input that

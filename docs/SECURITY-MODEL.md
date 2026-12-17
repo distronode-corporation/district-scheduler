@@ -53,8 +53,10 @@ operator's own TLS proxy, and the security of the vendors' services themselves.
    `TRUSTED_PROXY_CIDRS`.
 2. **Public surface to authenticated surface.** `RequireAuth` (`internal/handler/auth.go`)
    accepts an `X-API-Key`, an `Authorization: Bearer` token or the session cookie, and
-   every authenticated route sits behind it. The manage page is authorized by an
-   unguessable per-booking token, not by a session.
+   every authenticated REST route sits behind it. The MCP endpoint (`/mcp`) has its own
+   guard, an OAuth bearer token checked by `RequireBearerToken` and
+   `MCPCallerMiddleware`. The manage page is authorized by an unguessable per-booking
+   token, not by a session.
 3. **Workspace to workspace (multi-tenant mode).** PostgreSQL row-level security under an
    application role that cannot bypass it is the boundary, not application code. See
    [MULTI_TENANT.md, "The isolation model"](MULTI_TENANT.md#the-isolation-model).
@@ -78,8 +80,10 @@ Saltzer and Schroeder's principles, with where each shows up:
   returns nothing rather than everything. Startup refuses `MULTI_TENANT` on SQLite, without
   a second admin DSN, or with two DSNs naming one role. Production
   refuses to start without `CALNODE_ENCRYPTION_KEY` (`internal/keyvault`). An unknown
-  `Host` is a 404, never a default tenant. Availability fails closed when a selected
-  conflict calendar cannot be read. Outgoing SMTP upgrades with STARTTLS unless the operator
+  `Host` is a 404, never a default tenant. When a selected conflict calendar cannot
+  be read, the booking itself fails closed: it is re-checked against the external calendars
+  before it is created and refused if that check fails (the slot list stays visible, marked
+  as incomplete). Outgoing SMTP upgrades with STARTTLS unless the operator
   turns it off.
 - **Complete mediation.** Every route registration declares its class (host-scoped,
   credential-scoped, platform), and a source-scanning test fails on one that does not
@@ -93,8 +97,10 @@ Saltzer and Schroeder's principles, with where each shows up:
   reads that must discover the tenant. Unwrapping the data key needs the platform secret;
   the recovery secret is a separate escrow path.
 - **Least privilege.** The image is distroless and runs as UID 10001 with no shell
-  (`Dockerfile.district`). Workflows start read-only and widen per job; only the publish
-  job may push packages or request an OIDC token. In multi-tenant mode the routes that
+  (`Dockerfile.district`). Workflows start read-only and widen per job: only the `build`
+  job in `docker-publish.yml` may push packages, and it and the `scorecard` job in
+  `audit.yml` are the only ones that may request an OIDC token (to sign the image's
+  provenance and to publish the Scorecard result). In multi-tenant mode the routes that
   configure the whole process answer 403 to a tenant (MULTI_TENANT.md, "What a tenant
   credential cannot do").
 - **Least common mechanism.** Rate-limit buckets key on the workspace and the credential,
@@ -114,19 +120,19 @@ By class, following the OWASP Top 10 and the CWE Top 25:
 | SQL injection (CWE-89) | Every query uses placeholders (`?`, rebound to `$n` for PostgreSQL); no query is built from request text; the rebinder is fuzzed | `internal/db/rebind.go`, `internal/db/rebind_fuzz_test.go` |
 | Cross-site scripting (CWE-79) | Public pages are rendered with `html/template`, which escapes by context; the admin app is Svelte, which escapes by default; a Content-Security-Policy limits where scripts load from | `internal/handler/templates`, `internal/server/security_headers.go` |
 | Cross-site request forgery (CWE-352) | Session cookie is `HttpOnly`, `SameSite=Lax` and `Secure` on https; a same-origin check on state-changing requests that carry it; API keys are headers, not cookies | `internal/handler/session.go`, `internal/server/middleware.go` (`SameOriginCheck`) |
-| Clickjacking (CWE-1021) | `frame-ancestors` and `X-Frame-Options: DENY` on pages that must not be framed; embedding is opt-in through `FRAME_ANCESTORS` | `internal/server/middleware.go` |
+| Clickjacking (CWE-1021) | `frame-ancestors` and `X-Frame-Options: DENY` on pages that must not be framed; embedding is opt-in through `FRAME_ANCESTORS` | `internal/server/middleware.go` (the CSP), `internal/handler/book.go`, `manage_handler.go`, `tenant_index.go`, `mcp_oauth_authorize.go` (`X-Frame-Options`) |
 | Open redirect (CWE-601) | Redirect targets (`next`, `return_to`) are checked against an allowlist; both validators are fuzzed in CI | `FuzzSSONextPath`, `FuzzReturnToFromRequest` in `internal/handler` |
 | Server-side request forgery (CWE-918) | Tenant-chosen URLs (webhooks, CalDAV) resolve through `netutil.ResolveSafe`, which refuses private, loopback, link-local and metadata addresses on every dial and redirect hop; refusals do not echo the address | `internal/netutil/netutil.go` |
 | Credential storage (CWE-256, 257, 916) | Passwords hashed with bcrypt; API keys, magic-link and reset tokens stored as SHA-256 digests; secret columns sealed with AES-256-GCM under a data key wrapped by an Argon2id-derived key | `internal/handler/email_auth.go`, `internal/handler/apikey.go`, `internal/handler/magic_link.go`, `internal/keyvault/keyvault.go` |
 | Weak randomness (CWE-330) | Tokens, keys, salts and nonces come from `crypto/rand` (256-bit session ids and API keys) | `internal/handler/session.go`, `internal/uid` |
-| Timing side channels (CWE-208) | Secret comparisons use `subtle.ConstantTimeCompare` over digests; login hashes a dummy password for unknown users so the response time does not reveal which emails exist | `internal/handler/metrics.go`, `internal/handler/email_auth.go` |
-| Cleartext transmission (CWE-319) | Outbound HTTP clients verify certificates (no `InsecureSkipVerify` anywhere); SMTP refuses AUTH over an unencrypted connection and defaults to STARTTLS; multi-tenant webhooks and CalDAV require https; HSTS on https responses | `internal/mailer/smtp.go`, `internal/handler/webhook_handler.go`, `internal/caldav/webdav.go` |
+| Timing side channels (CWE-208) | The metrics bearer token is compared with `subtle.ConstantTimeCompare` over digests; API keys and one-time tokens are looked up by their SHA-256 digest, so the comparison never touches the secret itself; login hashes a dummy password for unknown users so the response time does not reveal which emails exist | `internal/handler/metrics.go`, `internal/handler/email_auth.go` |
+| Cleartext transmission (CWE-319) | Outbound HTTP clients verify certificates (no `InsecureSkipVerify` anywhere); SMTP defaults to STARTTLS and refuses to send AUTH credentials over an unencrypted connection, except to `localhost`, which Go's `smtp.PlainAuth` allows; multi-tenant webhooks and CalDAV require https; HSTS on https responses | `internal/mailer/smtp.go`, `internal/handler/webhook_handler.go`, `internal/caldav/webdav.go` |
 | Authentication flaws (CWE-287, 307) | Rate limits on login, token, invite and reset endpoints; sessions expire and can all be revoked; the MCP OAuth server supports only PKCE with S256 | `internal/server/middleware.go` (`RateLimit`), `internal/handler/session.go`, `internal/handler/mcp_oauth.go` |
 | Resource exhaustion (CWE-400, 770) | Request bodies are capped with `http.MaxBytesReader`; outbound dials and SMTP conversations have deadlines; per-bucket rate limits | handlers throughout, `internal/mailer/smtp.go` |
 | Webhook forgery (CWE-345) | Outgoing webhooks carry an HMAC-SHA256 signature; incoming vendor webhooks (LiveKit, Stripe) are verified before they are acted on | `internal/webhook/webhook.go`, `internal/handler/livekit_*.go` |
 | LLM prompt injection | The optional booking assistant only turns language into constraints; it sees computed availability, never raw calendar data, and books through the same deterministic code as the form | `internal/handler/booking_assistant.go` |
 | Memory-safety weaknesses (CWE-119 family) | Go, built without cgo | `Dockerfile.district` (`CGO_ENABLED=0`) |
-| Vulnerable or tampered dependencies (CWE-1104, 494) | Versions pinned in `go.sum` and `pnpm-lock.yaml`; base images and GitHub Actions pinned by digest; Dependabot; `govulncheck`; gitleaks over the full history | `.github/dependabot.yml`, `audit.yml` |
+| Vulnerable or tampered dependencies (CWE-1104, 494) | Versions selected in `go.mod` and verified against `go.sum`; `pnpm-lock.yaml` with a frozen install; base images and GitHub Actions pinned by digest; Dependabot; `govulncheck`; gitleaks over the full history | `.github/dependabot.yml`, `audit.yml` |
 
 ## 6. Evidence that the arguments hold
 
@@ -138,8 +144,10 @@ By class, following the OWASP Top 10 and the CWE Top 25:
 - **Static analysis.** `go vet`, `gosec`, CodeQL, `govulncheck` and `svelte-check` (which
   also fails on accessibility warnings) run in CI; gosec findings are fixed or annotated at
   the line with the reason.
-- **Race detection.** CI runs the Go tests under the race detector: every package, and
-  the handler tests that exercise concurrent requests.
+- **Race detection.** CI runs the Go tests under the race detector for every package
+  except `internal/handler`, and for a name-selected subset of the handler tests: the
+  ones that exercise concurrent requests. The rest of the handler suite runs without it,
+  because it takes over 20 minutes under the detector.
 - **Coverage.** Statement coverage is measured on every pull request
   ([TESTING-COVERAGE.md](TESTING-COVERAGE.md)).
 - **The claims guard.** `audit/claims.yaml` maps each security claim to the code and a

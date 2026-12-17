@@ -10,15 +10,16 @@
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
+# Resolve the output directory against the caller's directory before moving to the repo.
+out=${1:-"$repo/repeatable-out"}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 cd "$repo"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 	echo "repeatable-build: the working tree has uncommitted changes; commit or stash them first" >&2
 	exit 2
 fi
 
-out=${1:-"$repo/repeatable-out"}
-mkdir -p "$out"
-out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/repeatable.XXXXXX")
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {

@@ -9,6 +9,11 @@
 set -euo pipefail
 
 floor=${COVERAGE_FLOOR:?set COVERAGE_FLOOR to the minimum Go statement coverage, in percent}
+# awk reads a non-number as 0, which would pass any coverage; refuse it instead.
+if ! [[ "$floor" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+	echo "coverage-floor: COVERAGE_FLOOR must be a number, got '$floor'" >&2
+	exit 2
+fi
 merged=$(mktemp "${TMPDIR:-/tmp}/coverage-merged.XXXXXX")
 trap 'rm -f "$merged"' EXIT
 
@@ -25,16 +30,21 @@ if [ "${#profiles[@]}" -eq 0 ]; then
 	exit 2
 fi
 
-# A profile is a "mode:" line followed by one line per block. go tool cover adds the
-# counts of a block that appears more than once, so concatenating the lanes' blocks
-# under one header is the merge: a statement counts as covered if either lane ran it.
-head -n 1 "${profiles[0]}" >"$merged"
-for f in "${profiles[@]}"; do
-	tail -n +2 "$f" >>"$merged"
-done
-
-total=$(go tool cover -func="$merged" | awk '$1 == "total:" { sub(/%/, "", $NF); print $NF }')
-echo "Go statement coverage (${#profiles[@]} profile(s) merged): ${total}%"
+# A profile is a "mode:" line followed by one line per block: "file:range statements
+# count". A block appears once per test binary and once per lane, so the merge keys on
+# the block and counts its statements as covered if any copy ran. The percentage is
+# computed here, unrounded, so the floor is compared with the exact ratio rather than
+# with `go tool cover`'s one-decimal display. That tool reads the same merged file and
+# agrees to the decimal, which is what `go tool cover -html` shows a contributor.
+tail -q -n +2 "${profiles[@]}" | awk '
+	{ n[$1] = $2; if ($3 > 0) hit[$1] = 1 }
+	END {
+		for (b in n) { total += n[b]; if (b in hit) covered += n[b] }
+		printf "%d %d %.4f\n", total, covered, (total ? 100 * covered / total : 0)
+	}' >"$merged"
+read -r statements covered total <"$merged"
+printf 'Go statement coverage (%d profile(s) merged): %.2f%% (%d of %d statements)\n' \
+	"${#profiles[@]}" "$total" "$covered" "$statements"
 
 if [ -n "$frontend" ]; then
 	jq -r '.total.statements | "Admin app statement coverage: \(.pct)% (\(.covered) of \(.total))"' "$frontend"

@@ -213,11 +213,15 @@ CLA.
 
 Each commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
 sign-off: a `Signed-off-by: Your Name <you@example.com>` line naming the commit's author,
-which `git commit -s` adds. It certifies that you wrote the change, or otherwise have the
+which `git commit -s` adds when your git `user.name` and `user.email` are the ones the
+commit is authored under (the check compares the sign-off's address with the author's).
+It certifies that you wrote the change, or otherwise have the
 right to submit it under the project's licence. The `DCO` check on each pull request
-lists any commit without one; fix it with `git commit --amend -s`, or
-`git rebase --signoff district` for several. Commits that arrive from upstream Calnode in a
-sync pull request, and commits made by bots such as Dependabot, are exempt. Earlier history
+lists any commit without one, merge commits included; fix it with `git commit --amend -s`,
+or `git fetch origin && git rebase --signoff origin/district` for several (`origin` being
+this repository). Commits that arrive from upstream Calnode in a sync pull request, and
+commits authored by Dependabot, are exempt. Like the DCO itself, the check relies on the
+identities in the commits: it records a statement, it does not prove one. Earlier history
 is not rewritten.
 
 ## Should this go upstream instead?

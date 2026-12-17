@@ -14,18 +14,21 @@ How much of the code the automated tests run, how it is measured, and what the f
   [scripts/coverage-floor.sh](../scripts/coverage-floor.sh).
 - **Admin app (Svelte and TypeScript), statement coverage.** `vitest run --coverage` in the
   `check` job, with V8 coverage in a real Chromium. Every file under `frontend/src` counts,
-  tested or not, apart from the tests themselves. The number is printed by the `coverage`
+  tested or not, except the test files themselves (`*.test.ts`, `*.spec.ts`), the test setup
+  file (`src/test-setup.ts`) and type declarations (`*.d.ts`, which hold no statements). The
+  number is printed by the `coverage`
   job beside the Go number; it has no floor yet.
 - **Booking-page JavaScript, line coverage.** The pure logic the booking and video-room
   pages share lives in `internal/handler/assets/booking-logic.js` and `room-logic.js`, and
-  their `node:test` suites run in the `check` job with Node's built-in coverage. The rest
-  of the framework-free page code (`embed.js`, `livekit-room.js`) runs only in a browser
-  and is not measured yet.
+  their `node:test` suites run in the `check` job with Node's built-in coverage, which
+  fails below 95% of lines. The rest of the framework-free page code (`embed.js`,
+  `livekit-room.js`) runs only in a browser and is not measured yet.
 - **What counts.** All of the project's own source, including the code this fork shares
   with upstream Calnode: the OpenSSF criterion asks for the coverage of the project's test
-  suite and makes no exception for inherited code, so none is excluded. Third-party
-  dependencies are not in the denominator (they are not in this repository), and neither
-  is the vendored, minified LiveKit browser SDK.
+  suite and makes no exception for inherited code, so no Go or admin-app source is
+  excluded. Third-party dependencies are not in the denominator (they are not in this
+  repository), and neither is the vendored, minified LiveKit browser SDK. The two browser
+  scripts named above are not yet measured at all.
 
 ## Current numbers
 
@@ -48,7 +51,7 @@ browser tests for the theme and the sign-in status only; its routes are untested
 
 ```sh
 go test -covermode=atomic -coverpkg=./... -coverprofile=coverage-sqlite.out ./...
-CALNODE_TEST_POSTGRES_DSN='postgres://postgres:pw@127.0.0.1:5432/calnode?sslmode=disable' \
+CALNODE_TEST_POSTGRES_DSN='postgres://postgres:<password>@127.0.0.1:5432/calnode?sslmode=disable' \
   go test -covermode=atomic -coverpkg=./... -coverprofile=coverage-postgres.out ./...
 COVERAGE_FLOOR=0 scripts/coverage-floor.sh coverage-sqlite.out coverage-postgres.out
 go tool cover -html=coverage-sqlite.out     # which lines are not run

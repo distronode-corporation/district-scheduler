@@ -3,7 +3,9 @@
 District Scheduler is released as a container image,
 `ghcr.io/distronode-corporation/district-scheduler`, published by the
 [Docker publish](../.github/workflows/docker-publish.yml) workflow on every push to
-`district` (and `dev`). The fork publishes no source tarballs or binaries of its own; the
+`district` and `dev`, and on any `vX.Y.Z` version tag (which also moves `:latest` and cuts a
+GitHub Release; this fork has published none so far). All three paths are signed the same
+way. The fork publishes no source tarballs or binaries of its own; the
 image is the release. Pin it by digest (see the README, "Releases and versioning").
 
 ## What is signed
@@ -35,7 +37,9 @@ that trust root and refreshes it; to see it, or to keep a copy, run
 
 ## Verify with the GitHub CLI
 
-With the [GitHub CLI](https://cli.github.com/) (`gh`), signed in to any GitHub account:
+With the [GitHub CLI](https://cli.github.com/) (`gh`), signed in to any GitHub account. The
+image is public, so no registry login is needed; behind a mirror or with a private copy,
+log in to that registry first (`docker login`), since `gh` reads the image's digest from it.
 
 ```sh
 gh attestation verify \
