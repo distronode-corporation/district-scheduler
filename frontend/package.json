@@ -14,7 +14,7 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "build": "vite build",
     "preview": "vite preview",
     "test:visual": "vitest run"

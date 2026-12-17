@@ -1,0 +1,59 @@
+name: DCO
+
+# Checks that every commit a pull request adds carries a Developer Certificate of Origin
+# sign-off (`Signed-off-by:` naming the commit's author, as `git commit -s` writes it).
+# See CONTRIBUTING.md, "Licence of contributions".
+#
+# Two kinds of commit are exempt, because their authors never agreed to the DCO here and
+# cannot be asked to: commits already in upstream Calnode, which arrive with an upstream
+# sync pull request, and commits authored by a bot account (Dependabot). Merge commits are
+# skipped; the commits they bring in are checked on their own.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check sign-offs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags https://github.com/Calnode/calnode.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          missing=0
+          checked=0
+          for c in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA" --not "$upstream"); do
+            email=$(git log -1 --format='%ae' "$c")
+            case "$email" in
+              *'[bot]@users.noreply.github.com') continue ;;
+            esac
+            checked=$((checked + 1))
+            if git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$c" \
+                | grep -qiF "<$email>"; then
+              continue
+            fi
+            echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by for its author <$email>"
+            missing=$((missing + 1))
+          done
+          if [ "$missing" -gt 0 ]; then
+            echo "$missing commit(s) lack a sign-off. Add one with: git commit --amend -s (or git rebase --signoff $BASE_SHA)."
+            exit 1
+          fi
+          echo "All $checked commit(s) that need a sign-off have one."
