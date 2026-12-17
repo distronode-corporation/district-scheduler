@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -252,5 +253,121 @@ func TestHostAuthority_aReassignedHostCanActAndEndTheRoom(t *testing.T) {
 	fake.parts = []map[string]string{{"identity": identity, "metadata": "host"}}
 	if code, _ := roomPost(t, h.EndRoom, map[string]string{"t": "", "at": other}); code != http.StatusForbidden {
 		t.Errorf("a token for another room ended this one: %d", code)
+	}
+}
+
+// asAdmin is a request carrying a signed-in workspace admin, as RequireAuth would set it.
+func asAdmin(method, path string, values map[string]string) *http.Request {
+	r := httptest.NewRequest(method, path, nil)
+	for k, v := range values {
+		r.SetPathValue(k, v)
+	}
+	return r.WithContext(context.WithValue(r.Context(), ctxKeyUser, AuthUser{ID: "u1", IsAdmin: true}))
+}
+
+// TestRecordingConsent_isLoggedAndListedPerRecording: each participant's answer to the
+// recording notice is kept (last answer wins), and an admin sees the answers that belong
+// to one recording's time window.
+func TestRecordingConsent_isLoggedAndListedPerRecording(t *testing.T) {
+	h, lk, _ := newRoomFixture(t)
+	guest := lk.SignRoomToken("booking-b1", "attendee", time.Now().Add(time.Hour))
+	at := func(name string) string {
+		_, out := roomPost(t, h.LiveKitToken, map[string]string{"t": guest, "name": name})
+		return out["token"].(string)
+	}
+	ada, bo := at("Ada"), at("Bo")
+
+	// A recording that started a moment ago and is still running.
+	if _, err := h.db.Exec(`INSERT INTO recordings (id, booking_id, room, egress_id, status, object_key, created_at, updated_at)
+		VALUES ('rec-1','b1','booking-b1','EG_9','active','recordings/booking-b1/x.mp4', ?, ?)`,
+		time.Now().UTC().Add(-time.Second).Format("2006-01-02 15:04:05"), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []map[string]string{
+		{"at": ada, "decision": "continue", "name": " Ada "},
+		{"at": bo, "decision": "continue", "name": strings.Repeat("B", 130)},
+		{"at": bo, "decision": "leave", "name": "Bo"}, // changed their mind
+		{"at": ada, "decision": "maybe", "name": "Ada"},
+	} {
+		if code, out := roomPost(t, h.RecordConsent, c); code != http.StatusNoContent {
+			t.Fatalf("consent %v: %d %v", c, code, out)
+		}
+	}
+	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"at": "forged.token.value"}); code != http.StatusForbidden {
+		t.Errorf("a forged access token logged consent: %d", code)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ListRecordingConsent(rec, asAdmin(http.MethodGet, "/v1/recordings/rec-1/consent", map[string]string{"id": "rec-1"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list consents: %d %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Consents []struct{ Name, Decision string } `json:"consents"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]string{}
+	for _, c := range got.Consents {
+		byName[c.Name] = c.Decision
+	}
+	// An unknown decision counts as continuing; the last answer is the one kept.
+	if len(got.Consents) != 2 || byName["Ada"] != "continue" || byName["Bo"] != "leave" {
+		t.Errorf("consents = %+v", got.Consents)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ListRecordingConsent(rec, asAdmin(http.MethodGet, "/x", map[string]string{"id": "no-such-recording"}))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("consents for an unknown recording: %d", rec.Code)
+	}
+}
+
+// TestDownloadRecording_redirectsToASignedLinkNamedForTheBooker: the download is a
+// short-lived presigned link with a friendly file name; a row with no object yet, or an
+// instance with no storage, says so instead.
+func TestDownloadRecording_redirectsToASignedLinkNamedForTheBooker(t *testing.T) {
+	h, _, _ := newRoomFixture(t)
+	if _, err := h.db.Exec(`INSERT INTO booking_attendees (id, booking_id, name, email, is_organizer) VALUES ('a1','b1','Zoë Booker','z@example.com',1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO recordings (id, booking_id, room, egress_id, status, object_key, created_at, updated_at) VALUES ('rec-1','b1','booking-b1','EG_1','complete','recordings/booking-b1/a.mp4','2026-12-17 15:04:05','2026-12-17T15:30:00Z')`,
+		`INSERT INTO recordings (id, booking_id, room, egress_id, status, object_key, created_at, updated_at) VALUES ('rec-2','b1','booking-b1','EG_2','active','','2026-12-17 16:00:00','2026-12-17T16:00:00Z')`,
+	} {
+		if _, err := h.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	download := func(id string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.DownloadRecording(rec, asAdmin(http.MethodGet, "/v1/recordings/"+id+"/download", map[string]string{"id": id}))
+		return rec
+	}
+
+	if rec := download("rec-1"); rec.Code != http.StatusFailedDependency {
+		t.Errorf("no storage: %d, want 424", rec.Code)
+	}
+	t.Setenv("LITESTREAM_REPLICA_URL", "s3://recordings-bucket/db")
+	t.Setenv("LITESTREAM_ACCESS_KEY_ID", "ak")
+	t.Setenv("LITESTREAM_SECRET_ACCESS_KEY", "sk")
+
+	rec := download("rec-1")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("download: %d %s", rec.Code, rec.Body.String())
+	}
+	loc := rec.Header().Get("Location")
+	for _, want := range []string{"recordings-bucket", "recordings/booking-b1/a.mp4", "X-Amz-Signature=", "response-content-disposition="} {
+		if !strings.Contains(loc, want) {
+			t.Errorf("download link lacks %q: %s", want, loc)
+		}
+	}
+	if rec := download("rec-2"); rec.Code != http.StatusConflict {
+		t.Errorf("a recording with no object yet: %d, want 409", rec.Code)
+	}
+	if rec := download("no-such-recording"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown recording: %d, want 404", rec.Code)
 	}
 }
