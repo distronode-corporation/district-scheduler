@@ -190,18 +190,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		// absolute (upstream a2bdcf1): single-tenant it mirrors handler.publicURL()'s
 		// PUBLIC_BASE_URL -> BASE_URL fallback; multi-tenant the resolver answers with
 		// the job's own workspace host.
-		publicURL := cfg.PublicBaseURL
-		if publicURL == "" {
-			publicURL = cfg.BaseURL
-		}
-		wrk := worker.New(db.Platform(), whs, logger,
-			worker.WithMailer(live),
-			worker.WithPublicURL(publicURL),
-			worker.WithTenantResolver(func(workspaceID string) worker.TenantDeps {
-				bound, m, wh := h.TenantRuntime(workspaceID)
-				return worker.TenantDeps{DB: bound, Mailer: m, Webhook: wh,
-					PublicURL: func(ctx context.Context) string { return h.JobPublicURL(ctx, workspaceID) }}
-			}))
+		wrk := newWorker(cfg, db, whs, logger, live, h)
 		// Notetaker jobs live in the handler package (they need LLM/S3/encKey).
 		wrk.RegisterHandler("notetaker.transcribe", h.JobNotetakerTranscribe)
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
@@ -345,6 +334,25 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 // one tenant. In multi-tenant mode it returns (nil, nil), which every caller
 // already treats as "not configured in the database" — so the per-workspace cache
 // builds it on first use instead.
+// newWorker builds the background worker the server runs. The worker always gets a
+// tenant resolver (single-tenant it resolves to the one workspace), so anything that
+// differs between the modes is set here from cfg.MultiTenant, never inferred from it.
+func newWorker(cfg *config.Config, db *db.DB, whs *webhook.Service, logger *slog.Logger, m mailer.Mailer, h *handler.Handler) *worker.Worker {
+	publicURL := cfg.PublicBaseURL
+	if publicURL == "" {
+		publicURL = cfg.BaseURL
+	}
+	return worker.New(db.Platform(), whs, logger,
+		worker.WithMailer(m),
+		worker.WithPublicURL(publicURL),
+		worker.WithHTTPSOnlyRedirects(cfg.MultiTenant),
+		worker.WithTenantResolver(func(workspaceID string) worker.TenantDeps {
+			bound, tm, wh := h.TenantRuntime(workspaceID)
+			return worker.TenantDeps{DB: bound, Mailer: tm, Webhook: wh,
+				PublicURL: func(ctx context.Context) string { return h.JobPublicURL(ctx, workspaceID) }}
+		}))
+}
+
 func loadIfSingleTenant[T any](prime bool, load func() (*T, error)) (*T, error) {
 	if !prime {
 		return nil, nil

@@ -43,12 +43,17 @@ func post(t *testing.T, w *Worker, url string) error {
 	return err
 }
 
-// A multi-tenant delivery must not follow a redirect to plain http: the 307 would
-// resend the payload, attendee details included, in clear.
-func TestMultiTenantWebhookRefusesRedirectToHTTP(t *testing.T) {
+// tenantResolver is the shape the server always passes, in both modes.
+func tenantResolver() func(*Worker) {
+	return WithTenantResolver(func(string) TenantDeps { return TenantDeps{} })
+}
+
+// With WithHTTPSOnlyRedirects (multi-tenant), a delivery does not follow a redirect to
+// plain http: a 307 resends the body.
+func TestHTTPSOnlyRedirectsRefusesRedirectToHTTP(t *testing.T) {
 	url, client, hits := redirectingPair(t, func(plain string) string { return plain })
 	w := New(nil, nil, slog.New(slog.DiscardHandler), WithHTTPClient(client),
-		WithTenantResolver(func(string) TenantDeps { return TenantDeps{} }))
+		tenantResolver(), WithHTTPSOnlyRedirects(true))
 
 	err := post(t, w, url)
 	if !errors.Is(err, errInsecureRedirect) {
@@ -63,15 +68,24 @@ func TestMultiTenantWebhookRefusesRedirectToHTTP(t *testing.T) {
 }
 
 // Single-tenant keeps upstream's behaviour: the operator may post to http on purpose.
+// The worker is built as the server builds it, with a tenant resolver, which on its
+// own must not switch the rule on.
 func TestSingleTenantWebhookStillFollowsRedirectToHTTP(t *testing.T) {
-	url, client, hits := redirectingPair(t, func(plain string) string { return plain })
-	w := New(nil, nil, slog.New(slog.DiscardHandler), WithHTTPClient(client))
-
-	if err := post(t, w, url); err != nil {
-		t.Fatalf("err = %v, want nil", err)
-	}
-	if n := hits.Load(); n != 1 {
-		t.Fatalf("the http receiver got %d request(s); want 1", n)
+	for _, opts := range map[string][]func(*Worker){
+		"as the server builds it": {tenantResolver(), WithHTTPSOnlyRedirects(false)},
+		"no options":              nil,
+	} {
+		url, client, hits := redirectingPair(t, func(plain string) string { return plain })
+		w := New(nil, nil, slog.New(slog.DiscardHandler), append(opts, WithHTTPClient(client))...)
+		if w.HTTPSOnlyRedirects() {
+			t.Fatal("HTTPSOnlyRedirects() = true, want false")
+		}
+		if err := post(t, w, url); err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if n := hits.Load(); n != 1 {
+			t.Fatalf("the http receiver got %d request(s); want 1", n)
+		}
 	}
 }
 

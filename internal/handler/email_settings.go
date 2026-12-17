@@ -258,7 +258,7 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		SMTPUser      string `json:"smtp_user"`
 		SMTPPass      string `json:"smtp_pass"` // optional; omit to keep existing
 		SMTPTLS       bool   `json:"smtp_tls"`
-		SMTPStartTLS  bool   `json:"smtp_starttls"`
+		SMTPStartTLS  *bool  `json:"smtp_starttls"` // omitted: on unless smtp_tls; see smtpStartTLSOrDefault
 		EmailFrom     string `json:"email_from"`
 		EmailFromName string `json:"email_from_name"`
 		// Optional; omit to keep the existing key, send "" explicitly to clear it and
@@ -332,7 +332,7 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		  updated_at = ?
 		WHERE id = 1`,
 		req.SMTPHost, req.SMTPPort, req.SMTPUser,
-		boolToInt(req.SMTPTLS), boolToInt(req.SMTPStartTLS),
+		boolToInt(req.SMTPTLS), boolToInt(smtpStartTLSOrDefault(req.SMTPStartTLS, req.SMTPTLS)),
 		req.EmailFrom, req.EmailFromName, dbtime.Now()); err != nil {
 		h.logger.ErrorContext(r.Context(), "email settings: update", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -485,4 +485,14 @@ func (h *Handler) TestEmailConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"sent": true, "to": user.Email})
+}
+
+// smtpStartTLSOrDefault is the STARTTLS setting a request asked for, or, when it left
+// the field out, the same default EMAIL_SMTP_STARTTLS has (internal/config): on unless
+// implicit TLS is chosen. Plaintext SMTP is only ever an explicit false.
+func smtpStartTLSOrDefault(starttls *bool, implicitTLS bool) bool {
+	if starttls != nil {
+		return *starttls
+	}
+	return !implicitTLS
 }

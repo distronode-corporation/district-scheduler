@@ -8,8 +8,10 @@ name: DCO
 # cannot be asked to: commits already in upstream Calnode, which arrive with an upstream
 # sync pull request, and Dependabot's commits in a pull request Dependabot opened (the pull
 # request's author is GitHub's own record, so a commit cannot claim the exemption by its
-# author address alone). Merge commits are checked like any other, since a conflict
-# resolution can carry changes of its own. Like the DCO itself, the check otherwise reads
+# author address alone). A merge commit is checked like any other when it carries changes
+# of its own (a conflict resolution, say); one whose tree is exactly git's own merge of its
+# two parents, as GitHub's "Update branch" makes, adds nothing to sign and is skipped.
+# Like the DCO itself, the check otherwise reads
 # the identities recorded in the commits; it does not authenticate them.
 on:
   pull_request:
@@ -50,6 +52,16 @@ jobs:
             email=$(git log -1 --format='%ae' "$c")
             if [ "$PR_AUTHOR" = 'dependabot[bot]' ] \
                 && [ "$email" = '49699333+dependabot[bot]@users.noreply.github.com' ]; then
+              continue
+            fi
+            # A two-parent merge whose tree is exactly what git merges on its own (as
+            # GitHub's "Update branch" makes) adds nothing that is not in a parent, and
+            # each parent's own commits are checked or already on the base. A merge that
+            # resolved a conflict, or changed anything else, differs and is checked.
+            read -r -a parents <<<"$(git log -1 --format='%P' "$c")"
+            if [ "${#parents[@]}" -eq 2 ] \
+                && auto=$(git merge-tree --write-tree "${parents[0]}" "${parents[1]}" 2>/dev/null) \
+                && [ "$auto" = "$(git rev-parse "$c^{tree}")" ]; then
               continue
             fi
             checked=$((checked + 1))

@@ -151,7 +151,7 @@ type platformWorkspaceRequest struct {
 			User     string `json:"user"`
 			Pass     string `json:"pass"`
 			TLS      bool   `json:"tls"`
-			StartTLS bool   `json:"starttls"`
+			StartTLS *bool  `json:"starttls"` // omitted: on unless tls
 			From     string `json:"from"`
 			FromName string `json:"from_name"`
 		} `json:"smtp"`
@@ -360,7 +360,7 @@ func (h *Handler) seedWorkspaceSettings(ctx context.Context, tx *db.Tx, req *pla
 		if s.TLS {
 			smtpTLS = 1
 		}
-		if s.StartTLS {
+		if smtpStartTLSOrDefault(s.StartTLS, s.TLS) {
 			smtpStartTLS = 1
 		}
 	}

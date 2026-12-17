@@ -61,7 +61,10 @@ type Worker struct {
 	publicURL  string                                                 // single-tenant booker-facing base URL; see WithPublicURL
 	handlers   map[string]func(context.Context, string, string) error // custom job types; (workspaceID, payload)
 	tenant     func(workspaceID string) TenantDeps
-	done       chan struct{}
+	// httpsOnlyRedirects refuses webhook redirects to anything but https; see
+	// WithHTTPSOnlyRedirects.
+	httpsOnlyRedirects bool
+	done               chan struct{}
 }
 
 // RegisterHandler registers a processor for a custom job type whose logic lives outside this
@@ -102,6 +105,17 @@ func WithTenantResolver(fn func(workspaceID string) TenantDeps) func(*Worker) {
 	return func(w *Worker) { w.tenant = fn }
 }
 
+// WithHTTPSOnlyRedirects makes webhook deliveries follow a redirect only to an https
+// URL. The server sets it from MULTI_TENANT, where a webhook URL must be https, so the
+// rule holds for every hop and not just the configured URL. Off (the default) keeps
+// following redirects as net/http does, http included.
+func WithHTTPSOnlyRedirects(on bool) func(*Worker) {
+	return func(w *Worker) { w.httpsOnlyRedirects = on }
+}
+
+// HTTPSOnlyRedirects reports whether WithHTTPSOnlyRedirects is on.
+func (w *Worker) HTTPSOnlyRedirects() bool { return w.httpsOnlyRedirects }
+
 func New(db *db.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Worker)) *Worker {
 	w := &Worker{
 		db:       db,
@@ -118,12 +132,10 @@ func New(db *db.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Wor
 	for _, o := range opts {
 		o(w)
 	}
-	// Fork-only: on a multi-tenant instance (a tenant resolver is set) a webhook URL must
-	// be https, and that has to hold for every hop, not just the configured URL: a 307 or
-	// 308 resends the POST body, which carries the attendee's details. The client is
-	// copied so a caller's own (WithHTTPClient) is not changed. Single-tenant keeps
-	// following redirects as before, http included.
-	if w.tenant != nil {
+	// Fork-only: a 307 or 308 resends the POST body, so with WithHTTPSOnlyRedirects the
+	// https rule applies to every hop. The client is copied so a caller's own
+	// (WithHTTPClient) is not changed.
+	if w.httpsOnlyRedirects {
 		c := *w.httpClient
 		c.CheckRedirect = httpsOnlyRedirects(c.CheckRedirect)
 		w.httpClient = &c
@@ -131,8 +143,8 @@ func New(db *db.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Wor
 	return w
 }
 
-// errInsecureRedirect is returned when a multi-tenant webhook delivery is redirected to
-// a URL that is not https; the delivery is then retried like any transport failure.
+// errInsecureRedirect is returned when a delivery under WithHTTPSOnlyRedirects is
+// redirected to a URL that is not https; the delivery is then retried like any transport failure.
 var errInsecureRedirect = errors.New("worker: webhook redirected to a non-https URL")
 
 // httpsOnlyRedirects refuses a redirect to anything but https, then applies next, or
