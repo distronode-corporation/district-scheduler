@@ -69,7 +69,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `PORT` | no | `3000` | The app listens on `$PORT`. Many platforms inject their own (Railway injects `8080`) — let them. |
 | `EMAIL_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` | no¹ | — / `587` | SMTP. Can also be set later in Settings → Email (DB-stored, encrypted). |
 | `EMAIL_SMTP_CONNECT_HOST` / `EMAIL_SMTP_CONNECT_PORT` | no | SMTP host / port | TCP relay address, loaded at startup. Applies to environment and database SMTP settings; TLS and authentication still use the SMTP host. |
-| `EMAIL_SMTP_TLS` / `_STARTTLS` | no | `false` | `STARTTLS` for 587, implicit `TLS` for 465. |
+| `EMAIL_SMTP_TLS` / `_STARTTLS` | no | `false` / `true` | `STARTTLS` for 587, implicit `TLS` for 465. STARTTLS is on unless `EMAIL_SMTP_TLS=true`; plaintext SMTP needs an explicit `EMAIL_SMTP_STARTTLS=false` (for example a local test mail catcher). The `EMAIL_SMTP_*` values seed the stored email settings only while none are stored (normally the first boot); after that, change them in Settings → Email. |
 | `EMAIL_FROM_ADDRESS` / `EMAIL_FROM_NAME` | no | `bookings@localhost` / `District AI Scheduling` | The From identity. Set `EMAIL_FROM_NAME` to your own business name: it is what a booker reads in their inbox. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | — | Google sign-in + calendar. Can also be set in Settings → Google OAuth. |
 | `LITESTREAM_REPLICA_URL` | recommended | — | Enables continuous SQLite backup (see §6). |

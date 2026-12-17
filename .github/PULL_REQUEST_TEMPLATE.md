@@ -22,6 +22,8 @@
       `pnpm test:visual` was run
 - [ ] Behaviour described in `docs/ARCHITECTURE.md` changed, and that section was
       updated in this PR
+- [ ] Every commit is signed off (`git commit -s`; see CONTRIBUTING.md, "Licence of
+      contributions")
 
 ## Upstream
 

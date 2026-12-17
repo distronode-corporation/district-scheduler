@@ -72,6 +72,37 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### OpenSSF Best Practices, silver
+
+Fork-only. Operators: the first item changes a default.
+
+- **⚠️ SMTP now upgrades with STARTTLS by default.** `EMAIL_SMTP_STARTTLS` defaults to
+  `true` unless `EMAIL_SMTP_TLS=true`. An instance that relied on plaintext SMTP (a local
+  mail catcher, for instance) must now set `EMAIL_SMTP_STARTTLS=false`. Settings already in
+  the database are not changed, whether saved in the admin console or seeded from the
+  environment on first boot, because they are the operator's recorded choice: an instance
+  first booted before this release with only `EMAIL_SMTP_HOST` keeps the plaintext setting
+  it stored then, so check Settings → Email and turn STARTTLS on there. New settings saved in the console
+  already defaulted to STARTTLS.
+- **CI measures statement coverage** for Go (both database lanes, merged) and the admin
+  app, and fails when the Go number is below a recorded floor (the admin app's number is
+  reported, not gated) ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)).
+  CI also runs the Go tests under the race detector: every package except
+  `internal/handler`, plus the handler tests that exercise concurrency.
+- **CI builds the binary twice and compares the bytes** (the `repeatable` job;
+  [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md)). The admin app's SvelteKit
+  version name is now the commit rather than the build time, which was the one input that
+  made two builds differ.
+- **Multi-tenant webhook deliveries refuse a redirect to a non-https URL.** The
+  https-only rule applied to the URL a tenant configured; a 307 or 308 from that URL
+  could still move the delivery to `http://`. Single-tenant instances still follow any
+  redirect.
+- **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
+- **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
+  (threat model and assurance case).
+- **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
+  commits; `svelte-check` now fails on any warning, accessibility warnings included.
+
 ### Upstream picks, 2026-11
 
 Nine fixes from upstream v0.11.2 to v0.14.0, taken as commits (`git cherry-pick -x`,

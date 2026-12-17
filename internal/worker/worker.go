@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -117,7 +118,38 @@ func New(db *db.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Wor
 	for _, o := range opts {
 		o(w)
 	}
+	// Fork-only: on a multi-tenant instance (a tenant resolver is set) a webhook URL must
+	// be https, and that has to hold for every hop, not just the configured URL: a 307 or
+	// 308 resends the POST body, which carries the attendee's details. The client is
+	// copied so a caller's own (WithHTTPClient) is not changed. Single-tenant keeps
+	// following redirects as before, http included.
+	if w.tenant != nil {
+		c := *w.httpClient
+		c.CheckRedirect = httpsOnlyRedirects(c.CheckRedirect)
+		w.httpClient = &c
+	}
 	return w
+}
+
+// errInsecureRedirect is returned when a multi-tenant webhook delivery is redirected to
+// a URL that is not https; the delivery is then retried like any transport failure.
+var errInsecureRedirect = errors.New("worker: webhook redirected to a non-https URL")
+
+// httpsOnlyRedirects refuses a redirect to anything but https, then applies next, or
+// net/http's default limit of 10 redirects when next is nil.
+func httpsOnlyRedirects(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return errInsecureRedirect
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 }
 
 // Run polls for pending jobs every 5 seconds until ctx is cancelled.

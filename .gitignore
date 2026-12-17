@@ -67,3 +67,8 @@ __screenshots__/
 /district-scheduler
 
 __pycache__/
+
+# Coverage output (go test -coverprofile, vitest --coverage) and the repeatable-build check
+coverage/
+coverage-*.out
+/repeatable-out/

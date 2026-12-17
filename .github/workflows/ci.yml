@@ -22,7 +22,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +42,9 @@ jobs:
         working-directory: frontend
         run: pnpm install --frozen-lockfile
 
-      - name: svelte-check (frontend types)
+      # `pnpm check` runs svelte-check with --fail-on-warnings, so an accessibility
+      # warning from the Svelte compiler (a11y_*) fails the job like a type error does.
+      - name: svelte-check (frontend types and accessibility)
         working-directory: frontend
         run: pnpm check
 
@@ -53,9 +55,28 @@ jobs:
         working-directory: frontend
         run: pnpm exec playwright install --with-deps --only-shell chromium
 
-      - name: Frontend tests
+      - name: Frontend tests (with statement coverage)
         working-directory: frontend
-        run: pnpm exec vitest run
+        run: pnpm exec vitest run --coverage
+
+      - name: Upload the frontend coverage summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-frontend
+          path: frontend/coverage/coverage-summary.json
+          retention-days: 14
+          if-no-files-found: error
+
+      # The booking and video-room pages share their pure logic through two plain
+      # JavaScript modules with node:test suites beside them; run them here, with
+      # Node's built-in line coverage, failing below 95% of lines (98.3% when added).
+      - name: Booking-page JavaScript tests (with coverage)
+        run: >-
+          node --test --experimental-test-coverage
+          --test-coverage-include='internal/handler/assets/*-logic.js'
+          --test-coverage-lines=95
+          internal/handler/assets/booking-logic.test.js
+          internal/handler/assets/room-logic.test.js
 
       - name: Build frontend (required by the Go embed)
         working-directory: frontend
@@ -82,8 +103,28 @@ jobs:
       - name: go build
         run: go build ./...
 
-      - name: go test
-        run: go test ./...
+      # -coverpkg=./... counts a statement covered by ANY package's tests, and the
+      # coverage job below merges this profile with the PostgreSQL lane's
+      # (docs/TESTING-COVERAGE.md).
+      - name: go test (coverage)
+        run: go test -timeout 25m -covermode=atomic -coverpkg=./... -coverprofile=coverage-sqlite.out ./...
+
+      # The race detector over every package but internal/handler, then over the handler
+      # tests that exercise concurrency (the ones that start goroutines or race two
+      # requests). The handler suite as a whole runs for over 20 minutes under the
+      # detector, which is why it is not run whole here.
+      - name: go test -race
+        run: |
+          go list ./... | grep -v '/internal/handler$' | xargs go test -race
+          go test -race -run '(?i)race|concurren|parallel|simultan|double|reschedule|reminder|bootstrap|tenantcache|revoke|meanwhile|mcp' ./internal/handler/
+
+      - name: Upload the SQLite coverage profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-sqlite
+          path: coverage-sqlite.out
+          retention-days: 14
+          if-no-files-found: error
 
       # The targets were added in fork PR #5 (feat/fuzz-targets); -fuzz takes exactly one per
       # invocation, hence three lines. Each run starts from the committed seeds and finds
@@ -152,7 +193,70 @@ jobs:
       # Unset — which is every other job and every local run — the suite uses
       # in-memory SQLite exactly as before, so this job is additive: it cannot change
       # what a contributor sees.
-      - name: go test (PostgreSQL)
+      - name: go test (PostgreSQL, coverage)
         env:
           CALNODE_TEST_POSTGRES_DSN: postgres://postgres:calnode_ci@127.0.0.1:5432/calnode?sslmode=disable
-        run: go test ./...
+        run: go test -timeout 25m -covermode=atomic -coverpkg=./... -coverprofile=coverage-postgres.out ./...
+
+      - name: Upload the PostgreSQL coverage profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-postgres
+          path: coverage-postgres.out
+          retention-days: 14
+          if-no-files-found: error
+
+  # Merges the two Go lanes into one statement-coverage number and fails below the floor.
+  # The floor only ever moves up: raise COVERAGE_FLOOR in the pull request that raises
+  # coverage. The OpenSSF silver target is 80; docs/TESTING-COVERAGE.md has the numbers.
+  coverage:
+    needs: [check, postgres]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COVERAGE_FLOOR: "70"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: coverage
+
+      - name: Merge the Go profiles and check the floor
+        run: scripts/coverage-floor.sh coverage/coverage-sqlite/coverage-sqlite.out coverage/coverage-postgres/coverage-postgres.out coverage/coverage-frontend/coverage-summary.json
+
+  # build_repeatable: two clean builds of the same commit must be byte-for-byte equal.
+  # The script is the same one docs/REPRODUCIBLE-BUILDS.md tells you to run locally.
+  repeatable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.32.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # No module or build cache: the script gives each build an empty GOCACHE anyway,
+      # and a restored cache is exactly the kind of shared state this job rules out.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build twice and compare
+        run: scripts/repeatable-build.sh "$RUNNER_TEMP/repeatable"

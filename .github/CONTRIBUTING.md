@@ -12,6 +12,11 @@ There is a short section on that at the bottom, and
 to [Discussions](https://github.com/distronode-corporation/district-scheduler/discussions),
 not Issues.
 
+How decisions are made, who holds which role and how a change is accepted are set out in
+the organization's [GOVERNANCE.md](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md),
+which applies to this repository. Where the project is heading is in
+[ROADMAP.md](../ROADMAP.md).
+
 ## Prerequisites
 
 - **Go 1.26+**; `go.mod` pins the 1.27.5 toolchain, which is what CI tests and both
@@ -96,6 +101,20 @@ component renders **silently unstyled** (logic works, visuals don't). Unit tests
 don't catch this class of bug — only the browser assertions do. See
 `frontend/TESTING.md`.
 
+**Coverage.** CI measures statement coverage on both engines and fails if the merged Go
+number drops below the floor in `ci.yml`; new behaviour comes with tests that run it. To
+see the number locally, and which lines your change leaves untested:
+
+```bash
+go test -covermode=atomic -coverpkg=./... -coverprofile=coverage-sqlite.out ./...
+COVERAGE_FLOOR=0 scripts/coverage-floor.sh coverage-sqlite.out
+go tool cover -html=coverage-sqlite.out
+cd frontend && pnpm exec vitest run --coverage
+```
+
+[docs/TESTING-COVERAGE.md](../docs/TESTING-COVERAGE.md) has the current numbers and what
+counts.
+
 ## Migrations
 
 Add a goose SQL file in `internal/db/migrations/` with the next number
@@ -149,7 +168,16 @@ Background and the full list of limitations (2-form plurals, no RTL) are in
   editing — especially the SQLite single-connection rule (never query inside an open
   cursor), all-times-UTC, and "calendar side effects are best-effort."
 - **Keep the docs honest.** If your change alters behaviour described in
-  ARCHITECTURE.md, update the matching section in the same PR.
+  ARCHITECTURE.md, update the matching section in the same PR. The same goes for
+  [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md) and `audit/claims.yaml` when a
+  change touches authentication, tenancy, cryptography or input validation.
+- **Accessibility.** The target is [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA for
+  the public booking surfaces and the admin console: every control has a label, works from
+  the keyboard and shows focus, state is not carried by colour alone, and text meets the
+  contrast ratios. `pnpm check` fails on any Svelte compiler warning, which includes its
+  accessibility checks (`a11y_*`); fix the markup rather than adding `svelte-ignore`.
+  The Go-template booking pages and the embed widget are not covered by that check, so
+  test a change there with a keyboard and a screen reader.
 - **`calnode`-prefixed identifiers are compatibility surfaces, not oversights.** The
   module path, the binary name, the `CALNODE_*` variables, the `X-Calnode-*` headers,
   the `calnode_*` metric names and cookies, and the `<calnode-booking>` element are all
@@ -175,13 +203,30 @@ Background and the full list of limitations (2-form plurals, no RTL) are in
 2. `go test ./...` green (both engines if you touched SQL); `make build` succeeds; run
    `pnpm test:visual` if you touched UI/theme.
 3. Keep the change focused; explain the *why* in the PR description.
-4. Read the licence of contributions below; there is nothing to sign.
+4. Sign off every commit (`git commit -s`); see the licence of contributions below.
 
 ## Licence of contributions
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0,
-as section 5 of the licence provides. There is no CLA and no sign-off requirement. You keep
-the copyright to your work, and no bot will comment on your PR.
+as section 5 of the licence provides. You keep the copyright to your work, and there is no
+CLA.
+
+Each commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
+sign-off: a `Signed-off-by: Your Name <you@example.com>` line naming the commit's author,
+which `git commit -s` adds when your git `user.name` and `user.email` are the ones the
+commit is authored under (the check compares the sign-off's address with the author's).
+It certifies that you wrote the change, or otherwise have the
+right to submit it under the project's licence. The `DCO` check on each pull request
+lists any commit without one, merge commits included; fix it with `git commit --amend -s`,
+or `git fetch origin && git rebase --signoff origin/district` for several (`origin` being
+this repository). The rebase leaves out merge commits: a merge of `district` into your
+branch is not needed after it, but a change made only inside a merge commit is dropped, so
+check the result before pushing. Commits that arrive from upstream Calnode in a sync pull
+request, and Dependabot's commits in its own pull requests, are exempt. A sign-off can only
+be given by the commit's author: if a pull request carries someone else's unsigned commit, ask them to sign it off
+(or to resubmit it), rather than adding your own. Like the DCO itself, the check relies on the
+identities in the commits: it records a statement, it does not prove one. Earlier history
+is not rewritten.
 
 ## Should this go upstream instead?
 

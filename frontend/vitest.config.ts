@@ -24,6 +24,17 @@ export default defineConfig({
 			provider: playwright(),
 			headless: true,
 			instances: [{ browser: 'chromium' }]
+		},
+		// Statement coverage for the admin app, read by CI and reported beside the Go
+		// number (docs/TESTING-COVERAGE.md). Only `--coverage` turns it on, so a plain
+		// `vitest run` stays as fast as before. Every source file counts, tested or not,
+		// so the number cannot rise by leaving files out of the run.
+		coverage: {
+			provider: 'v8',
+			include: ['src/**/*.{ts,svelte}'],
+			exclude: ['src/**/*.{test,spec}.ts', 'src/test-setup.ts', 'src/**/*.d.ts'],
+			reporter: ['text-summary', 'json-summary'],
+			reportsDirectory: './coverage'
 		}
 	}
 });
