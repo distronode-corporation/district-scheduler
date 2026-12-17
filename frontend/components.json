@@ -8,6 +8,7 @@
   },
   "aliases": {
     "components": "#lib/components",
+    "lib": "#lib",
     "utils": "#lib/utils",
     "ui": "#lib/components/ui",
     "hooks": "#lib/hooks"
