@@ -17,8 +17,9 @@ record of what moved and why. Decisions are made as described in the organizatio
   proof tests, its entry in [audit/claims.yaml](audit/claims.yaml) and its section in
   [docs/MULTI_TENANT.md](docs/MULTI_TENANT.md) current.
 - **Stay current on dependencies and the Go toolchain.** Dependabot and `govulncheck` run on
-  every change; a reachable vulnerability is fixed within 60 days of disclosure, usually
-  much sooner.
+  every change; a vulnerability in a dependency is fixed within 60 days of its disclosure,
+  usually much sooner, and a reported vulnerability in this code follows the timeline in
+  [SECURITY.md](SECURITY.md).
 - **Publish an OpenAPI description of the HTTP API** (already listed in the README).
 - **Raise the test bar.** Statement coverage is measured in CI with an 80% floor
   ([docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md)). Next: 90% statement coverage,

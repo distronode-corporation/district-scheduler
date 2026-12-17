@@ -44,11 +44,13 @@ If you are not sure whether something is a vulnerability, report it anyway and s
 
 ## What to expect
 
-- **An acknowledgement within a few working days.** If you have not heard anything after a week,
+- **An acknowledgement within 2 working days.** If you have not heard anything after that,
   please post a follow-up on the same private thread in case it was missed.
-- **Then either a fix or an explanation.** If we agree it is a vulnerability, we will
-  tell you roughly when a fix will land and let you know when it ships. If we do not
-  think it is one, we will say why rather than leaving the report open.
+- **An assessment within 7 days**: whether we agree it is a vulnerability, and how severe.
+  If we do not think it is one, we will say why rather than leaving the report open.
+- **A fix, or published guidance, within 30 days** of the report for a confirmed
+  vulnerability. We tell you when the fix will land and when it ships; if a fix needs
+  longer, we publish guidance on how to mitigate it in the meantime.
 - **Credit, if you want it.** Tell us the name or handle to use, or tell us you would
   rather stay anonymous. Either is fine.
 
