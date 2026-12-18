@@ -211,10 +211,12 @@ func (h *Handler) RecordConsent(w http.ResponseWriter, r *http.Request) {
 	if len(name) > 120 {
 		name = name[:120]
 	}
+	// The conflict target is the primary key exactly, workspace_id included since 00060;
+	// a target that matches no key fails every insert on both engines.
 	if _, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO meeting_consents (room, participant_identity, name, decision)
 		VALUES (?, ?, ?, ?)
-		ON CONFLICT(room, participant_identity) DO UPDATE SET
+		ON CONFLICT(workspace_id, room, participant_identity) DO UPDATE SET
 			name = excluded.name, decision = excluded.decision,
 			decided_at = ?`,
 		room, identity, name, decision, dbtime.NowMilli()); err != nil {

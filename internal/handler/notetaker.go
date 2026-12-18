@@ -244,14 +244,16 @@ func (h *Handler) summarizeBooking(ctx context.Context, bookingID string) (strin
 		_, _ = h.db.ExecContext(ctx, `
 			INSERT INTO notes (id, booking_id, content, status)
 			VALUES (?, ?, '', 'empty')
-			ON CONFLICT(booking_id) DO UPDATE SET status = 'empty', updated_at = ?`,
+			ON CONFLICT(workspace_id, booking_id) DO UPDATE SET status = 'empty', updated_at = ?`,
 			uid.New(), bookingID, dbtime.NowMilli())
 		return "", nil
 	}
+	// Both conflict targets name idx_notes_booking exactly, (workspace_id, booking_id)
+	// since 00060; (booking_id) alone matches no index and fails every insert.
 	if _, err := h.db.ExecContext(ctx, `
 		INSERT INTO notes (id, booking_id, content, status)
 		VALUES (?, ?, ?, 'complete')
-		ON CONFLICT(booking_id) DO UPDATE SET
+		ON CONFLICT(workspace_id, booking_id) DO UPDATE SET
 			content = excluded.content, status = 'complete', updated_at = ?`,
 		uid.New(), bookingID, content, dbtime.NowMilli()); err != nil {
 		return "", err
