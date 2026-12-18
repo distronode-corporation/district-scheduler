@@ -345,7 +345,9 @@
     ensureAsstDrawer() {
       if (this.asstPanel || !this.info || !this.info.assistant_enabled) return;
       var self = this;
-      var log = el('div', { class: 'asst-log' }, [
+      // A live region, like #asst-log on the booking page: the panel is created once and
+      // survives re-renders, so replies streamed into it are announced.
+      var log = el('div', { class: 'asst-log', 'aria-live': 'polite' }, [
         el('div', { class: 'asst-msg bot', text: this.info.assistant_greeting || t(this.i18n, 'assistant_greeting') }),
       ]);
       var input = el('input', { class: 'asst-input', type: 'text', placeholder: t(this.i18n, 'assistant_input_placeholder'), maxlength: '500', 'aria-label': t(this.i18n, 'assistant_input_aria') });
@@ -616,35 +618,37 @@
       var form = el('form', { novalidate: 'novalidate' });
       var hp = el('input', { type: 'text', name: 'hp_extra', tabindex: '-1', autocomplete: 'off' });
       form.appendChild(el('div', { 'aria-hidden': 'true', style: 'position:absolute;left:-5000px;height:0;width:0;overflow:hidden;' }, [hp]));
-      var name = el('input', { type: 'text', required: 'required', autocomplete: 'name', placeholder: t(this.i18n, 'name_placeholder') });
-      var email = el('input', { type: 'email', required: 'required', autocomplete: 'email', placeholder: t(this.i18n, 'email_placeholder') });
-      form.appendChild(el('div', { class: 'field' }, [el('label', { text: t(this.i18n, 'name_label') }), name]));
-      form.appendChild(el('div', { class: 'field' }, [el('label', { text: t(this.i18n, 'email_label') }), email]));
+      // Every label names its control with for/id, the same ids as book.html. Ids are
+      // scoped to this widget's shadow root, so two widgets on one page do not collide.
+      var name = el('input', { type: 'text', required: 'required', autocomplete: 'name', placeholder: t(this.i18n, 'name_placeholder'), id: 'f-name' });
+      var email = el('input', { type: 'email', required: 'required', autocomplete: 'email', placeholder: t(this.i18n, 'email_placeholder'), id: 'f-email' });
+      form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'f-name', text: t(this.i18n, 'name_label') }), name]));
+      form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'f-email', text: t(this.i18n, 'email_label') }), email]));
       var phone = el('input', { type: 'tel', maxlength: '40', autocomplete: 'tel', id: 'phone-call-number' });
       if (this.info.allow_phone_call) form.appendChild(el('div', { class: 'field' }, [el('label', { for: 'phone-call-number', text: t(this.i18n, 'phone_call_number') }), phone]));
       var qInputs = [];
       this.questions.forEach(function (q) {
-        var inp, field;
+        var inp, field, qid = 'ans-' + q.id;
         if (q.type === 'checkbox') {
-          inp = el('input', { type: 'checkbox' });
+          inp = el('input', { type: 'checkbox', id: qid });
           // Native required on a checkbox means "must be ticked" — the browser blocks
           // submit with its own prompt. This was the only branch not setting it, so a
           // required consent box relied entirely on the server to reject it.
           if (q.required) inp.required = true;
-          field = el('div', { class: 'field' }, [el('div', { class: 'field-checkbox' }, [inp, el('label', { html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') })])]);
+          field = el('div', { class: 'field' }, [el('div', { class: 'field-checkbox' }, [inp, el('label', { for: qid, html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') })])]);
         } else if (q.type === 'select') {
-          inp = el('select', {}, [el('option', { value: '', text: t(self.i18n, 'choose_option') })].concat((q.options || []).map(function (o) { return el('option', { value: o, text: o }); })));
+          inp = el('select', { id: qid }, [el('option', { value: '', text: t(self.i18n, 'choose_option') })].concat((q.options || []).map(function (o) { return el('option', { value: o, text: o }); })));
           if (q.required) inp.required = true;
-          field = el('div', { class: 'field' }, [el('label', { html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') }), inp]);
+          field = el('div', { class: 'field' }, [el('label', { for: qid, html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') }), inp]);
         } else {
-          inp = el('textarea', { rows: '3' });
+          inp = el('textarea', { rows: '3', id: qid });
           if (q.required) inp.required = true;
-          field = el('div', { class: 'field' }, [el('label', { html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') }), inp]);
+          field = el('div', { class: 'field' }, [el('label', { for: qid, html: esc(q.label) + (q.required ? ' <span class="required-star">*</span>' : '') }), inp]);
         }
         form.appendChild(field);
         qInputs.push({ q: q, inp: inp });
       });
-      var errBox = el('p', { class: 'form-error' });
+      var errBox = el('p', { class: 'form-error', role: 'alert' });
       var cta = el('button', { class: 'btn-primary', type: 'submit', text: t(this.i18n, 'confirm_booking') });
       form.appendChild(errBox); form.appendChild(cta);
       form.addEventListener('submit', function (e) {

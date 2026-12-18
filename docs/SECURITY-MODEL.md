@@ -99,9 +99,10 @@ Saltzer and Schroeder's principles, with where each shows up:
   the recovery secret is a separate escrow path.
 - **Least privilege.** The image is distroless and runs as UID 10001 with no shell
   (`Dockerfile.district`). Workflows start read-only and widen per job: only the `build`
-  job in `docker-publish.yml` may push packages, and it and the `scorecard` job in
-  `audit.yml` are the only ones that may request an OIDC token (to sign the image's
-  provenance and to publish the Scorecard result). In multi-tenant mode the routes that
+  job in `docker-publish.yml` may push packages, and it, the `tag` job in `release.yml`
+  and the `scorecard` job in `audit.yml` are the only ones that may request an OIDC token
+  (to sign the image's provenance, to sign a release tag with gitsign, and to publish the
+  Scorecard result). In multi-tenant mode the routes that
   configure the whole process answer 403 to a tenant (MULTI_TENANT.md, "What a tenant
   credential cannot do").
 - **Least common mechanism.** Rate-limit buckets key on the workspace and the credential,
@@ -135,7 +136,28 @@ By class, following the OWASP Top 10 and the CWE Top 25:
 | Memory-safety weaknesses (CWE-119 family) | Go, built without cgo | `Dockerfile.district` (`CGO_ENABLED=0`) |
 | Vulnerable or tampered dependencies (CWE-1104, 494) | Versions selected in `go.mod` and verified against `go.sum`; `pnpm-lock.yaml` with a frozen install; base images and GitHub Actions pinned by digest; Dependabot; `govulncheck`; gitleaks over the full history | `.github/dependabot.yml`, `audit.yml` |
 
-## 6. Evidence that the arguments hold
+## 6. How an algorithm is replaced
+
+Every algorithm below except the incoming vendor webhooks and TLS is a standard one
+chosen in code, not negotiated at run time, and none of those is configurable by an
+operator. Incoming vendor webhooks are verified with whatever each vendor signs with, and
+follow the vendor's protocol (second-last row). Replacing one is a code change;
+what else it takes depends on whether stored values say which algorithm made them. TLS is
+the exception: its versions and cipher suites are negotiated per connection, inbound by
+the operator's proxy and outbound by Go's defaults (last row).
+
+| where | algorithm today | marker on stored values | how it would be replaced |
+|---|---|---|---|
+| Session ids, API keys, one-time and manage tokens (`internal/handler/session.go`, `apikey.go`, `magic_link.go`, `password_reset.go`, `internal/booking`) | Random bytes from `crypto/rand` (256 bits for session ids and API keys); all but session ids stored as SHA-256 digests | none | Changing the generator alone needs nothing more: stored digests stay valid. Changing the digest is different, because a presented token is hashed with the current digest only, so every outstanding magic-link, reset and manage link stops working at once. To keep them valid until they expire, look up both digests for the longest lifetime in play (15 minutes for magic links, an hour for reset links, 60 days for manage links); sessions are stored as issued and are not affected. MCP OAuth codes, access tokens and refresh tokens (`internal/handler/mcp_oauth*.go`) use the same digest: codes and access tokens end with their expiry, but a refresh token has none, so both digests stay accepted until every refresh token issued under the old one is revoked or replaced. API keys never expire: a new digest would need a column naming the digest per key (or a new key prefix beside `cno_`), and both digests accepted until old keys are rotated. |
+| Passwords (`internal/handler/email_auth.go` and the other `bcrypt` callers) | bcrypt at the library's default cost | yes: the hash string names the scheme and cost | Verify with whichever scheme the stored hash names and rehash with the new one after a successful login. The rehash-on-login step is not written yet; until it is, a new scheme reaches a user only when they set a password. |
+| Secret columns (`*_enc`, `internal/secret` and the per-package copies in `gcal`, `caldav`, `calendar/microsoft`, `webhook`) | AES-256-GCM under the data key, nonce prepended, base64 | none on each value | No in-place switch exists. It would need a version prefix on new ciphertexts first, then a migration that decrypts every `*_enc` value and writes it back under the new scheme. The same applies to replacing the data key itself: `calnode rotate-key` (next row) re-wraps the data key but keeps it, and no command replaces it. A new data key also stops video room join links verifying, since they are signed with it and no migration re-signs them: accept both keys until the newest outstanding link expires (video row). |
+| Data-key wrapping (`internal/keyvault`, table `crypto_keystore` from migration 00017) | Argon2id derives a key from the platform (or recovery) secret; AES-256-GCM wraps the data key | yes: each row stores `kdf`, its salt and `kdf_params`, plus a `dek_version` | Stronger Argon2id parameters: change the default and run `calnode rotate-key`, which re-wraps the data key without touching the data. It re-wraps the primary row only: where a recovery secret is configured, the recovery row keeps the old parameters, and no command re-wraps it yet, so that needs a code change as well. A different KDF: the stored `kdf` name is written but not yet read, so the unwrap code would have to start dispatching on it. `dek_version` is likewise recorded but unused. |
+| Outgoing webhook signatures (`internal/webhook`, `internal/worker`) | HMAC-SHA256 over the body, per-webhook secret, sent as `X-Calnode-Signature: sha256=<hex>` | none: signatures are computed per delivery and not stored. On the wire, the header's `sha256=` prefix names the algorithm | Keep `X-Calnode-Signature: sha256=<hex>` exactly as it is and send the new signature in a separate header for a transition window, because a receiver that compares the whole header value would reject a header carrying two signatures. Drop the old header once receivers have moved. A webhook's secret is replaced by creating a new webhook and deleting the old one. |
+| Video room join tokens and LiveKit tokens (`internal/livekit`) | Join links: HMAC-SHA256 under the data key. LiveKit access and admin tokens: HS256 JWTs under the LiveKit API secret, as LiveKit's protocol requires | join links: none; JWTs: `alg` header, which verification ignores (it accepts only HS256) | Join links carry an expiry but sit in emails and calendar events until the meeting, so a change invalidates the outstanding ones unless both are accepted until they expire. LiveKit token algorithms follow LiveKit; the API secret is replaced in the video settings, and tokens are short-lived. |
+| Incoming vendor webhooks (Stripe, LiveKit, Resend) | Whatever each vendor signs with | the vendor's | Follow the vendor's own change, usually a header carrying several signatures during a transition. |
+| TLS | Inbound: the operator's proxy. Outbound: Go's `crypto/tls` defaults (no cipher suites or versions pinned here) | n/a | Inbound is the operator's proxy configuration. Outbound changes with the Go version the image is built with. |
+
+## 7. Evidence that the arguments hold
 
 - **Tests that try to break the boundary.** The row-level security proof tests run against
   a real PostgreSQL in CI and assert that a bound handle cannot read or write another
@@ -157,7 +179,7 @@ By class, following the OWASP Top 10 and the CWE Top 25:
   its proof tests present, and clean `govulncheck`, `gosec` and `gitleaks` runs. The other
   claims are reviewed by people, not by CI.
 
-## 7. Residual risk and assumptions
+## 8. Residual risk and assumptions
 
 - The operator terminates TLS in front of the server and forwards the original `Host`.
   Without that proxy, sessions and booker data travel unencrypted between the browser and
