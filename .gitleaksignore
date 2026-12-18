@@ -1,0 +1,19 @@
+# gitleaks findings ignored by fingerprint: one commit, one file, one rule, one line each.
+#
+# The Audit workflow checks out with fetch-depth: 0, which fetches every branch, and
+# `gitleaks detect --source .` scans all of them. These six hits are test fixtures that
+# live only on the test/coverage-80 branch (PR #117); they are listed here so a pull
+# request from another branch is not failed by them while that branch exists. None is a
+# credential:
+#
+# - cmd/calnode/cli_test.go (246a70dc, generic-api-key): the new key-vault passphrase the
+#   test hands to `calnode recover-key` against a throwaway SQLite vault it creates itself.
+# - internal/handler/settings_integrations_test.go (ea3e31d6, stripe-access-token): a
+#   made-up Stripe key, far shorter than any key Stripe issues, saved to prove the
+#   settings response never echoes it.
+246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:242
+246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:260
+246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:263
+246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:266
+ea3e31d63c2717283f7209a39c7a52b6b6f59055:internal/handler/settings_integrations_test.go:stripe-access-token:57
+ea3e31d63c2717283f7209a39c7a52b6b6f59055:internal/handler/settings_integrations_test.go:stripe-access-token:61
