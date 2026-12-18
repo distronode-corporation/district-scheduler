@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/calnode/calnode/internal/handler"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -40,10 +42,17 @@ func TestMCP_bookingToolsRefuseWhatTheHTTPRoutesRefuse(t *testing.T) {
 	seedFullAvailability(t, h, apiKey)
 	cs := connectMCP(t, h)
 
+	// The booking service's active-booking cap counts bookings that have not ended by the
+	// wall clock, so the slots are a month from now and validation reads the same clock.
+	t.Cleanup(handler.UseRealBookingClock())
+	day := time.Now().UTC().AddDate(0, 0, 30).Truncate(24 * time.Hour)
+	at := func(d, hour int) string {
+		return day.AddDate(0, 0, d).Add(time.Duration(hour) * time.Hour).Format(time.RFC3339)
+	}
 	book := func(start, email string) map[string]any {
 		return map[string]any{"event_type_id": "mcp-refuse", "slot_start": start, "attendee_name": "Pat", "attendee_email": email}
 	}
-	isErr, out := toolText(t, cs, "create_booking", book("2027-01-15T10:00:00Z", "pat@example.com"))
+	isErr, out := toolText(t, cs, "create_booking", book(at(0, 10), "pat@example.com"))
 	if isErr {
 		t.Fatalf("first booking: %s", out)
 	}
@@ -62,12 +71,12 @@ func TestMCP_bookingToolsRefuseWhatTheHTTPRoutesRefuse(t *testing.T) {
 		// Present but empty: the schema requires the fields, the tool requires values.
 		{"create_booking", book("", ""), "are required"},
 		{"create_booking", book("next tuesday", "pat@example.com"), "must be RFC3339"},
-		{"create_booking", map[string]any{"event_type_id": "no-such-type", "slot_start": "2027-01-15T11:00:00Z", "attendee_name": "Pat", "attendee_email": "pat@example.com"}, "event type not found"},
-		{"create_booking", book("2027-01-15T10:00:00Z", "other@example.com"), "no longer available"},
-		{"create_booking", book("2027-01-15T12:00:00Z", "pat@example.com"), "maximum number of upcoming bookings"},
+		{"create_booking", map[string]any{"event_type_id": "no-such-type", "slot_start": at(0, 11), "attendee_name": "Pat", "attendee_email": "pat@example.com"}, "event type not found"},
+		{"create_booking", book(at(0, 10), "other@example.com"), "no longer available"},
+		{"create_booking", book(at(0, 12), "pat@example.com"), "maximum number of upcoming bookings"},
 		{"reschedule_booking", map[string]any{"booking_id": first.ID, "new_slot_start": ""}, "are required"},
 		{"reschedule_booking", map[string]any{"booking_id": first.ID, "new_slot_start": "soon"}, "must be RFC3339"},
-		{"reschedule_booking", map[string]any{"booking_id": "no-such-booking", "new_slot_start": "2027-01-16T10:00:00Z"}, "booking not found"},
+		{"reschedule_booking", map[string]any{"booking_id": "no-such-booking", "new_slot_start": at(1, 10)}, "booking not found"},
 		{"cancel_booking", map[string]any{"booking_id": ""}, "booking_id is required"},
 		{"cancel_booking", map[string]any{"booking_id": "no-such-booking"}, "booking not found"},
 	} {
@@ -84,7 +93,7 @@ func TestMCP_bookingToolsRefuseWhatTheHTTPRoutesRefuse(t *testing.T) {
 	if isErr, out := toolText(t, cs, "cancel_booking", map[string]any{"booking_id": first.ID}); !isErr || !strings.Contains(out, "already cancelled") {
 		t.Errorf("second cancel: %v %q", isErr, out)
 	}
-	if isErr, out := toolText(t, cs, "reschedule_booking", map[string]any{"booking_id": first.ID, "new_slot_start": "2027-01-16T10:00:00Z"}); !isErr || !strings.Contains(out, "cancelled") {
+	if isErr, out := toolText(t, cs, "reschedule_booking", map[string]any{"booking_id": first.ID, "new_slot_start": at(1, 10)}); !isErr || !strings.Contains(out, "cancelled") {
 		t.Errorf("reschedule a cancelled booking: %v %q", isErr, out)
 	}
 }

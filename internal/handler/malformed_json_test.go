@@ -15,7 +15,7 @@ import (
 // would page someone over a client's typo, and a route that wrote first and parsed
 // second would leave half a change behind.
 func TestJSONRoutes_refuseAMalformedBody(t *testing.T) {
-	h, _, apiKey, ownerID := setupWorkspaceWithDB(t)
+	h, _, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
 	type route struct {
@@ -31,7 +31,7 @@ func TestJSONRoutes_refuseAMalformedBody(t *testing.T) {
 		{"CreateAvailabilityRule", func(h *handler.Handler) http.HandlerFunc { return h.CreateAvailabilityRule }, true, nil},
 		{"UpdateAvailabilityRule", func(h *handler.Handler) http.HandlerFunc { return h.UpdateAvailabilityRule }, true, map[string]string{"id": "rule-1"}},
 		{"PatchBranding", func(h *handler.Handler) http.HandlerFunc { return h.PatchBranding }, true, nil},
-		{"AdminSetPassword", func(h *handler.Handler) http.HandlerFunc { return h.AdminSetPassword }, true, map[string]string{"id": ownerID}},
+		{"AdminSetPassword", func(h *handler.Handler) http.HandlerFunc { return h.AdminSetPassword }, true, map[string]string{"id": "another-user"}},
 		{"ChangePassword", func(h *handler.Handler) http.HandlerFunc { return h.ChangePassword }, true, nil},
 		{"PatchEmailSettings", func(h *handler.Handler) http.HandlerFunc { return h.PatchEmailSettings }, true, nil},
 		{"SetEventTypeHosts", func(h *handler.Handler) http.HandlerFunc { return h.SetEventTypeHosts }, true, et},
@@ -40,7 +40,7 @@ func TestJSONRoutes_refuseAMalformedBody(t *testing.T) {
 		{"PatchNotetakerSettings", func(h *handler.Handler) http.HandlerFunc { return h.PatchNotetakerSettings }, true, nil},
 		{"CreateQuestion", func(h *handler.Handler) http.HandlerFunc { return h.CreateQuestion }, true, et},
 		{"UpdateQuestion", func(h *handler.Handler) http.HandlerFunc { return h.UpdateQuestion }, true, map[string]string{"slug": slug, "id": "q-1"}},
-		{"SetUserRole", func(h *handler.Handler) http.HandlerFunc { return h.SetUserRole }, true, map[string]string{"id": ownerID}},
+		{"SetUserRole", func(h *handler.Handler) http.HandlerFunc { return h.SetUserRole }, true, map[string]string{"id": "another-user"}},
 		{"RevokeAllSessions", func(h *handler.Handler) http.HandlerFunc { return h.RevokeAllSessions }, true, nil},
 		{"PatchStorageSettings", func(h *handler.Handler) http.HandlerFunc { return h.PatchStorageSettings }, true, nil},
 		{"CreateTeam", func(h *handler.Handler) http.HandlerFunc { return h.CreateTeam }, true, nil},
@@ -78,9 +78,16 @@ func TestJSONRoutes_refuseAMalformedBody(t *testing.T) {
 			t.Errorf("%s: status %d, want 400: %s", rt.name, w.Code, w.Body.String())
 			continue
 		}
+		// The decode error itself, so a 400 for some other reason (a self-target, a
+		// missing field) does not pass for a refused body. Dynamic client registration
+		// answers with its RFC 7591 error code instead.
+		want := "invalid JSON"
+		if rt.name == "RegisterOAuthClient" {
+			want = "invalid_client_metadata"
+		}
 		var body map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] == nil {
-			t.Errorf("%s: the 400 is not a JSON error: %q", rt.name, w.Body.String())
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] != want {
+			t.Errorf("%s: want the JSON error %q, got %q", rt.name, want, w.Body.String())
 		}
 	}
 }

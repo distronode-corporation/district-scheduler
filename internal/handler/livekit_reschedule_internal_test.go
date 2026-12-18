@@ -15,6 +15,7 @@ import (
 
 func newLiveKitTestHandler(t *testing.T, withLiveKit bool) *Handler {
 	t.Helper()
+	noRecordingStorage(t)
 	database := dbtest.Open(t)
 	h := New(database, slog.Default())
 	h.baseURL = "https://calnode.example.com"
@@ -108,5 +109,15 @@ func TestRemintLiveKitLinks_skipsWhenNothingToDo(t *testing.T) {
 	h2.db.QueryRowContext(ctx, `SELECT location_value FROM bookings WHERE id = 'b1'`).Scan(&stored) //nolint:errcheck
 	if stored != "https://meet.example.com/manual" {
 		t.Errorf("non-LiveKit location changed: %q", stored)
+	}
+}
+
+// noRecordingStorage clears the recording-storage environment for the rest of the test, so
+// a case that expects "no storage configured" does not reach a bucket the machine running
+// the tests happens to have configured.
+func noRecordingStorage(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"LITESTREAM_REPLICA_URL", "LITESTREAM_ACCESS_KEY_ID", "LITESTREAM_SECRET_ACCESS_KEY", "LITESTREAM_REGION", "LITESTREAM_ENDPOINT"} {
+		t.Setenv(k, "")
 	}
 }

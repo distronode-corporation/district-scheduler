@@ -47,6 +47,7 @@ func countRows(t *testing.T, h *Handler, q string, args ...any) int {
 // booking's notes, refuses one still in progress, and keeps the rows of any recording
 // whose file the bucket would not delete, so nothing is orphaned silently.
 func TestRecordings_listAndDeleteKeepRowsWhenTheFileCannotGo(t *testing.T) {
+	noRecordingStorage(t)
 	h, _, _ := newRoomFixture(t)
 	bucket := &fakeBucket{refuse: map[string]bool{"/recordings-bucket/recordings/booking-b1/stuck.mp4": true}}
 	srv := httptest.NewServer(bucket)

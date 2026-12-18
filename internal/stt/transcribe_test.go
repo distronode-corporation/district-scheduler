@@ -14,7 +14,7 @@ func TestTranscribeURL_sendsTheAudioURLAndParsesTheReply(t *testing.T) {
 	var gotAuth, gotURL, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
-		gotPath = r.URL.Path
+		gotPath = r.URL.RequestURI()
 		var body struct {
 			URL string `json:"url"`
 		}
@@ -37,8 +37,8 @@ func TestTranscribeURL_sendsTheAudioURLAndParsesTheReply(t *testing.T) {
 	if gotURL != "https://bucket.example.com/rec.mp4?sig=x" {
 		t.Errorf("audio url sent = %q", gotURL)
 	}
-	if !strings.HasPrefix(listenPath, gotPath) {
-		t.Errorf("path = %q, want the listen path %q", gotPath, listenPath)
+	if gotPath != listenPath {
+		t.Errorf("request target = %q, want the listen path and its options %q", gotPath, listenPath)
 	}
 	if res.Text != "hello there" || len(res.Segments) != 1 || res.Segments[0].Speaker != 1 {
 		t.Errorf("result = %+v", res)

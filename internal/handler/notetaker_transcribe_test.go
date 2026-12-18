@@ -42,6 +42,10 @@ func (d *fakeDeepgram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // queues the booking's summary. It finishes quietly when there is nothing it can do (no
 // file, no key, no storage) and returns an error to be retried when the service fails.
 func TestJobNotetakerTranscribe_storesTheTranscriptAndQueuesTheSummary(t *testing.T) {
+	// No recording storage until the test configures it, whatever the environment holds.
+	for _, k := range []string{"LITESTREAM_REPLICA_URL", "LITESTREAM_ACCESS_KEY_ID", "LITESTREAM_SECRET_ACCESS_KEY", "LITESTREAM_REGION", "LITESTREAM_ENDPOINT"} {
+		t.Setenv(k, "")
+	}
 	dg := &fakeDeepgram{}
 	srv := httptest.NewServer(dg)
 	defer srv.Close()

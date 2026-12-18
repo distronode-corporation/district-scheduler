@@ -45,8 +45,10 @@ introduced this page and were not re-measured):
 | Booking-page logic modules (lines, Node) | 239 | 235 | 98.3% |
 
 The floor (80%) is set just below the merged Go number, so it stops coverage from falling.
-It meets the OpenSSF Best Practices silver level (80% statement coverage); the next target
-is 90% with 80% branch coverage (gold). The largest gaps, in statements not covered:
+The Go number meets the 80% statement coverage of the OpenSSF Best Practices silver level.
+The project as a whole does not yet: across the Go and admin-app source together (the scope
+in "What counts" above) it is 12,717 of 20,902 statements, 60.8%, because the admin app is
+almost untested. For Go the next target is 90% with 80% branch coverage (gold). The largest gaps, in statements not covered:
 `internal/handler` (the HTTP handlers, about 60% of all Go statements, 77.8% covered),
 `internal/calendar/microsoft` and `internal/zoom`, whose OAuth callbacks call the providers'
 fixed endpoints. The admin app has browser tests for the theme and the sign-in status only;

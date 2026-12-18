@@ -347,7 +347,10 @@ func TestMCPStdio_speaksTheProtocolOnStdout(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("calnode mcp exit after stdin closed: %v\nstderr: %s", err, stderr.String())
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("calnode mcp did not exit within 30s of stdin closing")
 	}

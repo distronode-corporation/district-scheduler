@@ -19,7 +19,8 @@ import (
 //
 // Not listed: the tracking and branding settings fall back to their defaults when they
 // cannot be read (the public pages use the same loaders), the storage settings are
-// mostly the environment's, the calendar status has no calendar service to ask here,
+// mostly the environment's, the calendar routes have no calendar service here (they
+// answer 501 before they read anything, which would pass this test without testing it),
 // and webhook deliveries report an unreadable webhook as not found. Public routes that
 // answer an unreadable row as "not found" or "invalid email or password" (the booking
 // form, an invite, the password sign-in) are left out for the same reason.
@@ -93,7 +94,7 @@ func TestDatabaseOutage_answersAGenericErrorAndLeaksNothing(t *testing.T) {
 		{"DeleteAllRecordings", h.DeleteAllRecordings, "DELETE", nil, ""},
 		{"ListRecordingConsent", h.ListRecordingConsent, "GET", id, ""},
 		{"DeleteRecording", h.DeleteRecording, "DELETE", id, ""},
-		{"CreateWebhook", h.CreateWebhook, "POST", nil, `{"url":"https://hooks.example.com/in","events":["booking.created"]}`},
+		{"CreateWebhook", h.CreateWebhook, "POST", nil, `{"url":"https://192.0.2.1/in","events":["booking.created"]}`},
 		{"ListWebhooks", h.ListWebhooks, "GET", nil, ""},
 		{"PatchWebhook", h.PatchWebhook, "PATCH", id, `{"active":false}`},
 		{"DeleteWebhook", h.DeleteWebhook, "DELETE", id, ""},
@@ -118,9 +119,6 @@ func TestDatabaseOutage_answersAGenericErrorAndLeaksNothing(t *testing.T) {
 		{"PatchTrackingSettings", h.PatchTrackingSettings, "PATCH", nil, `{"datalayer_enabled":true}`},
 		{"PatchBranding", h.PatchBranding, "PATCH", nil, `{"business_name":"Acme"}`},
 		{"DeleteBrandingLogo", h.DeleteBrandingLogo, "DELETE", nil, ""},
-		{"SetCalendarDestination", h.SetCalendarDestination, "POST", id, ""},
-		{"GetConnectionCalendars", h.GetConnectionCalendars, "GET", id, ""},
-		{"DisconnectCalendarConnection", h.DisconnectCalendarConnection, "DELETE", id, ""},
 		{"CreateInvite", h.CreateInvite, "POST", nil, `{"email":"new@example.com","role":"member"}`},
 		{"ChangePassword", h.ChangePassword, "POST", nil, `{"current_password":"old horse battery","new_password":"correct horse battery staple"}`},
 		{"AdminSetPassword", h.AdminSetPassword, "POST", id, `{"password":"correct horse battery staple"}`},

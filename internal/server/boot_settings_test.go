@@ -18,7 +18,10 @@ import (
 	"github.com/calnode/calnode/internal/handler"
 )
 
-const bootTestKey = "boot-settings-test-encryption-key-0123456789"
+// bootTestKey is a valid 32-byte hex key, so every integration initialises at boot rather
+// than failing and being rebuilt lazily later. It is the counting pattern .gitleaks.toml
+// already allows.
+const bootTestKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 // call runs one handler as the API key's owner and returns the status and body.
 func call(t *testing.T, h *handler.Handler, fn http.HandlerFunc, method, path, body, apiKey string) (int, map[string]any) {
