@@ -112,11 +112,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           this="${GITHUB_REF_NAME#v}"
-          versions=$({
-            gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
-              --limit 1000 --json tagName --jq '.[].tagName'
-            echo "$GITHUB_REF_NAME"
-          } | sed 's|^v||' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+          # A failed lookup stops the run: read as "no releases", it would make this tag
+          # the newest and move `:latest` and `:X.Y` backwards.
+          if ! releases=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+              --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'); then
+            echo "::error::could not list the GitHub Releases, so whether $GITHUB_REF_NAME is the newest is unknown"
+            exit 1
+          fi
+          versions=$(printf '%s\n' "$releases" "$GITHUB_REF_NAME" |
+            sed 's|^v||' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
           newest=$(printf '%s\n' "$versions" | sort -V | tail -n 1)
           newest_minor=$(printf '%s\n' "$versions" |
             awk -F. -v m="${this%.*}" '$1 "." $2 == m' | sort -V | tail -n 1)

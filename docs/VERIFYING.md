@@ -58,7 +58,8 @@ gh attestation verify \
 It exits 0 only when a provenance attestation for that exact digest exists, its signature
 chains to Sigstore's root, the certificate was issued to the named workflow in this
 repository, and the log entry is present. Add `--format json` to see the statement,
-including the commit (`resolvedDependencies`) and the run (`runDetails`).
+including the commit (`verificationResult.statement.predicate.buildDefinition.resolvedDependencies`)
+and the run (`runDetails`, beside `buildDefinition`).
 `--source-ref` accepts only images built from that ref: `refs/heads/district` for the
 default branch's images, `refs/heads/dev` for a `:dev` image, or `refs/tags/vX.Y.Z` for a
 version tag.
@@ -113,8 +114,11 @@ It exits 0 only when the tag's signature is valid, its certificate chains to Sig
 root and was issued to that workflow on the default branch, and the signature is in the
 Rekor log. Plain `git verify-tag` (with `gpg.format x509` and `gpg.x509.program gitsign`
 set) checks the signature and prints the signer, but does not require a particular
-identity, so prefer `gitsign verify-tag`. `git rev-parse vX.Y.Z^{commit}` then prints the
-commit the release is.
+identity, so prefer `gitsign verify-tag`. The signature covers the tag object, not the ref
+that points at it, so also check that `git cat-file tag vX.Y.Z` starts with
+`object <sha>`, `type commit` and `tag vX.Y.Z`, naming this version; `scripts/release-tag.sh
+verify vX.Y.Z` does both checks. `git rev-parse vX.Y.Z^{commit}` then prints the commit the
+release is.
 
 The [Docker publish](../.github/workflows/docker-publish.yml) workflow runs the same check
 on a version tag before it pushes anything, so an unsigned or wrongly signed tag gets no
@@ -136,8 +140,17 @@ gh attestation verify \
 
 where `<digest>` is the one `docker buildx imagetools inspect
 ghcr.io/distronode-corporation/district-scheduler:X.Y.Z` prints. The attestation's commit
-(`--format json`, `resolvedDependencies`) should be the one the tag points at. The
-Release's text is notes, not evidence: it is not signed, and an account with write access
+should be the one the tag points at; add these flags to the command above to print it, and
+compare it with `git rev-parse vX.Y.Z^{commit}`:
+
+```sh
+  --format json --jq '.[]
+    | select(.verificationResult.statement.predicateType == "https://slsa.dev/provenance/v1")
+    | .verificationResult.statement.predicate.buildDefinition.resolvedDependencies[]
+    | select(.digest.gitCommit) | .digest.gitCommit'
+```
+
+The Release's text is notes, not evidence: it is not signed, and an account with write access
 can edit it.
 
 ## What a passing check does and does not tell you

@@ -58,6 +58,13 @@ verify_tag() {
 	git fetch --quiet --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}"
 	[ "$(git cat-file -t "refs/tags/${tag}")" = tag ] ||
 		die "$tag is a lightweight tag; a release tag must be an annotated, signed tag"
+	# The signature covers the tag object, whose `tag` header names the version it was made
+	# for, but not the ref that points at it: refs/tags/v9.9.9 can point at the signed v1.2.3
+	# object and still verify. So the header must name this ref.
+	local named
+	named=$(git cat-file tag "refs/tags/${tag}" | awk '/^$/ {exit} $1 == "tag" {print $2; exit}')
+	[ "$named" = "$tag" ] ||
+		die "refs/tags/${tag} points at the signed tag object for '${named}'; refusing it"
 	local gitsign=gitsign
 	if [ -x "$GITSIGN_DIR/gitsign" ]; then
 		gitsign="$GITSIGN_DIR/gitsign"
