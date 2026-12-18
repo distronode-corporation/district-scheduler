@@ -27,7 +27,13 @@ func stripReasoning(s string) string {
 			s = s[:i]
 		}
 	}
-	return strings.TrimSpace(s)
+	s = strings.TrimSpace(s)
+	// A reply cut off inside an opening tag ("<thi") is the start of such a block too. A
+	// lone "<" is kept: it is as likely to be text ("under an hour: <3 left").
+	if n := partialReasoningTag(s); n > 1 {
+		s = strings.TrimSpace(s[:len(s)-n])
+	}
+	return s
 }
 
 // partialReasoningTag returns how many trailing bytes of s could be the start of a

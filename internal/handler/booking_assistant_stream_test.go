@@ -158,6 +158,25 @@ func TestBookingAssistant_streamKeepsATrailingAngleBracket(t *testing.T) {
 	}
 }
 
+// TestBookingAssistant_streamDropsATruncatedReasoningTag: a reply that ends inside an
+// opening reasoning tag ("<thi") was cut off as the model began reasoning, so the held-back
+// prefix is dropped at the end of the stream rather than flushed to the booker.
+func TestBookingAssistant_streamDropsATruncatedReasoningTag(t *testing.T) {
+	llm := streamedLLM(t, []string{`{"content":"Tomorrow at 10:00 works."}`, `{"content":"<thi"}`})
+	h, slug := assistantFixture(t, llm.URL)
+	_, events := askAssistant(t, h, slug, askBody, true)
+	var text strings.Builder
+	for _, ev := range events {
+		if ev["type"] == "token" {
+			s, _ := ev["text"].(string)
+			text.WriteString(s)
+		}
+	}
+	if got := text.String(); got != "Tomorrow at 10:00 works." {
+		t.Errorf("streamed text = %q", got)
+	}
+}
+
 // TestBookingAssistant_fallbacks: whenever the model cannot help, the booker gets a
 // sentence pointing at the calendar instead of an error, in both response modes.
 func TestBookingAssistant_fallbacks(t *testing.T) {
