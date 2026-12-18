@@ -227,10 +227,12 @@ from a laptop session, because the expected signer is the workflow, not a person
 
 ## Dependencies
 
-Go modules are locked in `go.sum` and the admin frontend's packages in
-`frontend/pnpm-lock.yaml` (CI installs with `pnpm install --frozen-lockfile`). Dependabot
-proposes Go, npm, Docker and GitHub Actions updates weekly, once a release is 7 days old, and
-`audit.yml` runs govulncheck. Choosing, pinning and tracking a dependency follows the
+Go module versions are set in `go.mod` and verified by the checksums in `go.sum`, and the
+admin frontend's packages are locked in `frontend/pnpm-lock.yaml` (CI installs with
+`pnpm install --frozen-lockfile`). Dependabot proposes Docker (but not a new Node major) and
+GitHub Actions version updates weekly, once a release is 7 days old; for Go and npm it opens
+security updates only, as soon as an advisory lands, and `audit.yml` runs govulncheck.
+Choosing, pinning and tracking a dependency follows the
 organization's
 [dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
 
