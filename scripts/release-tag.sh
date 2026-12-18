@@ -38,7 +38,7 @@ GITSIGN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
 own_dir() {
 	local dir=$1
 	[ ! -L "$dir" ] || die "$dir is a symbolic link; refusing it"
-	[ -e "$dir" ] || mkdir -m 0700 "$dir"
+	[ -e "$dir" ] || { mkdir -p "${dir%/*}" && mkdir -m 0700 "$dir"; }
 	[ -d "$dir" ] && [ -O "$dir" ] || die "$dir is not a directory you own; refusing it"
 	chmod 0700 "$dir"
 }
