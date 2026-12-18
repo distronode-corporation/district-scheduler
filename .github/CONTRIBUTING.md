@@ -211,8 +211,8 @@ This fork ships by digest, so a release is rare. When one is cut:
    identity, no personal key and no stored secret), checks the signature, pushes the tag
    and starts **Docker publish** on it.
 4. Docker publish verifies the tag again, builds and attests the image, pushes `:X.Y.Z`,
-   moves `:X.Y` and `:latest` unless a newer release already holds them, and creates the
-   GitHub Release: the CHANGELOG section, if any, followed by GitHub's generated notes
+   moves `:latest` unless a newer release exists and `:X.Y` unless a newer patch of the
+   same X.Y exists, and creates the GitHub Release: the CHANGELOG section, if any, followed by GitHub's generated notes
    (each pull request "by @login in #N", and New Contributors).
 
 If the tag was pushed but starting Docker publish failed, run **Release** again with the

@@ -61,8 +61,13 @@ jobs:
           # A release tag is never re-created or moved. If it already exists on this very
           # commit, an earlier run pushed it and then failed to start the publish, so this
           # run only redoes that last step (Docker publish verifies the signature itself).
-          # Anywhere else, the version is taken.
-          on=$(git ls-remote --tags origin "refs/tags/$tag^{}" | cut -f1)
+          # Anywhere else, the version is taken. One listing answers both questions, and a
+          # failed listing stops the run: an unknown answer is not "no tag".
+          if ! refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}"); then
+            echo "::error::could not list the tags on origin, so whether $tag exists is unknown"
+            exit 1
+          fi
+          on=$(printf '%s\n' "$refs" | awk -v r="refs/tags/$tag^{}" '$2 == r {print $1}')
           if [ -n "$on" ]; then
             if [ "$on" != "$GITHUB_SHA" ]; then
               echo "::error::$tag already exists on $on; release tags are never moved"
@@ -70,7 +75,7 @@ jobs:
             fi
             echo "::notice::$tag already exists on this commit; only starting the publish"
             echo "RESUME=true" >> "$GITHUB_ENV"
-          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+          elif [ -n "$refs" ]; then
             echo "::error::$tag already exists as a lightweight tag; release tags are never moved"
             exit 1
           fi

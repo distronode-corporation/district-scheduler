@@ -6,7 +6,7 @@ All notable changes to District Scheduler are recorded here. The format follows
 
 **This fork ships by digest, not by a release line.** A push to `district` publishes
 `ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
-release tags (`vX.Y.Z`, which also move `:latest`) are cut only on demand by the Release
+release tags (`vX.Y.Z`, which move `:latest` unless a newer release exists) are cut only on demand by the Release
 workflow, and there are no backports. The
 version headings below are therefore **upstream Calnode's**, kept so the two
 histories line up and so an entry can sit in the release it actually belongs to. Pin

@@ -59,8 +59,8 @@ kept as upstream's so the fork syncs cleanly. See [NOTICE](NOTICE) for attributi
 [Audit it yourself](AUDIT.md)
 
 **Status:** in production behind District AI. Shipped as a container image by digest
-(`:edge` and `:sha-<short>` on GHCR); there are no GitHub releases, by design (see
-[Releases and versioning](#releases-and-versioning)).
+(`:edge` and `:sha-<short>` on GHCR); a GitHub release is cut only on demand, so there are
+few or none (see [Releases and versioning](#releases-and-versioning)).
 
 **Links:** [project page](https://www.distronode.com/open-source/district-scheduler) ·
 [CHANGELOG](CHANGELOG.md) · [upstream Calnode](https://github.com/Calnode/calnode). There is
@@ -90,8 +90,9 @@ docker run -p 3000:3000 \
 those routes answer 404 and no workspace can be provisioned. Read
 [docs/MULTI_TENANT.md](docs/MULTI_TENANT.md) before running that anywhere real: the
 two roles are the whole of the isolation guarantee, startup verifies both, and a workspace
-is provisioned through the platform API rather than through the console. The fork publishes
-no release tags, so `:edge` is the tip of `district` and `:sha-<short>` is the tag to pin.
+is provisioned through the platform API rather than through the console. Release tags
+are rare, so do not wait for one: `:edge` is the tip of `district` and `:sha-<short>` is
+the tag to pin.
 See [Releases and versioning](#releases-and-versioning).
 
 The image's entrypoint is the binary itself, `/district-scheduler`, so its subcommands
@@ -281,8 +282,8 @@ holds few or none, and [CHANGELOG.md](CHANGELOG.md) is the record. Every
 published image carries a Sigstore-signed build provenance attestation;
 [docs/VERIFYING.md](docs/VERIFYING.md) shows how to check it before you deploy a digest.
 When this fork cuts a release, a workflow creates its `vX.Y.Z` tag and signs it keyless
-with gitsign, the image publish moves `:latest` to it, and the same document shows how to
-verify the tag.
+with gitsign, the image publish moves `:latest` to it unless a newer release exists, and
+the same document shows how to verify the tag.
 
 Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
 the owner account, connect a calendar, add an event type). Put a TLS-terminating

@@ -51,12 +51,16 @@ on:
 permissions:
   contents: read
 
-# A newer push to a branch cancels the superseded run. A dispatch (release.yml starting
-# a publish on a tag) gets a group of its own and never cancels anything, so it cannot
-# interrupt a branch publish, nor a second dispatch on the same tag a running one.
+# A newer push to a branch cancels the superseded run. Every run on a version tag, however
+# it started, shares the one `release` group and never cancels anything: each release run
+# then sees the GitHub Releases of the runs before it, so an older, slower run cannot move
+# `:latest` or `:X.Y` past a newer one. GitHub keeps at most one run waiting per group, so a
+# release started while another already waits cancels the waiting one; run Release again
+# for that version (it finds its tag and only restarts the publish).
+# A dispatch on any other ref (refused by the build job) gets a group of its own.
 concurrency:
-  group: docker-publish-${{ github.event_name == 'workflow_dispatch' && 'dispatch-' || '' }}${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: docker-publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || format('{0}{1}', github.event_name == 'workflow_dispatch' && 'dispatch-' || '', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   REGISTRY: ghcr.io
@@ -95,7 +99,8 @@ jobs:
         run: scripts/release-tag.sh verify "$GITHUB_REF_NAME"
 
       # `:latest` and `:X.Y` only move forward. Compares this tag with the versions of
-      # this repository's GitHub Releases, which only this workflow creates. Not with every
+      # this repository's published GitHub Releases (drafts and pre-releases excluded, as
+      # they move nothing), which only this workflow creates. Not with every
       # tag: the repository also carries upstream's version tags, which were never
       # published from here. latest=false when a newer release exists, minor=false when a
       # newer patch of the same X.Y does. Off a tag the step is skipped and both outputs
@@ -108,7 +113,8 @@ jobs:
         run: |
           this="${GITHUB_REF_NAME#v}"
           versions=$({
-            gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName'
+            gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 1000 --json tagName --jq '.[].tagName'
             echo "$GITHUB_REF_NAME"
           } | sed 's|^v||' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
           newest=$(printf '%s\n' "$versions" | sort -V | tail -n 1)

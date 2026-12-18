@@ -13,7 +13,8 @@ The `svelte-check` step in [ci.yml](../.github/workflows/ci.yml) runs `pnpm chec
 `svelte-check --fail-on-warnings`. The Svelte compiler's accessibility checks are warnings,
 so any of them fails the build like a type error. No rule is filtered out: there is no
 `warningFilter` in `frontend/vite.config.ts` and no `svelte-ignore` comment in
-`frontend/src`. The checks (Svelte 5.59, as locked) cover, among others:
+`frontend/src`. The checks (Svelte 5.59, as locked) read the elements a component writes
+itself, not attributes passed through to a child component, and cover, among others:
 
 - a missing `alt` on an image, or a redundant one ("image of ..."), and missing content in
   headings, links and buttons (`a11y_missing_attribute`, `a11y_img_redundant_alt`,
@@ -21,7 +22,9 @@ so any of them fails the build like a type error. No rule is filtered out: there
 - a `<label>` with no associated control (`a11y_label_has_associated_control`);
 - click handlers on elements that cannot take keyboard focus or have no key handler
   (`a11y_click_events_have_key_events`, `a11y_no_static_element_interactions`,
-  `a11y_interactive_supports_focus`), positive `tabindex` and `autofocus`;
+  `a11y_interactive_supports_focus`), positive `tabindex` and `autofocus` on a native
+  element (the combobox's search field, which takes focus when its popover opens, passes
+  `autofocus` through the shared `Input` component, so the check does not see it);
 - unknown, misplaced or incomplete ARIA roles and attributes, and ARIA attribute values of
   the wrong type (the `a11y_*role*` and `a11y_*aria*` checks);
 - media without captions (`a11y_media_has_caption`) and distracting elements.
@@ -50,8 +53,8 @@ and on review.
 - **Labels.** Every booking-form field, on the pages and in the embed widget, has a
   `<label for>`, including the host's custom questions; controls without visible text
   (time zone, close buttons) carry an `aria-label`. Booking errors are announced
-  (`role="alert"`) and the assistant log is an `aria-live="polite"` region on all three
-  surfaces. On the booking and manage pages the slot list is a polite live region too; the
+  (`role="alert"`) and the assistant log is an `aria-live="polite"` region on the booking
+  page and in the embed widget (the manage page has no assistant). On the booking and manage pages the slot list is a polite live region too; the
   embed widget rebuilds its slot list on every change instead, so a new list is not
   announced there (see Known gaps).
 - **Colour.** Text and controls aim for WCAG AA contrast: 4.5:1 for body text, 3:1 for large
