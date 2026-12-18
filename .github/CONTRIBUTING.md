@@ -225,6 +225,15 @@ hand either, since a published release and its image are tied to it. Tags cannot
 from a laptop session, because the expected signer is the workflow, not a person.
 [docs/VERIFYING.md](../docs/VERIFYING.md) shows how anyone checks a tag and a release.
 
+## Dependencies
+
+Go modules are locked in `go.sum` and the admin frontend's packages in
+`frontend/pnpm-lock.yaml` (CI installs with `pnpm install --frozen-lockfile`). Dependabot
+proposes Go, npm, Docker and GitHub Actions updates weekly, once a release is 7 days old, and
+`audit.yml` runs govulncheck. Choosing, pinning and tracking a dependency follows the
+organization's
+[dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
+
 ## Pull requests
 
 1. Branch off `district`.
