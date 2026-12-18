@@ -33,12 +33,27 @@ die() {
 # Where `install` puts the pinned binary; `verify` looks here first.
 GITSIGN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
 
+# The directory must be ours and closed to everyone else: under a shared /tmp another user
+# could create it first and plant a binary, or swap ours after it was checked.
+own_dir() {
+	local dir=$1
+	[ ! -L "$dir" ] || die "$dir is a symbolic link; refusing it"
+	[ -e "$dir" ] || mkdir -m 0700 "$dir"
+	[ -d "$dir" ] && [ -O "$dir" ] || die "$dir is not a directory you own; refusing it"
+	chmod 0700 "$dir"
+}
+
+pinned() {
+	echo "${GITSIGN_SHA256}  $1" | sha256sum -c - >/dev/null 2>&1
+}
+
 install_gitsign() {
 	local dir=$GITSIGN_DIR
 	local url="https://github.com/sigstore/gitsign/releases/download/v${GITSIGN_VERSION}/gitsign_${GITSIGN_VERSION}_linux_amd64"
-	mkdir -p "$dir"
+	own_dir "$dir"
+	rm -f "$dir/gitsign"
 	curl -fsSL --retry 3 -o "$dir/gitsign" "$url"
-	echo "${GITSIGN_SHA256}  $dir/gitsign" | sha256sum -c - >/dev/null ||
+	pinned "$dir/gitsign" ||
 		die "gitsign download does not match the pinned SHA-256; refusing to use it"
 	chmod 0755 "$dir/gitsign"
 	if [ -n "${GITHUB_PATH:-}" ]; then
@@ -70,8 +85,13 @@ verify_tag() {
 		die "refs/tags/${tag} points at the signed tag object for '${named}'; refusing it"
 	[ "$target" = commit ] ||
 		die "$tag tags a ${target:-unknown object}, not a commit; refusing it"
+	# The copy `install` left is checked again before it runs. One found on PATH is the
+	# caller's own choice of binary and is run as it is.
 	local gitsign=gitsign
-	if [ -x "$GITSIGN_DIR/gitsign" ]; then
+	if [ -e "$GITSIGN_DIR/gitsign" ]; then
+		own_dir "$GITSIGN_DIR"
+		[ -O "$GITSIGN_DIR/gitsign" ] && pinned "$GITSIGN_DIR/gitsign" ||
+			die "$GITSIGN_DIR/gitsign is not the pinned gitsign ${GITSIGN_VERSION}; refusing to run it"
 		gitsign="$GITSIGN_DIR/gitsign"
 	elif ! command -v gitsign >/dev/null; then
 		die "gitsign not found; run '$0 install' first"
