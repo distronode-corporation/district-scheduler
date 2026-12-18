@@ -33,4 +33,14 @@ description = "Test fixtures that are not secrets. Each entry says why."
 #
 # Matched by value rather than by path: exempting the whole test files would also exempt a
 # real secret pasted into them later.
-regexes = ['''00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff''']
+#
+# "replacement-secret-0123456789" is the new key-vault secret cmd/calnode/cli_test.go hands
+# to `calnode recover-key`, and "sk_test_secretvalue" is the Stripe key
+# internal/handler/settings_integrations_test.go saves to prove the settings response never
+# echoes it. Both are spelled out for the test, were never issued by anyone, and stay in
+# the history of the commits that added them, so they are matched exactly, by value.
+regexes = [
+  '''00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff''',
+  '''^replacement-secret-0123456789$''',
+  '''^sk_test_secretvalue$''',
+]

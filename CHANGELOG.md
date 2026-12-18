@@ -136,6 +136,13 @@ Fork-only. Operators: the first item changes a default.
 - **The webhook target check understands NAT64 addresses**: one in `64:ff9b::/96` is
   judged by the IPv4 address it carries, and `64:ff9b:1::/48` (local use) is treated like
   Teredo and 6to4.
+- **Go statement coverage is at 81%, and the CI floor is now 80** (it was 70). The new tests
+  found three bugs, fixed here:
+  - Recording consent and AI meeting notes failed on every save: two upserts named a
+    conflict target that has not matched an index since migration 00060.
+  - `calnode mcp` did not exit when its client closed the session.
+  - The streaming booking assistant could show the start of a reasoning tag that
+    arrived split across two chunks.
 - **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
 - **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
   (threat model and assurance case).

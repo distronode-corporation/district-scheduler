@@ -67,7 +67,13 @@ func runMCPStdio(_ []string) {
 	defer cancel()
 
 	h, drain := server.BuildHandler(ctx, cfg, database, logger)
-	defer drain()
+	// The worker stops only when ctx is cancelled, so cancel before draining. Two
+	// separate defers would run drain first (last in, first out) and, when the
+	// client ends the session by closing stdin, wait for a worker nothing stops.
+	defer func() {
+		cancel()
+		drain()
+	}()
 
 	logger.Info("calnode MCP server ready (stdio transport)")
 	if err := h.MCPServer().Run(ctx, &mcp.StdioTransport{}); err != nil {

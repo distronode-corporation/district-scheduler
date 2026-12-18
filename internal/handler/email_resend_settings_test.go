@@ -132,3 +132,32 @@ func TestPatchEmailSettings_omittingResendKeyKeepsIt(t *testing.T) {
 		t.Errorf("email_from = %v, want the update to have applied", resp["email_from"])
 	}
 }
+
+// TestPatchEmailSettings_rsvpAddressAndWebhookSecret: the inbound RSVP address must be a
+// plain address (a +tag is what the server adds per booking), the webhook secret must be
+// a Resend signing secret, and neither is stored when refused. The secret is reported
+// only as set or not, and an empty value clears both.
+func TestPatchEmailSettings_rsvpAddressAndWebhookSecret(t *testing.T) {
+	h, key := setupEmailHandler(t)
+	refused := func(body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.PatchEmailSettings)(rec, authReq(http.MethodPatch, "/v1/settings/email", body, key))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", body, rec.Code)
+		}
+	}
+	refused(`{"rsvp_address":"rsvp+abc@reply.example.com"}`)
+	refused(`{"rsvp_address":"not an address"}`)
+	refused(`{"resend_webhook_secret":"sk_live_wrongkind"}`)
+
+	resp := patchEmail(t, h, key, `{"rsvp_address":"  rsvp@reply.example.com ","resend_webhook_secret":" whsec_signingsecret "}`)
+	if resp["rsvp_address"] != "rsvp@reply.example.com" || resp["resend_webhook_secret_set"] != true {
+		t.Errorf("after saving: %v", resp)
+	}
+	noSecretIn(t, resp, "whsec_signingsecret")
+	resp = patchEmail(t, h, key, `{"rsvp_address":"","resend_webhook_secret":""}`)
+	if resp["rsvp_address"] != "" || resp["resend_webhook_secret_set"] != false {
+		t.Errorf("after clearing: %v", resp)
+	}
+}
