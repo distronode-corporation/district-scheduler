@@ -53,8 +53,8 @@ permissions:
 
 # A newer push to a branch cancels the superseded run. Every run on a version tag, however
 # it started, shares the one `release` group and never cancels anything: each release run
-# then sees the GitHub Releases of the runs before it, so an older, slower run cannot move
-# `:latest` or `:X.Y` past a newer one. GitHub keeps at most one run waiting per group, so a
+# then sees the GitHub Releases and pushed version tags of the runs before it, so an
+# older, slower run cannot move `:latest` or `:X.Y` past a newer one. GitHub keeps at most one run waiting per group, so a
 # release started while another already waits cancels the waiting one; run Release again
 # for that version (it finds its tag and only restarts the publish).
 # A dispatch on any other ref (refused by the build job) gets a group of its own.
@@ -100,9 +100,12 @@ jobs:
 
       # `:latest` and `:X.Y` only move forward. Compares this tag with the versions of
       # this repository's published GitHub Releases (drafts and pre-releases excluded, as
-      # they move nothing), which only this workflow creates. Not with every
+      # they move nothing), which only this workflow creates, and with the image's own
+      # X.Y.Z tags in GHCR, which only this workflow pushes: a run that pushed its image and
+      # then failed before its Release (the attestation, say) left no Release, and an older
+      # tag's run after it would otherwise move the aliases back past it. Not with every
       # tag: the repository also carries upstream's version tags, which were never
-      # published from here. latest=false when a newer release exists, minor=false when a
+      # published from here. latest=false when a newer version exists, minor=false when a
       # newer patch of the same X.Y does. Off a tag the step is skipped and both outputs
       # stay empty.
       - name: Check whether this is the newest release
@@ -119,7 +122,25 @@ jobs:
             echo "::error::could not list the GitHub Releases, so whether $GITHUB_REF_NAME is the newest is unknown"
             exit 1
           fi
-          versions=$(printf '%s\n' "$releases" "$GITHUB_REF_NAME" |
+          # The registry's tags, page by page (the Link header names the next page). Any
+          # failure stops the run, for the same reason.
+          if ! token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
+              "https://$REGISTRY/token?scope=repository:$IMAGE_NAME:pull" | jq -er .token); then
+            echo "::error::could not get a GHCR token to list the image's tags, so whether $GITHUB_REF_NAME is the newest is unknown"
+            exit 1
+          fi
+          pushed=
+          url="https://$REGISTRY/v2/$IMAGE_NAME/tags/list?n=1000"
+          while [ -n "$url" ]; do
+            if ! page=$(curl -fsS -D "$RUNNER_TEMP/tags-headers" -H "Authorization: Bearer $token" "$url"); then
+              echo "::error::could not list the image's tags in GHCR, so whether $GITHUB_REF_NAME is the newest is unknown"
+              exit 1
+            fi
+            pushed+=$(jq -r '.tags[]?' <<<"$page")$'\n'
+            next=$(tr -d '\r' <"$RUNNER_TEMP/tags-headers" | sed -n 's/^[Ll]ink: <\([^>]*\)>.*rel="next".*/\1/p')
+            url=${next:+https://$REGISTRY$next}
+          done
+          versions=$(printf '%s\n' "$releases" "$pushed" "$GITHUB_REF_NAME" |
             sed 's|^v||' | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
           newest=$(printf '%s\n' "$versions" | sort -V | tail -n 1)
           newest_minor=$(printf '%s\n' "$versions" |
@@ -128,7 +149,7 @@ jobs:
           if [ "$newest_minor" = "$this" ]; then minor=true; else minor=false; fi
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "minor=$minor" >> "$GITHUB_OUTPUT"
-          echo "newest release $newest, newest of ${this%.*} $newest_minor: latest=$latest, X.Y=$minor"
+          echo "newest version $newest, newest of ${this%.*} $newest_minor: latest=$latest, X.Y=$minor"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
