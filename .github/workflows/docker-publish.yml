@@ -94,9 +94,17 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: scripts/release-tag.sh install
 
+      # The signature covers the tag object, so the commit it names must also be the commit
+      # this run checked out and is about to build.
       - name: Verify the release tag's signature
         if: startsWith(github.ref, 'refs/tags/v')
-        run: scripts/release-tag.sh verify "$GITHUB_REF_NAME"
+        run: |
+          scripts/release-tag.sh verify "$GITHUB_REF_NAME"
+          tagged=$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}")
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME names $tagged, but this run checked out $GITHUB_SHA; refusing to publish"
+            exit 1
+          fi
 
       # `:latest` and `:X.Y` only move forward. Compares this tag with the versions of
       # this repository's published GitHub Releases (drafts and pre-releases excluded, as

@@ -33,25 +33,6 @@ die() {
 # Where `install` puts the pinned binary; `verify` looks here first.
 GITSIGN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
 
-# No other user may be able to replace $1 or anything on the way to it: each directory from
-# / down must belong to root or to us, and must not be writable by everyone unless it is
-# sticky (as /tmp is, where nobody can rename or delete another user's entries). Checked on
-# the path as written and on the path with its symbolic links resolved.
-safe_path() {
-	local p uid
-	uid=$(id -u)
-	for p in "$1" "$(cd -P "$1" && pwd)"; do
-		while :; do
-			[ -n "$(find -H "$p" -maxdepth 0 \( -user 0 -o -user "$uid" \) \
-				! \( -perm -0002 ! -perm -1000 \) -print)" ] ||
-				die "$p could be replaced by another user; refusing to keep gitsign under it"
-			[ "$p" = / ] && break
-			p=${p%/*}
-			p=${p:-/}
-		done
-	done
-}
-
 # The directory must be ours and closed to everyone else: under a shared /tmp another user
 # could create it first and plant a binary, or swap ours after it was checked.
 own_dir() {
@@ -64,7 +45,6 @@ own_dir() {
 	[ -e "$dir" ] || { mkdir -p "${dir%/*}" && mkdir -m 0700 "$dir"; }
 	[ -d "$dir" ] && [ -O "$dir" ] || die "$dir is not a directory you own; refusing it"
 	chmod 0700 "$dir"
-	safe_path "$dir"
 }
 
 pinned() {
@@ -114,9 +94,14 @@ verify_tag() {
 	local gitsign=gitsign
 	if [ -e "$GITSIGN_DIR/gitsign" ]; then
 		own_dir "$GITSIGN_DIR"
-		[ -O "$GITSIGN_DIR/gitsign" ] && pinned "$GITSIGN_DIR/gitsign" ||
+		# Checked and run through one open file descriptor, so both see the same file even if
+		# a directory on the path is renamed or replaced in between (someone able to write to
+		# a directory above it could). The pinned binary is linux_amd64, so /proc is there.
+		exec 3<"$GITSIGN_DIR/gitsign" || die "cannot open $GITSIGN_DIR/gitsign"
+		[ -e /proc/self/fd/3 ] || die "verify needs /proc to run the installed gitsign"
+		[ -O /proc/self/fd/3 ] && pinned /proc/self/fd/3 ||
 			die "$GITSIGN_DIR/gitsign is not the pinned gitsign ${GITSIGN_VERSION}; refusing to run it"
-		gitsign="$GITSIGN_DIR/gitsign"
+		gitsign=/proc/self/fd/3
 	elif ! command -v gitsign >/dev/null; then
 		die "gitsign not found; run '$0 install' first"
 	fi
