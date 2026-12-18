@@ -14,7 +14,9 @@ name: DCO
 # Like the DCO itself, the check otherwise reads
 # the identities recorded in the commits; it does not authenticate them.
 on:
+  # `edited` too: changing a pull request's base branch changes the commits to check.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -25,6 +27,7 @@ concurrency:
 
 jobs:
   dco:
+    name: dco
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -65,15 +68,20 @@ jobs:
               continue
             fi
             checked=$((checked + 1))
-            if git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$c" \
-                | grep -qiF "<$email>"; then
+            # One Signed-off-by trailer must be exactly the author's name and address
+            # (either case): an address quoted inside another signer's trailer, or an
+            # author with no address, does not count. The trailers are read whole first,
+            # so grep stopping at its first match cannot fail git under pipefail.
+            author=$(git log -1 --format='%an <%ae>' "$c")
+            signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$c")
+            if [ -n "$email" ] && grep -qixF -- "$author" <<<"$signoffs"; then
               continue
             fi
-            echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by for its author <$email>"
+            echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by for its author, $author"
             missing=$((missing + 1))
           done
           if [ "$missing" -gt 0 ]; then
-            echo "$missing commit(s) lack a sign-off. Add one with: git commit --amend -s (or git rebase --signoff $BASE_SHA)."
+            echo "$missing commit(s) lack a sign-off matching the author's name and email exactly. Set user.name and user.email to yours, then fix your last commit with git commit --amend --no-edit -s --reset-author, or several (on a branch with no merge commits) with git rebase --exec 'git commit --amend --no-edit -s --reset-author' $BASE_SHA; someone else's commit needs their own sign-off."
             exit 1
           fi
           echo "All $checked commit(s) that need a sign-off have one."
