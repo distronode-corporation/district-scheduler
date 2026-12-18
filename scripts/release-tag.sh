@@ -33,14 +33,38 @@ die() {
 # Where `install` puts the pinned binary; `verify` looks here first.
 GITSIGN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitsign-${GITSIGN_VERSION}"
 
+# No other user may be able to replace $1 or anything on the way to it: each directory from
+# / down must belong to root or to us, and must not be writable by everyone unless it is
+# sticky (as /tmp is, where nobody can rename or delete another user's entries). Checked on
+# the path as written and on the path with its symbolic links resolved.
+safe_path() {
+	local p uid
+	uid=$(id -u)
+	for p in "$1" "$(cd -P "$1" && pwd)"; do
+		while :; do
+			[ -n "$(find -H "$p" -maxdepth 0 \( -user 0 -o -user "$uid" \) \
+				! \( -perm -0002 ! -perm -1000 \) -print)" ] ||
+				die "$p could be replaced by another user; refusing to keep gitsign under it"
+			[ "$p" = / ] && break
+			p=${p%/*}
+			p=${p:-/}
+		done
+	done
+}
+
 # The directory must be ours and closed to everyone else: under a shared /tmp another user
 # could create it first and plant a binary, or swap ours after it was checked.
 own_dir() {
 	local dir=$1
+	case $dir in
+	/*) ;;
+	*) dir=$PWD/$dir ;;
+	esac
 	[ ! -L "$dir" ] || die "$dir is a symbolic link; refusing it"
 	[ -e "$dir" ] || { mkdir -p "${dir%/*}" && mkdir -m 0700 "$dir"; }
 	[ -d "$dir" ] && [ -O "$dir" ] || die "$dir is not a directory you own; refusing it"
 	chmod 0700 "$dir"
+	safe_path "$dir"
 }
 
 pinned() {
