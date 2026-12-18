@@ -75,7 +75,7 @@ func TestJSONRoutes_refuseAMalformedBody(t *testing.T) {
 		}
 		fn(w, req)
 		if w.Code != http.StatusBadRequest {
-			t.Errorf("%s: status %d, want 400 — %s", rt.name, w.Code, w.Body.String())
+			t.Errorf("%s: status %d, want 400: %s", rt.name, w.Code, w.Body.String())
 			continue
 		}
 		var body map[string]any

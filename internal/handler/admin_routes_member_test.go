@@ -78,7 +78,7 @@ func TestAdminRoutes_refuseAMember(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.RequireAuth(rt.fn(h))(w, req)
 		if w.Code != http.StatusForbidden {
-			t.Errorf("%s as a member: status %d, want 403 — %s", rt.name, w.Code, w.Body.String())
+			t.Errorf("%s as a member: status %d, want 403: %s", rt.name, w.Code, w.Body.String())
 		}
 	}
 }

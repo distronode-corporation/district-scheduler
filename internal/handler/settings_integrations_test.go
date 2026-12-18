@@ -60,7 +60,7 @@ func TestStripeSettings_configureEnablesPricesAndClearDisablesThem(t *testing.T)
 	}
 	noSecretIn(t, got, "sk_test_secretvalue", "whsec_secretvalue")
 	if code, out := patchET(t, h, apiKey, slug, `{"price_cents":1500,"currency":"cad"}`); code != http.StatusOK {
-		t.Errorf("a price was refused with Stripe configured: %d — %v", code, out)
+		t.Errorf("a price was refused with Stripe configured: %d: %v", code, out)
 	}
 
 	// Blank secrets keep the stored ones: the form never re-sends them.
@@ -160,7 +160,7 @@ func TestLiveKitSettings_configureEnablesBuiltInVideo(t *testing.T) {
 	}
 	noSecretIn(t, got, "lk-secret-value")
 	if code, out := patchET(t, h, apiKey, slug, `{"location_type":"livekit"}`); code != http.StatusOK {
-		t.Errorf("livekit location refused with LiveKit configured: %d — %v", code, out)
+		t.Errorf("livekit location refused with LiveKit configured: %d: %v", code, out)
 	}
 
 	// Moving the server keeps the stored secret.

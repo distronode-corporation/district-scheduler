@@ -54,7 +54,7 @@ func TestRoutes_unknownIDIs404(t *testing.T) {
 		}
 		fn(w, req)
 		if w.Code != http.StatusNotFound {
-			t.Errorf("%s: status %d, want 404 — %s", rt.name, w.Code, w.Body.String())
+			t.Errorf("%s: status %d, want 404: %s", rt.name, w.Code, w.Body.String())
 		}
 	}
 

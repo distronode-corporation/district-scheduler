@@ -100,7 +100,7 @@ func TestPatchEventType_writesEveryEditableField(t *testing.T) {
 		"reminders": [24, 1]
 	}`)
 	if code != http.StatusOK {
-		t.Fatalf("PATCH: status %d — %v", code, out)
+		t.Fatalf("PATCH: status %d: %v", code, out)
 	}
 	want := map[string]any{
 		"name": "Consultation", "description": "Bring questions",
@@ -131,13 +131,13 @@ func TestPatchEventType_writesEveryEditableField(t *testing.T) {
 
 	// An empty list clears the reminders; leaving the key out keeps them.
 	if code, out := patchET(t, h, apiKey, slug, `{"name":"Consultation"}`); code != http.StatusOK {
-		t.Fatalf("PATCH without reminders: %d — %v", code, out)
+		t.Fatalf("PATCH without reminders: %d: %v", code, out)
 	}
 	if rem, _ := getET(t, h, apiKey, slug)["reminders"].([]any); len(rem) != 2 {
 		t.Errorf("a patch that did not mention reminders changed them to %v", rem)
 	}
 	if code, out := patchET(t, h, apiKey, slug, `{"reminders":[]}`); code != http.StatusOK {
-		t.Fatalf("PATCH reminders []: %d — %v", code, out)
+		t.Fatalf("PATCH reminders []: %d: %v", code, out)
 	}
 	if rem, _ := getET(t, h, apiKey, slug)["reminders"].([]any); len(rem) != 0 {
 		t.Errorf("reminders [] left %v", rem)
@@ -153,7 +153,7 @@ func TestPatchEventType_archiveTakesItOffSaleAndRestoreKeepsItOff(t *testing.T) 
 	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Archivable","duration_minutes":30}`)
 
 	if code, out := patchET(t, h, apiKey, slug, `{"archived":true}`); code != http.StatusOK {
-		t.Fatalf("archive: %d — %v", code, out)
+		t.Fatalf("archive: %d: %v", code, out)
 	}
 	got := getET(t, h, apiKey, slug)
 	if got["archived"] != true || got["is_active"] != false {
@@ -161,7 +161,7 @@ func TestPatchEventType_archiveTakesItOffSaleAndRestoreKeepsItOff(t *testing.T) 
 	}
 
 	if code, out := patchET(t, h, apiKey, slug, `{"archived":false}`); code != http.StatusOK {
-		t.Fatalf("restore: %d — %v", code, out)
+		t.Fatalf("restore: %d: %v", code, out)
 	}
 	got = getET(t, h, apiKey, slug)
 	if got["archived"] != false || got["is_active"] != false {
@@ -172,7 +172,7 @@ func TestPatchEventType_archiveTakesItOffSaleAndRestoreKeepsItOff(t *testing.T) 
 func TestPatchEventType_unknownSlugIs404(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 	if code, out := patchET(t, h, apiKey, "no-such-type", `{"name":"x"}`); code != http.StatusNotFound {
-		t.Errorf("PATCH unknown slug: %d — %v", code, out)
+		t.Errorf("PATCH unknown slug: %d: %v", code, out)
 	}
 }
 
@@ -187,7 +187,7 @@ func TestPatchEventType_renameOntoATakenSlugIs409(t *testing.T) {
 
 	code, out := patchET(t, h, apiKey, b, `{"slug":"`+a+`"}`)
 	if code != http.StatusConflict {
-		t.Fatalf("rename onto a taken slug: %d — %v", code, out)
+		t.Fatalf("rename onto a taken slug: %d: %v", code, out)
 	}
 	if got := getET(t, h, apiKey, b); got["name"] != "B" {
 		t.Errorf("the refused rename changed the row: %v", got)
