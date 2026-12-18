@@ -231,7 +231,7 @@ Go module versions are set in `go.mod` and verified by the checksums in `go.sum`
 admin frontend's packages are locked in `frontend/pnpm-lock.yaml` (CI installs with
 `pnpm install --frozen-lockfile`). Dependabot proposes Docker (but not a new Node major) and
 GitHub Actions version updates weekly, once a release is 7 days old; for Go and npm it opens
-security updates only, as soon as an advisory lands, and `audit.yml` runs govulncheck.
+security updates only, once a fixed version exists, and `audit.yml` runs govulncheck.
 Choosing, pinning and tracking a dependency follows the
 organization's
 [dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
