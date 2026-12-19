@@ -225,6 +225,17 @@ hand either, since a published release and its image are tied to it. Tags cannot
 from a laptop session, because the expected signer is the workflow, not a person.
 [docs/VERIFYING.md](../docs/VERIFYING.md) shows how anyone checks a tag and a release.
 
+## Dependencies
+
+Go module versions are set in `go.mod` and verified by the checksums in `go.sum`, and the
+admin frontend's packages are locked in `frontend/pnpm-lock.yaml` (CI installs with
+`pnpm install --frozen-lockfile`). Dependabot proposes Docker (but not a new Node major) and
+GitHub Actions version updates weekly, once a release is 7 days old; for Go and npm it opens
+security updates only, once a fixed version exists, and `audit.yml` runs govulncheck.
+Choosing, pinning and tracking a dependency follows the
+organization's
+[dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
+
 ## Pull requests
 
 1. Branch off `district`.
@@ -240,22 +251,31 @@ as section 5 of the licence provides. You keep the copyright to your work, and t
 CLA.
 
 Each commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
-sign-off: a `Signed-off-by: Your Name <you@example.com>` line naming the commit's author,
-which `git commit -s` adds when your git `user.name` and `user.email` are the ones the
-commit is authored under (the check compares the sign-off's address with the author's).
-It certifies that you wrote the change, or otherwise have the
-right to submit it under the project's licence. The `DCO` check on each pull request
-lists any commit without one, including a merge commit that carries changes of its own
-(a plain GitHub "Update branch" merge needs none); fix it with `git commit --amend -s`,
-or `git fetch origin && git rebase --signoff origin/district` for several (`origin` being
-this repository). The rebase leaves out merge commits: a merge of `district` into your
-branch is not needed after it, but a change made only inside a merge commit is dropped, so
-check the result before pushing. Commits that arrive from upstream Calnode in a sync pull
-request, and Dependabot's commits in its own pull requests, are exempt. A sign-off can only
-be given by the commit's author: if a pull request carries someone else's unsigned commit, ask them to sign it off
-(or to resubmit it), rather than adding your own. Like the DCO itself, the check relies on the
-identities in the commits: it records a statement, it does not prove one. Earlier history
-is not rewritten.
+sign-off: a `Signed-off-by: Your Name <you@example.com>` line that matches the commit
+author's name and email exactly, apart from letter case. A plain `git commit -s` writes it
+from your git `user.name` and `user.email`, so it matches when those are the author's; when
+they differ, the `DCO` check fails. It certifies that you wrote the change, or otherwise
+have the right to submit it under the project's licence. The check on each pull request
+lists any commit without a matching sign-off, including a merge commit that carries changes
+of its own (a plain GitHub "Update branch" merge needs none). To fix your own commits, set
+`user.name` and `user.email` to yours, then run
+`git commit --amend --no-edit --allow-empty -s --reset-author` for the last one, when it is
+the only one without a sign-off, or, only when every commit on the branch is yours, fix
+them all, where `<base>` is the base commit the failed check prints: run
+`git fetch https://github.com/distronode-corporation/district-scheduler.git <base>` (with
+`--unshallow` after `fetch` if your clone is shallow), then
+`git rebase --reapply-cherry-picks --empty=keep --exec 'git commit --amend --no-edit --allow-empty -s --reset-author' <base>`.
+That rebase keeps a commit even when its patch is already upstream, and resets the author
+of every commit it replays; when the author is already right,
+`git rebase --reapply-cherry-picks --empty=keep --signoff <base>` is enough. A rebase leaves
+out merge commits: a merge of `district` into your branch is not
+needed after it, but a change made only inside a merge commit is dropped, so check the
+result before pushing. Commits that arrive from upstream Calnode in a sync pull request,
+and Dependabot's commits in its own pull requests, are exempt. A sign-off can only be given
+by the commit's author: if a pull request carries someone else's unsigned commit, ask them
+to sign it off (or to resubmit it), rather than adding your own. Like the DCO itself, the
+check relies on the identities in the commits: it records a statement, it does not prove
+one. Earlier history is not rewritten.
 
 ## Should this go upstream instead?
 
