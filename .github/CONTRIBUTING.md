@@ -260,11 +260,14 @@ lists any commit without a matching sign-off, including a merge commit that carr
 of its own (a plain GitHub "Update branch" merge needs none). To fix your own commits, set
 `user.name` and `user.email` to yours, then run
 `git commit --amend --no-edit --allow-empty -s --reset-author` for the last one, or, only
-when every commit on the branch is yours, `git fetch origin` and
-`git rebase --exec 'git commit --amend --no-edit --allow-empty -s --reset-author' origin/district`
-for several (`origin` being this repository). That rebase resets the author of every commit
-it replays; when the author is already right, `git rebase --signoff origin/district` is
-enough. A rebase leaves out merge commits: a merge of `district` into your branch is not
+when every commit on the branch is yours, fix them all, where `<base>` is the base commit
+the failed check prints: run `git fetch --unshallow` first if your clone is shallow, then
+`git fetch https://github.com/distronode-corporation/district-scheduler.git <base>` and
+`git rebase --reapply-cherry-picks --exec 'git commit --amend --no-edit --allow-empty -s --reset-author' <base>`.
+That rebase keeps a commit whose patch also appears upstream, and resets the author of
+every commit it replays; when the author is already right,
+`git rebase --reapply-cherry-picks --signoff <base>` is enough. A rebase leaves out merge
+commits: a merge of `district` into your branch is not
 needed after it, but a change made only inside a merge commit is dropped, so check the
 result before pushing. Commits that arrive from upstream Calnode in a sync pull request,
 and Dependabot's commits in its own pull requests, are exempt. A sign-off can only be given
