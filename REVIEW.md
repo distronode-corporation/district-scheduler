@@ -4,7 +4,7 @@ Failure in district-scheduler means one tenant reads or books into another tenan
 
 - A claim about behavior needs a file and a line as evidence.
 - If a bug is part of a pattern, say so, so every case gets fixed.
-- When multi-tenant mode (`docs/MULTI_TENANT.md`, `internal/handler/tenant*.go`) changes, check that every tenant table keeps its row-level security policy and that the tables without one keep the explicit scoping `docs/MULTI_TENANT.md` gives them.
+- When multi-tenant mode (`docs/MULTI_TENANT.md`, `internal/handler/tenant*.go`) changes, check that every tenant table keeps its row-level security policy and that a query on a table without a policy cannot return another workspace's rows.
 - Read SECURITY.md and `docs/SECURITY-MODEL.md` before judging anything security-shaped; they state what this repo protects.
 - Skip lockfiles (but flag a new package, a changed source or integrity, or an install script in one), upstream Calnode code we have not changed, and findings that only repeat what a CI check already reports.
 - Style and naming are a Nit. Report five of those at most.
