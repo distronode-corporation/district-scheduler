@@ -194,6 +194,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		// Notetaker jobs live in the handler package (they need LLM/S3/encKey).
 		wrk.RegisterHandler("notetaker.transcribe", h.JobNotetakerTranscribe)
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
+		// Refund retries for cancelled paid bookings (they need the Stripe client).
+		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")

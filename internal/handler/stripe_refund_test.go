@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtest"
@@ -98,5 +99,239 @@ func TestRefundBookingPayment_failureRevertsClaim(t *testing.T) {
 	database.QueryRow(`SELECT payment_status FROM bookings WHERE id='b-pay'`).Scan(&status)
 	if status != "paid" {
 		t.Fatalf("payment_status = %q after Stripe failure; want paid (claim reverted)", status)
+	}
+}
+
+// refundJobs counts the stripe.refund jobs queued for b-pay.
+func refundJobs(t *testing.T, database *db.DB) int {
+	t.Helper()
+	var n int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund' AND payload = '{"booking_id":"b-pay"}'`).Scan(&n); err != nil {
+		t.Fatalf("count refund jobs: %v", err)
+	}
+	return n
+}
+
+func paymentStatusOf(t *testing.T, database *db.DB) string {
+	t.Helper()
+	var s string
+	if err := database.QueryRow(`SELECT payment_status FROM bookings WHERE id='b-pay'`).Scan(&s); err != nil {
+		t.Fatalf("payment_status: %v", err)
+	}
+	return s
+}
+
+// TestRefundBookingPayment_failureIsRetriedByTheJob proves a refund that Stripe
+// refuses at cancel time is not lost: the booking is already cancelled, so no
+// later cancel can retry it, and the queued stripe.refund job does.
+func TestRefundBookingPayment_failureIsRetriedByTheJob(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var fail atomic.Bool
+	fail.Store(true)
+	var calls atomic.Int32
+	var keys []string
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"unavailable"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	ctx := context.Background()
+	h.refundBookingPayment(ctx, "b-pay")
+	if got := refundJobs(t, database); got != 1 {
+		t.Fatalf("stripe.refund jobs = %d after a failed refund; want 1", got)
+	}
+	// Stripe still failing: the job reports an error so the worker retries it.
+	if err := h.JobStripeRefund(ctx, "", `{"booking_id":"b-pay"}`); err == nil {
+		t.Fatal("JobStripeRefund returned nil while Stripe fails; want an error so the worker retries")
+	}
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q after a failed retry; want paid", got)
+	}
+	fail.Store(false)
+	if err := h.JobStripeRefund(ctx, "", `{"booking_id":"b-pay"}`); err != nil {
+		t.Fatalf("JobStripeRefund: %v", err)
+	}
+	if got := paymentStatusOf(t, database); got != "refunded" {
+		t.Fatalf("payment_status = %q; want refunded", got)
+	}
+	// A further run (a redelivered job) does not call Stripe again.
+	if err := h.JobStripeRefund(ctx, "", `{"booking_id":"b-pay"}`); err != nil {
+		t.Fatalf("JobStripeRefund after refund: %v", err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("Stripe refund called %d times; want 3 (cancel, failed retry, retry)", calls.Load())
+	}
+	for _, k := range keys {
+		if k != "refund:b-pay" {
+			t.Fatalf("Idempotency-Key = %q; want refund:b-pay on every attempt", k)
+		}
+	}
+}
+
+// TestRefundBookingPayment_queuesBeforeCallingStripe proves the retry is queued
+// even when the inline refund succeeds, so a process that dies mid-call still
+// leaves the refund to the worker; the job then finds the row refunded.
+func TestRefundBookingPayment_queuesBeforeCallingStripe(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var queuedAtCall atomic.Int32
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		var n int32
+		_ = database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund'`).Scan(&n)
+		queuedAtCall.Store(n)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if queuedAtCall.Load() != 1 {
+		t.Fatalf("refund jobs queued when Stripe was called = %d; want 1", queuedAtCall.Load())
+	}
+}
+
+// TestJobStripeRefund_refusesWhatItMayNotRefund gives the job rows and payloads it
+// must leave alone: it never calls Stripe for them and never asks for a retry.
+func TestJobStripeRefund_refusesWhatItMayNotRefund(t *testing.T) {
+	cases := []struct {
+		name, status, paymentStatus, intent, payload string
+	}{
+		{"booking not cancelled", "confirmed", "paid", "pi_test_123", `{"booking_id":"b-pay"}`},
+		{"already refunded", "cancelled", "refunded", "pi_test_123", `{"booking_id":"b-pay"}`},
+		{"never paid", "cancelled", "pending", "pi_test_123", `{"booking_id":"b-pay"}`},
+		{"free booking", "cancelled", "none", "pi_test_123", `{"booking_id":"b-pay"}`},
+		{"no payment intent", "cancelled", "paid", "", `{"booking_id":"b-pay"}`},
+		{"unknown booking", "cancelled", "paid", "pi_test_123", `{"booking_id":"b-nope"}`},
+		{"empty booking id", "cancelled", "paid", "pi_test_123", `{"booking_id":""}`},
+		{"not JSON", "cancelled", "paid", "pi_test_123", `refund b-pay`},
+		{"wrong type", "cancelled", "paid", "pi_test_123", `{"booking_id":42}`},
+		{"SQL in the id", "cancelled", "paid", "pi_test_123", `{"booking_id":"b-pay' OR '1'='1"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, database, _ := newRefundTestSetup(t)
+			if _, err := database.Exec(`UPDATE bookings SET status=?, payment_status=?, stripe_payment_intent_id=? WHERE id='b-pay'`,
+				tc.status, tc.paymentStatus, tc.intent); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"re_test"}`))
+			})
+			if err := h.JobStripeRefund(context.Background(), "", tc.payload); err != nil {
+				t.Fatalf("JobStripeRefund: %v; want nil (nothing to retry)", err)
+			}
+			if calls.Load() != 0 {
+				t.Fatalf("Stripe refund called %d times; want 0", calls.Load())
+			}
+			if got := paymentStatusOf(t, database); got != tc.paymentStatus {
+				t.Fatalf("payment_status = %q; want it unchanged at %q", got, tc.paymentStatus)
+			}
+		})
+	}
+}
+
+// TestJobStripeRefund_finishesAStuckClaim covers a row left at 'refunding' (the
+// process died during the Stripe call, or the revert failed): the job retries it
+// under the same idempotency key.
+func TestJobStripeRefund_finishesAStuckClaim(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled', payment_status='refunding' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		key = r.Header.Get("Idempotency-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err != nil {
+		t.Fatalf("JobStripeRefund: %v", err)
+	}
+	if key != "refund:b-pay" {
+		t.Fatalf("Idempotency-Key = %q; want refund:b-pay", key)
+	}
+	if got := paymentStatusOf(t, database); got != "refunded" {
+		t.Fatalf("payment_status = %q; want refunded", got)
+	}
+}
+
+// TestRefundBookingPayment_noStripeQueuesTheRefund: payments switched off after a
+// booking was paid. The refund is queued, and the job keeps failing visibly
+// instead of the refund being dropped.
+func TestRefundBookingPayment_noStripeQueuesTheRefund(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if got := refundJobs(t, database); got != 1 {
+		t.Fatalf("stripe.refund jobs = %d with payments unconfigured; want 1", got)
+	}
+	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err == nil {
+		t.Fatal("JobStripeRefund returned nil with payments unconfigured; want an error")
+	}
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q; want paid", got)
+	}
+}
+
+// TestConfirmPaidBooking_releasedHoldIsRefundedNotConfirmed: the payment webhook
+// arrives after the hold was released (status cancelled, payment still pending).
+// The booking must stay cancelled, send no confirmation, and be refunded; a
+// redelivery of the same webhook changes nothing.
+func TestConfirmPaidBooking_releasedHoldIsRefundedNotConfirmed(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	cap := &captureMailer{}
+	h.SetMailer(cap, "https://calnode.example.com")
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled', payment_status='pending', stripe_payment_intent_id='' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	var intent string
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_ = r.ParseForm()
+		intent = r.PostForm.Get("payment_intent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	ctx := context.Background()
+	h.confirmPaidBooking(ctx, "b-pay", "pi_late", 5000, "usd")
+	h.confirmPaidBooking(ctx, "b-pay", "pi_late", 5000, "usd") // Stripe redelivers
+
+	var status string
+	var amount int
+	if err := database.QueryRow(`SELECT status, amount_paid_cents FROM bookings WHERE id='b-pay'`).Scan(&status, &amount); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" {
+		t.Fatalf("status = %q; want cancelled (the hold was released)", status)
+	}
+	if got := paymentStatusOf(t, database); got != "refunded" {
+		t.Fatalf("payment_status = %q; want refunded", got)
+	}
+	if amount != 5000 {
+		t.Fatalf("amount_paid_cents = %d; want 5000 recorded", amount)
+	}
+	if calls.Load() != 1 || intent != "pi_late" {
+		t.Fatalf("Stripe refund calls = %d for %q; want 1 for pi_late", calls.Load(), intent)
+	}
+	// confirmPaidBooking returns before it would start the confirmation goroutine,
+	// so this only gives a wrongly started one time to show up.
+	time.Sleep(200 * time.Millisecond)
+	if got := cap.recipients(); len(got) != 0 {
+		t.Fatalf("confirmation mail sent to %v for a released hold; want none", got)
 	}
 }
