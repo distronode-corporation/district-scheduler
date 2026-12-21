@@ -73,6 +73,17 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### CalDAV event text
+
+Fork-authored.
+
+- **A long event line no longer splits an accented letter or emoji.** Lines sent to a
+  CalDAV server are folded at 75 octets, and a fold could fall inside a multi-octet UTF-8
+  character, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1) ([#118]).
+
+[#118]: https://github.com/distronode-corporation/district-scheduler/issues/118
+
 ### Signed release tags
 
 Fork-only.
