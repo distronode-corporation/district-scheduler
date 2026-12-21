@@ -11,10 +11,6 @@ name: Docker publish
 #   * merge queue       → build only, as for a PR: `build` is a required check on
 #                         `district`, so a queued pull request waits for it on the merged
 #                         result. Nothing is pushed or attested.
-#
-# A PR and a merge-queue entry run the `build` job, which holds a read-only token: the
-# code it builds is not on `district` yet. Everything else runs the `publish` job, the only
-# one with the registry and signing permissions.
 #   * push to dev       → push `:dev` + `:sha-<short>`. Pre-release, for deploying a
 #                         branch to a real instance to test it before it reaches district.
 #                         Deliberately does NOT move `:edge` or `:latest`.
@@ -29,6 +25,11 @@ name: Docker publish
 #                         workflow_dispatch (a tag pushed with GITHUB_TOKEN starts no
 #                         `push` run). A version tag whose signature does not verify is
 #                         refused before anything is pushed.
+#
+# A PR and a merge-queue entry run the `build` job, which holds a read-only token: the
+# code it builds is not on `district` yet. A push to a branch or a tag, and a dispatch on a
+# version tag, run the `publish` job, the only one with the registry and signing
+# permissions. A dispatch on any other ref runs neither.
 #
 # Pin a deployment to `:sha-<short>`, never to `:dev` or `:edge` — those move under
 # you, and then nothing records which commit an instance is actually running.
