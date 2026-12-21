@@ -110,10 +110,12 @@ func TestBookerFacingErrors_translated(t *testing.T) {
 		}
 		seedFullAvailability(t, h, apiKey)
 
-		if rec := postBookingES(t, h, "limited", "2027-05-03T10:00:00Z", "Ana", "ana@example.com", ""); rec.Code != http.StatusCreated {
+		// The cap counts bookings not yet ended by the wall clock (wallClockSlots).
+		at := wallClockSlots(t)
+		if rec := postBookingES(t, h, "limited", at(0, 10), "Ana", "ana@example.com", ""); rec.Code != http.StatusCreated {
 			t.Fatalf("first booking: %d — %s", rec.Code, rec.Body.String())
 		}
-		rec := postBookingES(t, h, "limited", "2027-05-04T10:00:00Z", "Ana", "ana@example.com", "")
+		rec := postBookingES(t, h, "limited", at(1, 10), "Ana", "ana@example.com", "")
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("second booking: %d; want 422 — %s", rec.Code, rec.Body.String())
 		}
