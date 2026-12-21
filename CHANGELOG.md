@@ -75,7 +75,7 @@ Entries below are a mixture, and which is which decides where a patch should go:
 
 ### Email invite text
 
-Fork-authored, sent upstream as [#337].
+Fork-authored, open upstream as [#337]; fork-only until it merges.
 
 - **A long line in a booking email's `.ics` invite no longer splits an accented letter or
   emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
