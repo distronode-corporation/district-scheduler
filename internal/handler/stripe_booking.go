@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/stripe"
-	"github.com/calnode/calnode/internal/uid"
 )
 
 // checkoutHoldWindow is how long the slot is held while the booker pays. Stripe requires a
@@ -294,8 +293,12 @@ type jobExecer interface {
 }
 
 // enqueueRefundJob queues the stripe.refund retry for a booking. It runs a minute
-// out, so it does not race the inline attempt that follows it. ON CONFLICT DO
-// NOTHING: a refund already queued (pending or running) is not queued twice.
+// out, so it does not race the inline attempt that follows it.
+//
+// The job id is "stripe.refund:<booking id>", the id the worker's sweep for
+// cancelled, paid bookings uses too (worker.Poll), so a booking gets one refund job
+// however many paths queue it: ON CONFLICT DO NOTHING keeps the first. A job that
+// ran out of attempts is therefore not queued again; an operator decides.
 func enqueueRefundJob(ctx context.Context, ex jobExecer, bookingID string) error {
 	payload, _ := json.Marshal(map[string]string{"booking_id": bookingID})
 	runAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
@@ -303,7 +306,7 @@ func enqueueRefundJob(ctx context.Context, ex jobExecer, bookingID string) error
 		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
 		VALUES (?, ?, ?, ?, 'pending', 0, ?)
 		ON CONFLICT DO NOTHING`,
-		uid.New(), refundJobType, string(payload), runAt, refundJobMaxAttempts)
+		refundJobType+":"+bookingID, refundJobType, string(payload), runAt, refundJobMaxAttempts)
 	return err
 }
 

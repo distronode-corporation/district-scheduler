@@ -263,6 +263,27 @@ func (w *Worker) Poll(ctx context.Context) {
 		w.logger.Error("worker: release expired payment holds", "error", err)
 	}
 
+	// Backstop for refunds of cancelled, paid bookings. The cancel path queues the
+	// stripe.refund job in the transaction that claims the refund
+	// (handler.refundBookingPayment); this catches a booking that was cancelled, or
+	// whose late payment was recorded, with no job queued (the queue write failed, or
+	// the process stopped in between). The job id is the one the handler uses, so
+	// ON CONFLICT DO NOTHING leaves a booking with one refund job, never two, and one
+	// that ran out of attempts stays failed for an operator. Only bookings changed in
+	// the last 7 days are swept, so a deploy does not reach back over old records.
+	refundSince := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	if _, err := w.db.ExecContext(ctx, `
+		INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
+		SELECT 'stripe.refund:' || b.id, b.workspace_id, 'stripe.refund',
+		       '{"booking_id":"' || b.id || '"}', ?, 'pending', 0, 10
+		FROM bookings b
+		WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
+		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
+		  AND (b.updated_at > ? OR b.created_at > ?)
+		ON CONFLICT DO NOTHING`, now, refundSince, refundSince); err != nil {
+		w.logger.Error("worker: queue missed refunds", "error", err)
+	}
+
 	// Reaper: handle running jobs whose lock has expired (process crashed mid-job).
 	// Jobs with retries remaining are reset to pending with a 1-minute delay so
 	// they do not immediately re-enter this Poll cycle. Jobs that have already

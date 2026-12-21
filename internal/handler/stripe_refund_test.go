@@ -106,7 +106,8 @@ func TestRefundBookingPayment_failureRevertsClaim(t *testing.T) {
 func refundJobs(t *testing.T, database *db.DB) int {
 	t.Helper()
 	var n int
-	if err := database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund' AND payload = '{"booking_id":"b-pay"}'`).Scan(&n); err != nil {
+	// The id is the one the worker's sweep uses, so the two never queue a booking twice.
+	if err := database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE id = 'stripe.refund:b-pay' AND type = 'stripe.refund' AND payload = '{"booking_id":"b-pay"}'`).Scan(&n); err != nil {
 		t.Fatalf("count refund jobs: %v", err)
 	}
 	return n
