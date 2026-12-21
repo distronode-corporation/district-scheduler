@@ -77,16 +77,18 @@ Entries below are a mixture, and which is which decides where a patch should go:
 
 Fork-only.
 
-- **CI runs in the merge queue.** The workflows behind the required checks (`check` and
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
   `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
-  run on `merge_group`, so a queued pull request is tested on the merged result. A queue
-  run of Docker publish builds the image and pushes nothing; Scorecard and the SBOM still
-  run only on the branch.
-- **CodeQL runs from `.github/workflows/codeql.yml`** instead of GitHub's default setup,
-  with the same languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
   `security-extended` queries. Default setup does not analyse a pull request from a fork,
-  so the code scanning rule on `district` held every such pull request; the workflow
-  analyses them like any other.
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
 
 ### Signed release tags
 
