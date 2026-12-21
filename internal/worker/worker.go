@@ -271,7 +271,10 @@ func (w *Worker) Poll(ctx context.Context) {
 	// ON CONFLICT DO NOTHING leaves a booking with one refund job, never two, and one
 	// that ran out of attempts stays failed for an operator. Only bookings changed in
 	// the last 7 days are swept, so a deploy does not reach back over old records.
+	// It runs a minute out, as the handler's does, so it does not overlap an inline
+	// refund that is still claiming.
 	refundSince := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	refundRunAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
 	if _, err := w.db.ExecContext(ctx, `
 		INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
 		SELECT 'stripe.refund:' || b.id, b.workspace_id, 'stripe.refund',
@@ -280,7 +283,7 @@ func (w *Worker) Poll(ctx context.Context) {
 		WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
 		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
 		  AND (b.updated_at > ? OR b.created_at > ?)
-		ON CONFLICT DO NOTHING`, now, refundSince, refundSince); err != nil {
+		ON CONFLICT DO NOTHING`, refundRunAt, refundSince, refundSince); err != nil {
 		w.logger.Error("worker: queue missed refunds", "error", err)
 	}
 

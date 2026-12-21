@@ -354,8 +354,11 @@ func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload stri
 			 WHERE id = ? AND payment_status = 'refunding'`, p.BookingID)
 		return err
 	}
+	// Stripe has made (or returned) the refund, so the row is refunded whether it is
+	// still this job's claim or an overlapping inline attempt reverted it to paid
+	// after Stripe refused that attempt's concurrent request under the same key.
 	_, err = h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'refunded'
-		 WHERE id = ? AND payment_status = 'refunding'`, p.BookingID)
+		 WHERE id = ? AND payment_status IN ('paid', 'refunding')`, p.BookingID)
 	return err
 }

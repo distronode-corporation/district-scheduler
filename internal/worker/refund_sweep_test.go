@@ -82,6 +82,16 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 			t.Errorf("job %s payload = %q; want %q", id, got[id], payload)
 		}
 	}
+	// Queued a minute out, so a sweep never overlaps an inline refund still claiming.
+	var due int
+	if err := database.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM jobs WHERE id = 'stripe.refund:bk-missed' AND status = 'pending' AND attempts = 0 AND run_at > ?`,
+		time.Now().UTC().Format(time.RFC3339)).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if due != 1 {
+		t.Fatal("the swept refund job is not pending a minute out")
+	}
 	var status string
 	if err := database.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = 'stripe.refund:bk-exhausted'`).Scan(&status); err != nil {
 		t.Fatal(err)
