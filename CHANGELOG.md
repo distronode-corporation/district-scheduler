@@ -73,6 +73,13 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Setup
+
+- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
+  so the owner can sign in through OAuth and magic links, and an invite to the same
+  address is recognised as a duplicate. An address that is not a bare address (a display
+  name, a list, a control character) is refused with 400 (#128).
+
 ### Signed release tags
 
 Fork-only.

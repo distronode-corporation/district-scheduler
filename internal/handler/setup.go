@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -41,10 +42,22 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	// Stored the way every sign-in path looks it up (OAuth, magic link, password, and
+	// the invite duplicate check all lowercase), as Claim already does. An owner row
+	// with capitals in it could otherwise never sign in.
+	req.Name = strings.TrimSpace(req.Name)
+	req.Email = strings.TrimSpace(req.Email)
 	if req.Name == "" || req.Email == "" {
 		h.writeError(w, http.StatusBadRequest, "name and email are required")
 		return
 	}
+	// A bare address only: a display-name form ("Bob <bob@example.com>") is refused
+	// rather than stored as the sign-in identity.
+	if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+		h.writeError(w, http.StatusBadRequest, "invalid email address")
+		return
+	}
+	req.Email = strings.ToLower(req.Email)
 	if req.Timezone == "" {
 		req.Timezone = "UTC"
 	}
