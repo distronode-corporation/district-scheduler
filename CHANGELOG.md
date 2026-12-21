@@ -73,6 +73,18 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Email invite text
+
+Fork-authored, sent upstream as [#337].
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+[#337]: https://github.com/Calnode/calnode/pull/337
+
 ### Signed release tags
 
 Fork-only.
