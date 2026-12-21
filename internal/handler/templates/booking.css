@@ -204,6 +204,8 @@
   padding: 0;
   outline: none;
 }
+/* outline: none above drops the mouse-click ring only; a keyboard user still gets one. */
+.tz-wrapper select:focus-visible { outline: 2px solid var(--bk-primary); outline-offset: 2px; }
 .tz-wrapper svg { pointer-events: none; color: var(--bk-subtle); flex-shrink: 0; }
 .tz-wrapper:hover select,
 .tz-wrapper:hover svg { color: var(--bk-muted); }
@@ -319,7 +321,7 @@
   cursor: pointer;
   transition: border-color .12s;
 }
-.field select:focus { border-color: var(--bk-primary); }
+.field select:focus { border-color: var(--bk-primary); box-shadow: 0 0 0 3px var(--bk-focus-ring); }
 .field-checkbox { display: flex; align-items: center; gap: .5rem; margin-top: .25rem; }
 .field-checkbox input[type="checkbox"] { width: 15px; height: 15px; flex-shrink: 0; margin: 0; cursor: pointer; }
 .field-checkbox label { font-size: .875rem; color: var(--bk-fg-2); margin: 0; cursor: pointer; }
@@ -417,7 +419,7 @@
 .asst-typing { align-self: flex-start; color: var(--bk-subtle); font-size: .8125rem; padding: .25rem; }
 .asst-row { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid var(--bk-surface); flex-shrink: 0; }
 .asst-input { flex: 1; min-width: 0; border: 1px solid var(--bk-border); border-radius: 10px; padding: .5rem .75rem; font: inherit; font-size: .875rem; color: var(--bk-fg); outline: none; }
-.asst-input:focus { border-color: var(--bk-primary); }
+.asst-input:focus { border-color: var(--bk-primary); box-shadow: 0 0 0 3px var(--bk-focus-ring); }
 .asst-send { border: none; background: var(--bk-primary); color: var(--bk-on-primary); border-radius: 10px; padding: .5rem 1rem; font: inherit; font-size: .875rem; font-weight: 600; cursor: pointer; }
 .asst-send:disabled { opacity: .5; cursor: default; }
 

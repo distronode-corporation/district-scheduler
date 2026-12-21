@@ -5,8 +5,9 @@ All notable changes to District Scheduler are recorded here. The format follows
 [Semantic Versioning](https://semver.org/).
 
 **This fork ships by digest, not by a release line.** A push to `district` publishes
-`ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`; nothing
-publishes `:latest`, there are no fork release tags and there are no backports. The
+`ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
+release tags (`vX.Y.Z`, which move `:latest` unless a newer release exists) are cut only on demand by the Release
+workflow, and there are no backports. The
 version headings below are therefore **upstream Calnode's**, kept so the two
 histories line up and so an entry can sit in the release it actually belongs to. Pin
 the digest of the image you tested. `[Unreleased]` is what `district` carries beyond
@@ -72,6 +73,16 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Signed release tags
+
+Fork-only.
+
+- **Version tags are created and signed by a workflow.** The new Release workflow tags
+  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
+  and starts the image publish, which refuses a version tag that does not verify. The
+  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
+  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+
 ### Admin app on SvelteKit 3
 
 - **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
@@ -125,6 +136,13 @@ Fork-only. Operators: the first item changes a default.
 - **The webhook target check understands NAT64 addresses**: one in `64:ff9b::/96` is
   judged by the IPv4 address it carries, and `64:ff9b:1::/48` (local use) is treated like
   Teredo and 6to4.
+- **Go statement coverage is at 81%, and the CI floor is now 80** (it was 70). The new tests
+  found three bugs, fixed here:
+  - Recording consent and AI meeting notes failed on every save: two upserts named a
+    conflict target that has not matched an index since migration 00060.
+  - `calnode mcp` did not exit when its client closed the session.
+  - The streaming booking assistant could show the start of a reasoning tag that
+    arrived split across two chunks.
 - **How to verify a published image** is documented in [docs/VERIFYING.md](docs/VERIFYING.md).
 - **New documents:** [ROADMAP.md](ROADMAP.md) and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)
   (threat model and assurance case).

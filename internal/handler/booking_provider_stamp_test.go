@@ -32,7 +32,10 @@ func (p stampCalendar) CreateEvent(context.Context, string, calendar.CreateEvent
 // TestBookingStampsEventProvider is the write half of the issue #58 fix: the
 // provider that writes the event is recorded on booking_hosts so later updates
 // and cancels route back to it after a destination move. Calendar creation runs
-// in a background goroutine, so the test waits for the create before asserting.
+// in a background goroutine, so the test waits for the create and then for the
+// stamped row before asserting. The stub's signal fires inside CreateEvent, before
+// the handler's UPDATE has run, so a single read straight after it races the write
+// (issue #137, seen on PostgreSQL).
 func TestBookingStampsEventProvider(t *testing.T) {
 	h, db, key, userID := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, key)
@@ -57,9 +60,15 @@ func TestBookingStampsEventProvider(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("calendar event was not created")
 	}
+	// The event id and the provider are written by the same UPDATE, so once the row
+	// carries the event id its provider is final.
 	var provider string
-	if err := db.QueryRow(`SELECT COALESCE(external_provider,'') FROM booking_hosts WHERE external_event_id = 'event-id'`).Scan(&provider); err != nil {
-		t.Fatal(err)
+	var lastErr error
+	if !waitFor(func() bool {
+		lastErr = db.QueryRow(`SELECT COALESCE(external_provider,'') FROM booking_hosts WHERE external_event_id = 'event-id'`).Scan(&provider)
+		return lastErr == nil
+	}) {
+		t.Fatalf("event id was never saved on booking_hosts: %v", lastErr)
 	}
 	if provider != "google" {
 		t.Fatalf("external_provider = %q, want google", provider)

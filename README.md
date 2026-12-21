@@ -8,6 +8,7 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/distronode-corporation/district-scheduler/badge)](https://scorecard.dev/viewer/?uri=github.com/distronode-corporation/district-scheduler)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18262/badge)](https://www.bestpractices.dev/projects/18262)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18262/baseline)](https://www.bestpractices.dev/projects/18262)
 
 **A fork of [Calnode](https://github.com/Calnode/calnode)**, the Apache-2.0 scheduling engine,
 run by Distronode Corporation as the scheduling engine behind every
@@ -58,8 +59,8 @@ kept as upstream's so the fork syncs cleanly. See [NOTICE](NOTICE) for attributi
 [Audit it yourself](AUDIT.md)
 
 **Status:** in production behind District AI. Shipped as a container image by digest
-(`:edge` and `:sha-<short>` on GHCR); there are no GitHub releases, by design (see
-[Releases and versioning](#releases-and-versioning)).
+(`:edge` and `:sha-<short>` on GHCR); a GitHub release is cut only on demand, so there are
+few or none (see [Releases and versioning](#releases-and-versioning)).
 
 **Links:** [project page](https://www.distronode.com/open-source/district-scheduler) ·
 [CHANGELOG](CHANGELOG.md) · [upstream Calnode](https://github.com/Calnode/calnode). There is
@@ -89,8 +90,9 @@ docker run -p 3000:3000 \
 those routes answer 404 and no workspace can be provisioned. Read
 [docs/MULTI_TENANT.md](docs/MULTI_TENANT.md) before running that anywhere real: the
 two roles are the whole of the isolation guarantee, startup verifies both, and a workspace
-is provisioned through the platform API rather than through the console. The fork publishes
-no release tags, so `:edge` is the tip of `district` and `:sha-<short>` is the tag to pin.
+is provisioned through the platform API rather than through the console. Release tags
+are rare, so do not wait for one: `:edge` is the tip of `district` and `:sha-<short>` is
+the tag to pin.
 See [Releases and versioning](#releases-and-versioning).
 
 The image's entrypoint is the binary itself, `/district-scheduler`, so its subcommands
@@ -271,14 +273,17 @@ docker run -d -p 3000:3000 \
 
 **This fork has no release lines and no backports.** It ships by digest: a push to
 `district` publishes `:edge` and `:sha-<short>`, a push to `dev` publishes `:dev` and
-`:sha-<short>`, and nothing moves `:latest`. Pin the **digest** you tested, or at least
+`:sha-<short>`, and only a release moves `:latest`. Pin the **digest** you tested, or at least
 `:sha-<short>`, which names the commit; `:edge` and `:dev` move under you, and then
 nothing records which commit an instance is running. Upstream's own tags and releases are
-upstream's, and this repository inherits them without publishing releases of its own. See
-[this fork's releases](https://github.com/distronode-corporation/district-scheduler/releases),
-which is deliberately empty, and [CHANGELOG.md](CHANGELOG.md), which is the record. Every
+upstream's, and this repository inherits them. This fork cuts a release of its own only on
+demand, so [its releases page](https://github.com/distronode-corporation/district-scheduler/releases)
+holds few or none, and [CHANGELOG.md](CHANGELOG.md) is the record. Every
 published image carries a Sigstore-signed build provenance attestation;
 [docs/VERIFYING.md](docs/VERIFYING.md) shows how to check it before you deploy a digest.
+When this fork cuts a release, a workflow creates its `vX.Y.Z` tag and signs it keyless
+with gitsign, the image publish moves `:latest` to it unless a newer release exists, and
+the same document shows how to verify the tag.
 
 Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
 the owner account, connect a calendar, add an event type). Put a TLS-terminating
@@ -388,8 +393,9 @@ due-diligence accelerator.
 | [AUDIT.md](AUDIT.md) + [audit/claims.yaml](audit/claims.yaml) | Audit it yourself: the scanner block, the adversarial prompt-pack, and every claim mapped to how to falsify it |
 | [CONTRIBUTING.md](.github/CONTRIBUTING.md) | Building, running and testing locally, and how a change gets forwarded upstream |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | The threat model, trust boundaries and assurance case: how the design applies secure design principles and counters common weaknesses |
-| [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance |
+| [docs/VERIFYING.md](docs/VERIFYING.md) | Verifying a published image's signed provenance, and a release tag's signature |
 | [docs/REPRODUCIBLE-BUILDS.md](docs/REPRODUCIBLE-BUILDS.md) | The repeatable-build check and how to run it yourself |
+| [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) | The accessibility target (WCAG 2.2 AA), what CI enforces, what the pages follow, and the known gaps |
 | [docs/TESTING-COVERAGE.md](docs/TESTING-COVERAGE.md) | How test coverage is measured, the current numbers and the floor |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
 | [ROADMAP.md](ROADMAP.md) | What the next twelve months hold, and what this fork will not do |
