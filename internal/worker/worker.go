@@ -67,8 +67,10 @@ type Worker struct {
 	// refundSweep turns the refund backstop's report into queued refunds; see
 	// WithRefundSweep. Off, the default, it only reports.
 	refundSweep bool
-	// refundReported holds the bookings the report-only sweep has already logged in
-	// this process, so each is logged once rather than on every poll.
+	// refundReported holds the bookings the report-only sweep logged and that were
+	// still due on its last pass, so each is logged once rather than on every poll.
+	// Each pass replaces it with that pass's due set, so it never outgrows the 7-day
+	// window.
 	refundReported map[string]bool
 	done           chan struct{}
 }
@@ -400,9 +402,9 @@ const refundDueWhere = `b.status = 'cancelled' AND b.payment_status IN ('paid', 
 // sweepRefunds runs the refund backstop.
 //
 // ⛔ REPORT-ONLY UNLESS WithRefundSweep IS ON. Off (REFUND_SWEEP_ENABLED unset, the
-// default), it queues nothing: each due booking is logged once per process at warn,
-// as "worker: refund due (report only)" with its id, workspace, amount, currency and
-// last change time, and nothing about the booker. On, it queues one stripe.refund job
+// default), it queues nothing: each due booking is logged at warn, once while it stays
+// due, as "worker: refund due (report only)" with its id, workspace, amount, currency
+// and last change time, and nothing about the booker. On, it queues one stripe.refund job
 // per due booking, a minute out (as the handler does, so it never overlaps an inline
 // refund still claiming), under the handler's job id, so ON CONFLICT DO NOTHING leaves
 // a booking one refund job, and one that ran out of attempts stays failed.
@@ -431,6 +433,7 @@ func (w *Worker) sweepRefunds(ctx context.Context) {
 		return
 	}
 	defer rows.Close() //nolint:errcheck
+	due := map[string]bool{}
 	for rows.Next() {
 		var id, workspace, currency, changed string
 		var amount int64
@@ -438,16 +441,20 @@ func (w *Worker) sweepRefunds(ctx context.Context) {
 			w.logger.Error("worker: report missed refunds: scan", "error", err)
 			return
 		}
+		due[id] = true
 		if w.refundReported[id] {
 			continue
 		}
-		w.refundReported[id] = true
 		w.logger.Warn("worker: refund due (report only)", "booking_id", id, "workspace", workspace,
-			"amount_paid_cents", amount, "currency", currency, "cancelled_at", changed)
+			"amount_paid_cents", amount, "currency", currency, "updated_at", changed)
 	}
 	if err := rows.Err(); err != nil {
 		w.logger.Error("worker: report missed refunds: rows", "error", err)
+		return
 	}
+	// A booking that left the due set (refunded, queued, or older than 7 days) is
+	// dropped here, and logged again if it is ever due again.
+	w.refundReported = due
 }
 
 func backoff(attempt int) time.Duration {

@@ -258,7 +258,7 @@ func TestWorker_refundSweepReportsOnlyByDefault(t *testing.T) {
 		}
 	}
 	for _, line := range reports {
-		for _, field := range []string{"workspace=default", "amount_paid_cents=4200", "currency=cad", "cancelled_at=" + recent} {
+		for _, field := range []string{"workspace=default", "amount_paid_cents=4200", "currency=cad", "updated_at=" + recent} {
 			if !strings.Contains(line, field) {
 				t.Errorf("report %q lacks %s", line, field)
 			}
@@ -268,5 +268,25 @@ func TestWorker_refundSweepReportsOnlyByDefault(t *testing.T) {
 		if strings.Contains(strings.Join(reports, "\n"), leak) {
 			t.Errorf("a report line carries %q", leak)
 		}
+	}
+
+	// A booking that leaves the due set is forgotten, so what the worker remembers stays
+	// bounded by the window: bk-due gets a job (no longer due), loses it (due again),
+	// and is reported a second time.
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
+		VALUES ('stripe.refund:bk-due', 'stripe.refund', '{"booking_id":"bk-due"}', ?, 'pending', 0, 10)`, later); err != nil {
+		t.Fatal(err)
+	}
+	w.Poll(ctx)
+	if _, err := database.ExecContext(ctx, `DELETE FROM jobs WHERE id = 'stripe.refund:bk-due'`); err != nil {
+		t.Fatal(err)
+	}
+	w.Poll(ctx)
+	if n := strings.Count(logs.String(), "booking_id=bk-due "); n != 2 {
+		t.Fatalf("bk-due reported %d times; want 2 (once, then again after it left the due set and came back)", n)
+	}
+	if n := strings.Count(logs.String(), "booking_id=bk-stuck "); n != 1 {
+		t.Fatalf("bk-stuck reported %d times; want 1 (it stayed due)", n)
 	}
 }

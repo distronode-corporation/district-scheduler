@@ -31,7 +31,7 @@ type Config struct {
 	MultiTenant bool
 
 	// RefundSweepEnabled is REFUND_SWEEP_ENABLED: whether the worker's refund backstop
-	// queues refunds for cancelled bookings still marked paid with no refund job. Off,
+	// queues refunds for cancelled bookings still paid or refunding with no refund job. Off,
 	// the default, it only logs them for a person to review (worker.WithRefundSweep).
 	RefundSweepEnabled bool
 
