@@ -8,6 +8,9 @@ name: Docker publish
 # Upstream's tag scheme is kept as is, with `district` in place of `main`:
 #   * PR                → build only (catches cross-arch build breaks early, e.g. an
 #                         amd64-only step slipping back in). Nothing is pushed.
+#   * merge queue       → build only, as for a PR: `build` is a required check on
+#                         `district`, so a queued pull request waits for it on the merged
+#                         result. Nothing is pushed or attested.
 #   * push to dev       → push `:dev` + `:sha-<short>`. Pre-release, for deploying a
 #                         branch to a real instance to test it before it reaches district.
 #                         Deliberately does NOT move `:edge` or `:latest`.
@@ -42,6 +45,8 @@ on:
     branches: [district, dev]
     tags: ['v*.*.*']
   pull_request:
+  merge_group:
+    types: [checks_requested]
   # Only release.yml is meant to use this, on a version tag; the build job refuses a
   # dispatch on any other ref.
   workflow_dispatch:
@@ -164,7 +169,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -200,7 +205,7 @@ jobs:
           context: .
           file: Dockerfile.district
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -213,10 +218,11 @@ jobs:
       # ghcr.io/…:sha-<short>` returns, and therefore the digest a deployment pins, so it
       # is the only one `gh attestation verify` on a pinned reference can find.
       #
-      # Same condition as the GHCR login: on a pull request nothing is pushed, buildx
-      # sets no `containerimage.digest`, and the action would be handed an empty subject.
+      # Same condition as the GHCR login: on a pull request or in the merge queue nothing is
+      # pushed, buildx sets no `containerimage.digest`, and the action would be handed an
+      # empty subject.
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}

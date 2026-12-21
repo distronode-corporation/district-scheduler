@@ -73,6 +73,21 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Merge queue and code scanning
+
+Fork-only.
+
+- **CI runs in the merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so a queued pull request is tested on the merged result. A queue
+  run of Docker publish builds the image and pushes nothing; Scorecard and the SBOM still
+  run only on the branch.
+- **CodeQL runs from `.github/workflows/codeql.yml`** instead of GitHub's default setup,
+  with the same languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so the code scanning rule on `district` held every such pull request; the workflow
+  analyses them like any other.
+
 ### Signed release tags
 
 Fork-only.
