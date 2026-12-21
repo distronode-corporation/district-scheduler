@@ -82,7 +82,9 @@ Fork-authored, not yet offered upstream.
   address is recognised as a duplicate. An address that is not a bare address (a display
   name, a list, a control or invisible character) is refused with 400 (#128). An
   instance set up before this change keeps the owner address it stored: if it has
-  capitals, lowercase that `users.email` row by hand.
+  capitals, lowercase that `users.email` row by hand, after removing or renaming any
+  invited account that already holds the lowercased address (an invite to the owner's
+  address created one), since the address is unique within a workspace.
 
 ### Signed release tags
 
