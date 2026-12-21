@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/uid"
@@ -52,8 +53,9 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A bare address only: a display-name form ("Bob <bob@example.com>") is refused
-	// rather than stored as the sign-in identity.
-	if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+	// rather than stored as the sign-in identity, and so is an invisible or control
+	// character (a pasted U+200B or U+FEFF), which no one could type back to sign in.
+	if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email || !visibleText(req.Email) {
 		h.writeError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
@@ -381,4 +383,16 @@ func (h *Handler) PatchMe(w http.ResponseWriter, r *http.Request) {
 		out["avatar_url"] = user.AvatarURL
 	}
 	h.writeJSON(w, http.StatusOK, out)
+}
+
+// visibleText reports whether every rune of s is a printable, non-space character:
+// letters, marks, numbers, punctuation and symbols, in any script. Format characters
+// (zero-width spaces, byte-order marks, direction marks), controls and spaces fail.
+func visibleText(s string) bool {
+	for _, r := range s {
+		if !unicode.IsPrint(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }

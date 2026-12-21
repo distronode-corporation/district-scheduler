@@ -39,6 +39,23 @@ func TestSetup_storesTheOwnerEmailAsSignInLooksItUp(t *testing.T) {
 	}
 }
 
+// TestSetup_acceptsAnAddressInAnotherScript: the visible-text rule refuses invisible
+// characters, not non-ASCII ones.
+func TestSetup_acceptsAnAddressInAnotherScript(t *testing.T) {
+	h, database := newTestHandlerDB(t)
+	rec := httptest.NewRecorder()
+	h.Setup(rec, httptest.NewRequest(http.MethodPost, "/v1/setup",
+		strings.NewReader(`{"name":"Zoë","email":"Zoë@Exemple.ca"}`)))
+	mustStatus(t, rec, http.StatusCreated, "setup")
+	var email string
+	if err := database.QueryRow(`SELECT email FROM users WHERE is_owner = 1`).Scan(&email); err != nil {
+		t.Fatal(err)
+	}
+	if email != "zoë@exemple.ca" {
+		t.Fatalf("owner email stored as %q; want zoë@exemple.ca", email)
+	}
+}
+
 // TestSetup_refusesAnEmailThatIsNotABareAddress gives Setup hostile and malformed
 // addresses: each is a 400 and creates no user, and a valid setup still succeeds after.
 func TestSetup_refusesAnEmailThatIsNotABareAddress(t *testing.T) {
@@ -52,6 +69,10 @@ func TestSetup_refusesAnEmailThatIsNotABareAddress(t *testing.T) {
 		`alice@example.com, bob@example.com`,
 		`alice@example.com\r\nBcc: bob@example.com`,
 		`alice@example.com\u0000`,
+		`alice\u200b@example.com`,
+		`\ufeffalice@example.com`,
+		`alice@example.com\u200e`,
+		`alice@exa mple.com`,
 		`   `,
 	} {
 		body := `{"name":"A","email":"` + email + `"}`

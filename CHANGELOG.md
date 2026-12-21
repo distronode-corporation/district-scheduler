@@ -75,10 +75,14 @@ Entries below are a mixture, and which is which decides where a patch should go:
 
 ### Setup
 
+Fork-authored, not yet offered upstream.
+
 - **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
   so the owner can sign in through OAuth and magic links, and an invite to the same
   address is recognised as a duplicate. An address that is not a bare address (a display
-  name, a list, a control character) is refused with 400 (#128).
+  name, a list, a control or invisible character) is refused with 400 (#128). An
+  instance set up before this change keeps the owner address it stored: if it has
+  capitals, lowercase that `users.email` row by hand.
 
 ### Signed release tags
 
