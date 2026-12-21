@@ -459,10 +459,14 @@ func foldLine(line string) string {
 			b.WriteString("\r\n ")
 		}
 		n := min(limit, len(rest))
-		// Back the cut up to the start of a character. A character is at most 4 octets, so
-		// this stays well inside the line.
-		for n < len(rest) && !utf8.RuneStart(rest[n]) {
+		// Back the cut up to the start of a character, at most utf8.UTFMax-1 octets. Text that
+		// is not valid UTF-8 can hold a longer run with no start byte; that run is cut at the
+		// limit, as before, rather than scanned past the start of the piece.
+		for back := 0; back < utf8.UTFMax-1 && n < len(rest) && !utf8.RuneStart(rest[n]); back++ {
 			n--
+		}
+		if n < len(rest) && !utf8.RuneStart(rest[n]) {
+			n = min(limit, len(rest))
 		}
 		b.WriteString(rest[:n])
 		rest = rest[n:]

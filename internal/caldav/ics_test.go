@@ -145,6 +145,30 @@ func TestFoldLine(t *testing.T) {
 	}
 }
 
+// Text that is not valid UTF-8 can hold a run of continuation bytes with no start byte across
+// a fold point, or begin with one. Folding still makes progress, keeps every piece within 75
+// octets and unfolds to the same bytes.
+func TestFoldLine_invalidUTF8StillFolds(t *testing.T) {
+	cases := map[string]string{
+		"run across a fold":  "DESCRIPTION:" + strings.Repeat("\x80", 200),
+		"run at the start":   strings.Repeat("\x80", 200),
+		"run after a letter": "SUMMARY:" + strings.Repeat("a", 60) + strings.Repeat("\x80", 80) + "tail",
+	}
+	for name, line := range cases {
+		t.Run(name, func(t *testing.T) {
+			folded := foldLine(line)
+			for i, p := range strings.Split(folded, "\r\n") {
+				if len(p) > 75 {
+					t.Errorf("part %d is %d octets, over the RFC 5545 limit of 75", i, len(p))
+				}
+			}
+			if un := unfold(folded); len(un) != 1 || un[0] != line {
+				t.Errorf("unfold(foldLine(x)) != x: %q", un)
+			}
+		})
+	}
+}
+
 // A fold point that falls inside a multi-octet character moves back to the character's start, so
 // every piece is valid UTF-8 and unfolding gives the line back (#118).
 func TestFoldLine_neverSplitsAUTF8Character(t *testing.T) {
