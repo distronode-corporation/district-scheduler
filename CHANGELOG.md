@@ -84,7 +84,8 @@ Fork-authored, not yet offered upstream.
   refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
   last error, and the booking stays at `payment_status = 'paid'` for an operator. The
   worker also queues the job for any cancelled booking changed in the last 7 days that is
-  still paid with none queued (#124).
+  still paid or refunding with none queued; migration 00079 adds the partial index that
+  lookup uses (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).

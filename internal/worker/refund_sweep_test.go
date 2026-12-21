@@ -2,8 +2,11 @@ package worker_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/calnode/calnode/internal/dbtest"
 )
 
 // TestWorker_queuesARefundForACancelledPaidBookingWithNone: a cancelled booking still
@@ -85,5 +88,59 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 	}
 	if status != "failed" {
 		t.Fatalf("the exhausted refund job is %q; want it left failed", status)
+	}
+}
+
+// TestWorker_refundSweepUsesItsIndex: the sweep runs on every poll, so its lookup
+// must use the partial index on refund-due bookings, not scan the table.
+func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
+	database, _ := setup(t)
+	ctx := context.Background()
+	query := `SELECT b.id FROM bookings b
+		WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
+		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
+		  AND (b.updated_at > ? OR b.created_at > ?)`
+	plan := ""
+	if dbtest.PostgresDSN() != "" {
+		// One transaction, so the setting and the EXPLAIN share a connection. With
+		// seqscan off the planner shows whether the index can serve the query at all,
+		// which on an empty test table it would otherwise not bother to.
+		tx, err := database.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := tx.QueryContext(ctx, `EXPLAIN `+query, "x", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan += line + "\n"
+		}
+	} else {
+		rows, err := database.QueryContext(ctx, `EXPLAIN QUERY PLAN `+query, "x", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan += detail + "\n"
+		}
+	}
+	if !strings.Contains(plan, "idx_bookings_refund_due") {
+		t.Fatalf("the refund sweep does not use idx_bookings_refund_due:\n%s", plan)
 	}
 }
