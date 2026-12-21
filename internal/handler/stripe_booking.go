@@ -217,7 +217,7 @@ const refundJobMaxAttempts = 10
 //
 // The booking is already cancelled when this runs, so no later cancel can retry
 // it. Before the Stripe call, a stripe.refund job is queued for the worker
-// (JobStripeRefund); it finds the row refunded and does nothing, or retries the
+// (JobStripeRefund), in the transaction that claims the refund; it finds the row refunded and does nothing, or retries the
 // refund under the same idempotency key when the call failed or never finished.
 func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	var intentID string
@@ -237,13 +237,22 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 		if err := h.db.QueryRowContext(ctx,
 			`SELECT payment_status FROM bookings WHERE id = ?`, bookingID).Scan(&paymentStatus); err == nil && paymentStatus == "paid" {
 			h.logger.ErrorContext(ctx, "stripe: refund on cancel: payments not configured", "booking_id", bookingID)
-			h.enqueueRefundJob(ctx, bookingID)
+			if err := enqueueRefundJob(ctx, h.db, bookingID); err != nil {
+				h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
+			}
 		}
 		return
 	}
-	// Claim the refund: only a row still marked paid flips to refunding. A
-	// concurrent cancel hitting the same row updates zero rows and stops.
-	claimed, err := h.db.ExecContext(ctx,
+	// Claim the refund and queue its retry in one transaction: only a row still
+	// marked paid flips to refunding (a concurrent cancel updates zero rows and
+	// stops), and Stripe is called only once the retry is durably queued.
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "stripe: claim refund: begin", "error", err, "booking_id", bookingID)
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	claimed, err := tx.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'refunding'
 		 WHERE id = ? AND payment_status = 'paid'`, bookingID)
 	if err != nil {
@@ -253,7 +262,14 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if n, _ := claimed.RowsAffected(); n == 0 {
 		return // already refunded/refunding, or never paid
 	}
-	h.enqueueRefundJob(ctx, bookingID)
+	if err := enqueueRefundJob(ctx, tx, bookingID); err != nil {
+		h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(ctx, "stripe: claim refund: commit", "error", err, "booking_id", bookingID)
+		return
+	}
 	if err := sc.Refund(ctx, intentID, "refund:"+bookingID); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: refund on cancel", "error", err, "booking_id", bookingID)
 		// Revert the claim; the money was not moved and the queued job retries.
@@ -271,19 +287,24 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	}
 }
 
+// jobExecer is what enqueueRefundJob writes through: the handle, or the
+// transaction that claims the refund.
+type jobExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // enqueueRefundJob queues the stripe.refund retry for a booking. It runs a minute
 // out, so it does not race the inline attempt that follows it. ON CONFLICT DO
 // NOTHING: a refund already queued (pending or running) is not queued twice.
-func (h *Handler) enqueueRefundJob(ctx context.Context, bookingID string) {
+func enqueueRefundJob(ctx context.Context, ex jobExecer, bookingID string) error {
 	payload, _ := json.Marshal(map[string]string{"booking_id": bookingID})
 	runAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
-	if _, err := h.db.ExecContext(ctx, `
+	_, err := ex.ExecContext(ctx, `
 		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
 		VALUES (?, ?, ?, ?, 'pending', 0, ?)
 		ON CONFLICT DO NOTHING`,
-		uid.New(), refundJobType, string(payload), runAt, refundJobMaxAttempts); err != nil {
-		h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
-	}
+		uid.New(), refundJobType, string(payload), runAt, refundJobMaxAttempts)
+	return err
 }
 
 // JobStripeRefund (worker job) finishes the refund of a cancelled, paid booking.

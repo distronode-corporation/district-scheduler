@@ -335,3 +335,30 @@ func TestConfirmPaidBooking_releasedHoldIsRefundedNotConfirmed(t *testing.T) {
 		t.Fatalf("confirmation mail sent to %v for a released hold; want none", got)
 	}
 }
+
+// TestRefundBookingPayment_noRetryQueuedNoStripeCall: if the retry cannot be
+// queued, the claim is rolled back and Stripe is not called, so the booking is
+// never left mid-refund without a job to finish it.
+func TestRefundBookingPayment_noRetryQueuedNoStripeCall(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	// The queue is unwritable: every INSERT INTO jobs fails.
+	if _, err := database.Exec(`ALTER TABLE jobs RENAME TO jobs_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if calls.Load() != 0 {
+		t.Fatalf("Stripe refund called %d times with no retry queued; want 0", calls.Load())
+	}
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q; want paid (claim rolled back)", got)
+	}
+}

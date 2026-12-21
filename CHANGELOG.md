@@ -75,10 +75,12 @@ Entries below are a mixture, and which is which decides where a patch should go:
 
 ### Paid booking refunds
 
-- **A refund on cancellation is retried until Stripe accepts it.** Cancelling a paid
-  booking queues a `stripe.refund` worker job before the Stripe call, under the same
-  `refund:<booking id>` idempotency key, so a failed or interrupted refund is retried
-  (about 45 minutes of attempts) instead of only logged (#124).
+- **A refund on cancellation is retried for about 45 minutes.** Cancelling a paid
+  booking queues a `stripe.refund` worker job, in the transaction that claims the refund
+  and before the Stripe call, under the same `refund:<booking id>` idempotency key, so a
+  failed or interrupted refund is retried instead of only logged. A refund Stripe still
+  refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
+  last error, and the booking stays at `payment_status = 'paid'` for an operator (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).
