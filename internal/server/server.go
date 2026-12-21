@@ -348,6 +348,7 @@ func newWorker(cfg *config.Config, db *db.DB, whs *webhook.Service, logger *slog
 		worker.WithMailer(m),
 		worker.WithPublicURL(publicURL),
 		worker.WithHTTPSOnlyRedirects(cfg.MultiTenant),
+		worker.WithRefundSweep(cfg.RefundSweepEnabled),
 		worker.WithTenantResolver(func(workspaceID string) worker.TenantDeps {
 			bound, tm, wh := h.TenantRuntime(workspaceID)
 			return worker.TenantDeps{DB: bound, Mailer: tm, Webhook: wh,

@@ -30,6 +30,11 @@ type Config struct {
 	// "default", row-level security never enabled, SQLite still supported.
 	MultiTenant bool
 
+	// RefundSweepEnabled is REFUND_SWEEP_ENABLED: whether the worker's refund backstop
+	// queues refunds for cancelled bookings still marked paid with no refund job. Off,
+	// the default, it only logs them for a person to review (worker.WithRefundSweep).
+	RefundSweepEnabled bool
+
 	// AdminSPA serves the embedded admin console at /admin/ (and the bare-root
 	// redirect into it). ADMIN_SPA=off turns those three routes into 404s so a
 	// multi-tenant deployment whose own console already has every admin surface
@@ -297,6 +302,7 @@ func Load() *Config {
 	cfg.DBMaxOpenConns, cfg.DBMaxIdleConns = PoolFromEnv()
 
 	cfg.MultiTenant = getBool("MULTI_TENANT", false)
+	cfg.RefundSweepEnabled = getBool("REFUND_SWEEP_ENABLED", false)
 	// on/off rather than true/false because it reads as a switch on a UI, and because
 	// the two spellings must not both be accepted for one setting. Anything else is
 	// refused by Validate rather than silently taken as "on" here.

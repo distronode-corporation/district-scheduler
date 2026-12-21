@@ -1,17 +1,22 @@
 package worker_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/calnode/calnode/internal/dbtest"
+	"github.com/calnode/calnode/internal/worker"
 )
 
-// TestWorker_queuesARefundForACancelledPaidBookingWithNone: a cancelled booking still
-// marked paid (or refunding) with no stripe.refund job gets one, under the id the
-// handler uses; other bookings, old ones, and one whose job already ran out are left.
+// TestWorker_queuesARefundForACancelledPaidBookingWithNone: with the sweep switched on
+// (REFUND_SWEEP_ENABLED), a cancelled booking still marked paid (or refunding) with no
+// stripe.refund job gets one, under the id the handler uses; other bookings, old ones,
+// and one whose job already ran out are left.
 func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 	database, svc := setup(t)
 	ctx := context.Background()
@@ -47,7 +52,7 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w := newWorker(t, database, svc)
+	w := worker.New(database, svc, slog.Default(), worker.WithRefundSweep(true))
 	w.Poll(ctx)
 	w.Poll(ctx) // a second sweep queues nothing more
 
@@ -109,7 +114,8 @@ func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
 	query := `SELECT b.id FROM bookings b
 		WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
 		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
-		  AND (b.updated_at > ? OR b.created_at > ?)`
+		  AND (b.updated_at > ? OR b.created_at > ?)
+		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)`
 	plan := ""
 	if dbtest.PostgresDSN() != "" {
 		// One transaction, so the setting and the EXPLAIN share a connection. With
@@ -152,5 +158,115 @@ func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
 	}
 	if !strings.Contains(plan, "idx_bookings_refund_due") {
 		t.Fatalf("the refund sweep does not use idx_bookings_refund_due:\n%s", plan)
+	}
+}
+
+// lockedBuffer is a log sink safe for the worker's logger.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestWorker_refundSweepReportsOnlyByDefault: without WithRefundSweep the backstop
+// queues no refund. It logs each due booking once, with its id, amount, currency and
+// change time and nothing about the booker, and leaves a refund the cancel path
+// already queued alone (that booking is not reported).
+func TestWorker_refundSweepReportsOnlyByDefault(t *testing.T) {
+	database, svc := setup(t)
+	ctx := context.Background()
+	recent := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := database.ExecContext(ctx,
+		`INSERT INTO event_types (id, user_id, slug, name, duration_minutes) VALUES ('et-p','host-01','paid','Paid',30)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range []struct{ id, payment string }{
+		{"bk-due", "paid"},
+		{"bk-stuck", "refunding"},
+		{"bk-queued", "paid"},
+		{"bk-done", "refunded"},
+	} {
+		start := time.Now().UTC().Add(time.Duration(48+i) * time.Hour).Format(time.RFC3339)
+		if _, err := database.ExecContext(ctx, `
+			INSERT INTO bookings (id, event_type_id, host_id, start_at, end_at, status, payment_status,
+			                      stripe_payment_intent_id, amount_paid_cents, amount_paid_currency, created_at, updated_at)
+			VALUES (?, 'et-p', 'host-01', ?, ?, 'cancelled', ?, 'pi_x', 4200, 'cad', ?, ?)`,
+			b.id, start, start, b.payment, recent, recent); err != nil {
+			t.Fatalf("booking %s: %v", b.id, err)
+		}
+	}
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO booking_attendees (id, booking_id, name, email, iana_timezone, is_organizer)
+		VALUES ('att-due', 'bk-due', 'Booker Person', 'booker@example.com', 'UTC', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	// The cancel path's own job for bk-queued, a minute out as the handler queues it.
+	later := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
+		VALUES ('stripe.refund:bk-queued', 'stripe.refund', '{"booking_id":"bk-queued"}', ?, 'pending', 0, 10)`, later); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs lockedBuffer
+	w := worker.New(database, svc, slog.New(slog.NewTextHandler(&logs, nil)))
+	if w.RefundSweep() {
+		t.Fatal("the refund sweep is on by default; want report-only")
+	}
+	w.Poll(ctx)
+	w.Poll(ctx) // each booking is reported once, not on every poll
+
+	var jobs int
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund'`).Scan(&jobs); err != nil {
+		t.Fatal(err)
+	}
+	if jobs != 1 {
+		t.Fatalf("stripe.refund jobs = %d in report-only mode; want only the cancel path's 1", jobs)
+	}
+	var status string
+	if err := database.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = 'stripe.refund:bk-queued'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" {
+		t.Fatalf("the cancel path's refund job is %q; want it left pending", status)
+	}
+
+	out := logs.String()
+	var reports []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "refund due (report only)") {
+			reports = append(reports, line)
+		}
+	}
+	if len(reports) != 2 {
+		t.Fatalf("report lines = %d; want 2 (bk-due and bk-stuck, once each):\n%s", len(reports), strings.Join(reports, "\n"))
+	}
+	for _, want := range []string{"booking_id=bk-due", "booking_id=bk-stuck"} {
+		if !strings.Contains(strings.Join(reports, "\n"), want) {
+			t.Errorf("no report for %s", want)
+		}
+	}
+	for _, line := range reports {
+		for _, field := range []string{"workspace=default", "amount_paid_cents=4200", "currency=cad", "cancelled_at=" + recent} {
+			if !strings.Contains(line, field) {
+				t.Errorf("report %q lacks %s", line, field)
+			}
+		}
+	}
+	for _, leak := range []string{"bk-queued", "bk-done", "booker@example.com", "Booker Person", "pi_x"} {
+		if strings.Contains(strings.Join(reports, "\n"), leak) {
+			t.Errorf("a report line carries %q", leak)
+		}
 	}
 }

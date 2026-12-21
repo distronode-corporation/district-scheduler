@@ -83,9 +83,17 @@ Fork-authored, not yet offered upstream.
   failed or interrupted refund is retried instead of only logged. A refund Stripe still
   refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
   last error, and the booking stays at `payment_status = 'paid'` for an operator. The
-  worker also queues the job for any cancelled booking changed in the last 7 days that is
-  still paid or refunding with none queued; migration 00079 adds the partial index that
-  lookup uses (#124).
+  worker also looks for any cancelled booking changed in the last 7 days that is still
+  paid or refunding with no `stripe.refund` job; migration 00079 adds the partial index
+  that lookup uses (#124).
+- **That backstop only reports until you turn it on.** With `REFUND_SWEEP_ENABLED`
+  unset (the default), the worker queues nothing for those bookings: it logs each one
+  once per process as `worker: refund due (report only)` with `booking_id`, `workspace`,
+  `amount_paid_cents`, `currency` and `cancelled_at`, and no booker details. Review that
+  list (search the logs for the line, or run the query in DEPLOY.md), settle any booking
+  that should not be refunded, then set `REFUND_SWEEP_ENABLED=true` and restart to have
+  the worker queue them. A booking cancelled through the app still gets its refund job
+  at once, whatever the flag says (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).
