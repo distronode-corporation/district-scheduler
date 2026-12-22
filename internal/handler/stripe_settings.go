@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtime"
@@ -22,16 +25,20 @@ type StripeConfig struct {
 // LoadStripeSettingsFromDB reads Stripe credentials from server_settings and decrypts the
 // secret key + webhook secret. Returns nil (not an error) when the secret key is unset.
 func LoadStripeSettingsFromDB(db *db.DB, encKey [32]byte) (*StripeConfig, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var secretEnc, pubKey, whEnc string
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT stripe_secret_key_enc, stripe_publishable_key, stripe_webhook_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&secretEnc, &pubKey, &whEnc)
-	if err == sql.ErrNoRows || secretEnc == "" {
-		return nil, nil
-	}
-	if err != nil {
+	// The error first: a failed read leaves secretEnc empty too, and that is not the
+	// same as payments being unconfigured.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if secretEnc == "" {
+		return nil, nil
 	}
 	cfg := &StripeConfig{PublishableKey: pubKey}
 	if cfg.SecretKey, err = secret.Decrypt(encKey, secretEnc); err != nil {

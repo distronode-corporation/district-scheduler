@@ -74,6 +74,9 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 		}
 		got[id] = payload
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]string{
 		"stripe.refund:bk-exhausted": `{"booking_id":"bk-exhausted"}`,
 		"stripe.refund:bk-missed":    `{"booking_id":"bk-missed"}`,
@@ -141,6 +144,9 @@ func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
 			}
 			plan += line + "\n"
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 	} else {
 		rows, err := database.QueryContext(ctx, `EXPLAIN QUERY PLAN `+query, "x", "x")
 		if err != nil {
@@ -154,6 +160,9 @@ func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan += detail + "\n"
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if !strings.Contains(plan, "idx_bookings_refund_due") {

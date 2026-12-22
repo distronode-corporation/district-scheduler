@@ -64,7 +64,7 @@ func StripeEventWorkspaceForTest(h *Handler, sessionID, metadataBookingID string
 	var id string
 	var found bool
 	h.Platform(func(p *Handler, _ http.ResponseWriter, r *http.Request) {
-		scoped, ok := p.stripeEventWorkspace(r.Context(), sessionID, metadataBookingID)
+		scoped, ok, _ := p.stripeEventWorkspace(r.Context(), sessionID, metadataBookingID)
 		found = ok
 		if ok {
 			id = scoped.Workspace().ID
