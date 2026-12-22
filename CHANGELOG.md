@@ -73,6 +73,33 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
+### Merge queue and code scanning
+
+Fork-only.
+
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
+
+### Signed release tags
+
+Fork-only.
+
+- **Version tags are created and signed by a workflow.** The new Release workflow tags
+  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
+  and starts the image publish, which refuses a version tag that does not verify. The
+  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
+  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+
 ### Paid booking refunds
 
 Fork-authored, not yet offered upstream.
@@ -98,16 +125,6 @@ Fork-authored, not yet offered upstream.
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).
-
-### Signed release tags
-
-Fork-only.
-
-- **Version tags are created and signed by a workflow.** The new Release workflow tags
-  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
-  and starts the image publish, which refuses a version tag that does not verify. The
-  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
-  section when there is one. docs/VERIFYING.md shows how to verify a tag.
 
 ### Admin app on SvelteKit 3
 

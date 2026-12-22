@@ -8,6 +8,9 @@ name: Docker publish
 # Upstream's tag scheme is kept as is, with `district` in place of `main`:
 #   * PR                → build only (catches cross-arch build breaks early, e.g. an
 #                         amd64-only step slipping back in). Nothing is pushed.
+#   * merge queue       → build only, as for a PR: `build` is a required check on
+#                         `district`, so a queued pull request waits for it on the merged
+#                         result. Nothing is pushed or attested.
 #   * push to dev       → push `:dev` + `:sha-<short>`. Pre-release, for deploying a
 #                         branch to a real instance to test it before it reaches district.
 #                         Deliberately does NOT move `:edge` or `:latest`.
@@ -22,6 +25,11 @@ name: Docker publish
 #                         workflow_dispatch (a tag pushed with GITHUB_TOKEN starts no
 #                         `push` run). A version tag whose signature does not verify is
 #                         refused before anything is pushed.
+#
+# A PR and a merge-queue entry run the `build` job, which holds a read-only token: the
+# code it builds is not on `district` yet. A push to a branch or a tag, and a dispatch on a
+# version tag, run the `publish` job, the only one with the registry and signing
+# permissions. A dispatch on any other ref runs neither.
 #
 # Pin a deployment to `:sha-<short>`, never to `:dev` or `:edge` — those move under
 # you, and then nothing records which commit an instance is actually running.
@@ -42,7 +50,9 @@ on:
     branches: [district, dev]
     tags: ['v*.*.*']
   pull_request:
-  # Only release.yml is meant to use this, on a version tag; the build job refuses a
+  merge_group:
+    types: [checks_requested]
+  # Only release.yml is meant to use this, on a version tag; the publish job refuses a
   # dispatch on any other ref.
   workflow_dispatch:
 
@@ -57,7 +67,7 @@ permissions:
 # older, slower run cannot move `:latest` or `:X.Y` past a newer one. GitHub keeps at most one run waiting per group, so a
 # release started while another already waits cancels the waiting one; run Release again
 # for that version (it finds its tag and only restarts the publish).
-# A dispatch on any other ref (refused by the build job) gets a group of its own.
+# A dispatch on any other ref (refused by the publish job) gets a group of its own.
 concurrency:
   group: docker-publish-${{ startsWith(github.ref, 'refs/tags/v') && 'release' || format('{0}{1}', github.event_name == 'workflow_dispatch' && 'dispatch-' || '', github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v') }}
@@ -69,8 +79,44 @@ env:
   IMAGE_NAME: distronode-corporation/district-scheduler
 
 jobs:
+  # The required check: the same multi-arch build as `publish`, pushing nothing, with a
+  # read-only token.
   build:
-    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+
+      - name: Build (nothing is pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.district
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+
+  publish:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -164,7 +210,6 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -193,14 +238,14 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ steps.newest.outputs.minor != 'false' }}
 
-      - name: Build (push on branch pushes and on tags)
+      - name: Build and push
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.district
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -212,11 +257,7 @@ jobs:
       # per-arch manifest. That matters: the index digest is what `crane digest
       # ghcr.io/…:sha-<short>` returns, and therefore the digest a deployment pins, so it
       # is the only one `gh attestation verify` on a pinned reference can find.
-      #
-      # Same condition as the GHCR login: on a pull request nothing is pushed, buildx
-      # sets no `containerimage.digest`, and the action would be handed an empty subject.
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
@@ -225,7 +266,7 @@ jobs:
   release:
     # Only on a version tag, and only once the image built + pushed.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -263,7 +304,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAVE_NOTES: ${{ steps.notes.outputs.have_notes }}
-          LATEST: ${{ needs.build.outputs.latest }}
+          LATEST: ${{ needs.publish.outputs.latest }}
         run: |
           set -- --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
           if [ "$HAVE_NOTES" = "true" ]; then
