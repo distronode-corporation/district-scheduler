@@ -400,7 +400,7 @@ attempt leaves nothing behind.
 |---|---|
 | `GET /v1/platform/workspaces/{id}` | the row: `id, slug, public_host, region, status, created_at, updated_at` |
 | `PATCH …/{id}` | `public_host`, `status` (`active`\|`suspended`), `slug`. Nothing else: the id is referenced by every tenant row and the region is where the data physically is |
-| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, see below |
+| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, see below. **409** `workspace_busy` when a booking is being changed at that moment: nothing was deleted, send it again |
 | `POST …/{id}/refunds/{bookingId}/retry` | queue a refund again that will not finish by itself, see below |
 | `POST …/{id}/export` | one JSON document, tables in replay order |
 | `POST …/{id}/import` | 409 unless the workspace is empty |

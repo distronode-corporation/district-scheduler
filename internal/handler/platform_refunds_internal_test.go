@@ -368,6 +368,52 @@ func TestDeleteWorkspace_noCancelBetweenTheCheckAndTheDelete(t *testing.T) {
 	}
 }
 
+// A booking is made after the delete's first pass, and its payment arrives before the
+// second: the payment holds the booking and needs the workspace to queue its refund, the
+// delete holds the workspace. The delete gives way. deadlock_timeout makes the payment the
+// one PostgreSQL would end if both waited.
+func TestDeleteWorkspace_givesWayToAPaymentForANewBooking(t *testing.T) {
+	p := newRefundPlatform(t)
+	hold := p.begin(t)
+	txExec(t, hold, `SELECT 1 FROM workspaces WHERE id = 'acme' FOR KEY SHARE`)
+	rec, done := p.deleteAsync()
+	waitForLockWait(t, p.platform, done, "FROM workspaces WHERE id")
+
+	p.booking(t, "bk", "cancelled", "pending", "")
+	payment := p.begin(t)
+	txExec(t, payment, `SET LOCAL deadlock_timeout = '10ms'`)
+	txExec(t, payment, `UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = 'pi_1' WHERE id = 'bk'`)
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		select {
+		case <-done:
+			waiting = 1
+		default:
+			if err := p.platform.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid()
+				  AND wait_event_type = 'Lock' AND query LIKE '%FROM bookings WHERE workspace_id%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	txExec(t, payment, `INSERT INTO jobs (id, workspace_id, type, payload, run_at, status)
+		VALUES ('stripe.refund:bk', 'acme', 'stripe.refund', '{}', '2099-01-01T00:00:00Z', 'pending')`)
+	if err := payment.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "workspace_busy") {
+		t.Fatalf("delete = %d — %s; want 409 workspace_busy", rec.Code, rec.Body.String())
+	}
+	again, done := p.deleteAsync()
+	<-done
+	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), "unfinished_refunds") {
+		t.Fatalf("second delete = %d — %s; want 409 unfinished_refunds", again.Code, again.Body.String())
+	}
+}
+
 const refundWho = `{"actor":"ops@platform.example","reason":"card closed"}`
 
 func TestRetryRefund_whatEachStateAllows(t *testing.T) {

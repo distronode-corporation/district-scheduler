@@ -87,19 +87,27 @@ func refundErrorSummary(raw string) string {
 // order deadlocks with it. The workspaces lock stops new bookings, and the second pass
 // locks any inserted since the first.
 //
-// It returns sql.ErrNoRows when there is no such workspace.
+// ⛔ The second pass does not wait (NOWAIT). It holds the workspace by then, so a payment
+// that has already updated a new booking waits for this transaction before it can queue its
+// refund. Waiting back is a deadlock, and PostgreSQL may end the payment: the delete would
+// then see nothing owed, and Stripe's next delivery would find no booking.
+//
+// It returns sql.ErrNoRows when there is no such workspace, and an error that
+// db.IsLockConflict matches when a booking is being changed.
 func lockWorkspaceForDelete(ctx context.Context, tx *db.Tx, id string) error {
-	const lockBookings = `SELECT COUNT(*) FROM (
-		SELECT 1 FROM bookings WHERE workspace_id = ? ORDER BY id FOR UPDATE) locked`
+	lockBookings := func(wait string) string {
+		return `SELECT COUNT(*) FROM (
+			SELECT 1 FROM bookings WHERE workspace_id = ? ORDER BY id FOR UPDATE` + wait + `) locked`
+	}
 	var n int
-	if err := tx.QueryRowContext(ctx, lockBookings, id).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, lockBookings(""), id).Scan(&n); err != nil {
 		return err
 	}
 	var found string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE id = ? FOR UPDATE`, id).Scan(&found); err != nil {
 		return err
 	}
-	return tx.QueryRowContext(ctx, lockBookings, id).Scan(&n)
+	return tx.QueryRowContext(ctx, lockBookings(" NOWAIT"), id).Scan(&n)
 }
 
 // unfinishedRefunds returns how many refunds the workspace still owes, and the

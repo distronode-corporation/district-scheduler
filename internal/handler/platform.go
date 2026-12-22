@@ -659,6 +659,13 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, http.StatusNotFound, "workspace not found")
 			return
 		}
+		if db.IsLockConflict(err) {
+			h.writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "workspace_busy",
+				"message": "A booking in this workspace is being changed. Nothing was deleted. Try again.",
+			})
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "platform: delete workspace: lock", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
