@@ -362,14 +362,16 @@ func (w *Worker) Poll(ctx context.Context) {
 		if err := w.processJob(ctx, j.workspaceID, j.typ, j.payload); err != nil {
 			w.logger.Error("worker: process job", "error", err, "job_id", j.id, "type", j.typ, "workspace", j.workspaceID)
 			finishedAt := time.Now().UTC().Format(time.RFC3339Nano)
-			// Both updates name the claim (still running, same attempt): if the lock expired
-			// mid-job, the row may be waiting again with fresh attempts, or be another
-			// worker's, and this late failure is not that attempt's.
+			// Both updates name the claim (still running, same locked_until): if the lock
+			// expired mid-job, the row may be waiting again with fresh attempts, or be another
+			// worker's, and this late failure is not that attempt's. locked_until is the claim's
+			// name because only an expired claim is ever taken over, so the next one's is later;
+			// the attempt number can repeat, since a retry by hand starts it again.
 			if j.attempts >= j.maxAttempts {
 				if _, uerr := w.db.ExecContext(ctx,
 					`UPDATE jobs SET status = 'failed', last_error = ?, finished_at = ?
-					 WHERE id = ? AND status = 'running' AND attempts = ?`,
-					err.Error(), finishedAt, j.id, j.attempts); uerr != nil {
+					 WHERE id = ? AND status = 'running' AND locked_until = ?`,
+					err.Error(), finishedAt, j.id, lockedUntil); uerr != nil {
 					w.logger.Error("worker: mark job failed", "error", uerr, "job_id", j.id)
 				}
 				if j.typ == "webhook.deliver" {
@@ -379,22 +381,23 @@ func (w *Worker) Poll(ctx context.Context) {
 				runAt := time.Now().UTC().Add(backoff(j.attempts)).Format(time.RFC3339)
 				if _, uerr := w.db.ExecContext(ctx,
 					`UPDATE jobs SET status = 'pending', last_error = ?, run_at = ?
-					 WHERE id = ? AND status = 'running' AND attempts = ?`,
-					err.Error(), runAt, j.id, j.attempts); uerr != nil {
+					 WHERE id = ? AND status = 'running' AND locked_until = ?`,
+					err.Error(), runAt, j.id, lockedUntil); uerr != nil {
 					w.logger.Error("worker: requeue job", "error", uerr, "job_id", j.id)
 				}
 			}
 		} else {
-			// Conditional on still-running: if the lock expired mid-job, the reaper
+			// Conditional on this claim, as above: if the lock expired mid-job, the reaper
 			// may have reset this row to pending and another pass may already own
 			// the retry — a stale completion must not overwrite that state.
 			res, uerr := w.db.ExecContext(ctx,
-				`UPDATE jobs SET status = 'done', finished_at = ? WHERE id = ? AND status = 'running'`,
-				time.Now().UTC().Format(time.RFC3339Nano), j.id)
+				`UPDATE jobs SET status = 'done', finished_at = ?
+				 WHERE id = ? AND status = 'running' AND locked_until = ?`,
+				time.Now().UTC().Format(time.RFC3339Nano), j.id, lockedUntil)
 			if uerr != nil {
 				w.logger.Error("worker: mark job done", "error", uerr, "job_id", j.id)
 			} else if n, _ := res.RowsAffected(); n == 0 {
-				w.logger.Error("worker: job left running state mid-process", "job_id", j.id)
+				w.logger.Error("worker: job left this claim mid-process", "job_id", j.id)
 			}
 		}
 	}

@@ -135,16 +135,16 @@ func TestWorker_deliversSuccessfully(t *testing.T) {
 // queueAgain is what the platform's refund retry does to a failed job.
 const queueAgain = `UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL WHERE id = ?`
 
-// failingWebhookJobs queues n deliveries to an endpoint that runs onCall and answers 500,
-// each on its last attempt, and returns their ids in the order the worker takes them.
-func failingWebhookJobs(t *testing.T, database *db.DB, svc *webhook.Service, n int, onCall func(call int)) []string {
+// webhookJobs queues n deliveries to an endpoint that runs onCall and gives answer, each on
+// its last attempt, and returns their ids in the order the worker takes them.
+func webhookJobs(t *testing.T, database *db.DB, svc *webhook.Service, n, answer int, onCall func(call int)) []string {
 	t.Helper()
 	ctx := context.Background()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		onCall(calls)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(answer)
 	}))
 	t.Cleanup(srv.Close)
 	if _, _, err := svc.Create(ctx, "host-01", srv.URL, []string{"booking.created"}); err != nil {
@@ -193,7 +193,7 @@ func jobState(t *testing.T, database *db.DB, id string) (status string, attempts
 func TestWorker_countsAttemptsFromTheClaim(t *testing.T) {
 	database, svc := setup(t)
 	var ids []string
-	ids = failingWebhookJobs(t, database, svc, 2, func(call int) {
+	ids = webhookJobs(t, database, svc, 2, http.StatusInternalServerError, func(call int) {
 		if call == 1 {
 			if _, err := database.ExecContext(context.Background(), queueAgain, ids[1]); err != nil {
 				t.Error(err)
@@ -214,7 +214,7 @@ func TestWorker_countsAttemptsFromTheClaim(t *testing.T) {
 func TestWorker_lateFailureLeavesAJobQueuedAgain(t *testing.T) {
 	database, svc := setup(t)
 	var ids []string
-	ids = failingWebhookJobs(t, database, svc, 1, func(int) {
+	ids = webhookJobs(t, database, svc, 1, http.StatusInternalServerError, func(int) {
 		if _, err := database.ExecContext(context.Background(), queueAgain, ids[0]); err != nil {
 			t.Error(err)
 		}
@@ -587,5 +587,28 @@ func TestWorker_panickingJobIsRetriedNotFatal(t *testing.T) {
 	}
 	if !strings.HasPrefix(lastError, "panic: ") {
 		t.Errorf("last_error = %q; want the recovered panic", lastError)
+	}
+}
+
+// The lock expires while the worker's attempt runs, and another worker claims the job with
+// the same attempt number (a retry by hand starts the count again): neither a late failure
+// nor a late success of the first claim touches the second.
+func TestWorker_lateResultLeavesAnotherClaimAlone(t *testing.T) {
+	for name, answer := range map[string]int{"failure": http.StatusInternalServerError, "success": http.StatusOK} {
+		t.Run(name, func(t *testing.T) {
+			database, svc := setup(t)
+			var ids []string
+			ids = webhookJobs(t, database, svc, 1, answer, func(int) {
+				if _, err := database.ExecContext(context.Background(),
+					`UPDATE jobs SET status = 'running', attempts = 10, locked_until = '2999-01-01T00:00:00Z' WHERE id = ?`,
+					ids[0]); err != nil {
+					t.Error(err)
+				}
+			})
+			newWorker(t, database, svc).Poll(context.Background())
+			if status, attempts := jobState(t, database, ids[0]); status != "running" || attempts != 10 {
+				t.Errorf("job = %s after %d; want the other claim still running", status, attempts)
+			}
+		})
 	}
 }

@@ -374,6 +374,14 @@ func TestDeleteWorkspace_noCancelBetweenTheCheckAndTheDelete(t *testing.T) {
 // one PostgreSQL would end if both waited.
 func TestDeleteWorkspace_givesWayToAPaymentForANewBooking(t *testing.T) {
 	p := newRefundPlatform(t)
+	var maySet bool
+	if err := p.platform.QueryRowContext(context.Background(),
+		`SELECT has_parameter_privilege('deadlock_timeout', 'SET')`).Scan(&maySet); err != nil {
+		t.Fatal(err)
+	}
+	if !maySet {
+		t.Skip("SKIP: the platform role may not set deadlock_timeout, which this interleaving needs")
+	}
 	hold := p.begin(t)
 	txExec(t, hold, `SELECT 1 FROM workspaces WHERE id = 'acme' FOR KEY SHARE`)
 	rec, done := p.deleteAsync()
