@@ -90,6 +90,17 @@ Fork-only.
   so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
   the workflow analyses it like any other. It takes over once default setup is turned off.
 
+### CalDAV event text
+
+Fork-authored.
+
+- **A long event line no longer splits an accented letter or emoji.** Lines sent to a
+  CalDAV server are folded at 75 octets, and a fold could fall inside a multi-octet UTF-8
+  character, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1) ([#118]).
+
+[#118]: https://github.com/distronode-corporation/district-scheduler/issues/118
+
 ### Signed release tags
 
 Fork-only.
