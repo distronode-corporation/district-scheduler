@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtest"
 	"github.com/calnode/calnode/internal/stripe"
@@ -285,6 +287,65 @@ func TestRefundBookingPayment_noStripeQueuesTheRefund(t *testing.T) {
 	}
 	if got := paymentStatusOf(t, database); got != "paid" {
 		t.Fatalf("payment_status = %q; want paid", got)
+	}
+}
+
+// TestRefundBookingPayment_outOfTimeStillQueuesTheRefund: the caller's time ran out before
+// or while the settings were read. The refund is queued all the same.
+func TestRefundBookingPayment_outOfTimeStillQueuesTheRefund(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.refundBookingPayment(ctx, "b-pay")
+	if got := refundJobs(t, database); got != 1 {
+		t.Fatalf("stripe.refund jobs = %d after the caller's time ran out; want 1", got)
+	}
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q; want paid", got)
+	}
+}
+
+// TestRefundBookingPayment_outOfTimeDuringTheCallGivesTheClaimBack: the time runs out while
+// Stripe is answering. The claim is given back and the queued job finishes the refund.
+func TestRefundBookingPayment_outOfTimeDuringTheCallGivesTheClaimBack(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		// The server only notices a caller that hangs up once the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		cancel()
+		<-r.Context().Done()
+	})
+	h.refundBookingPayment(ctx, "b-pay")
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q; want paid (claim given back)", got)
+	}
+	if got := refundJobs(t, database); got != 1 {
+		t.Fatalf("stripe.refund jobs = %d; want 1", got)
+	}
+}
+
+// TestCancelSideEffects_refundsWhenTheMailDataCannotBeLoaded: the host is unknown, so no
+// cancellation mail can be built. The payment is refunded all the same.
+func TestCancelSideEffects_refundsWhenTheMailDataCannotBeLoaded(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	h.cancelSideEffects(booking.Booking{ID: "b-pay", EventTypeID: "et-pay", HostID: "no-such-user"})
+	if got := paymentStatusOf(t, database); got != "refunded" {
+		t.Fatalf("payment_status = %q; want refunded", got)
 	}
 }
 

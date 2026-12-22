@@ -264,11 +264,20 @@ const refundJobMaxAttempts = 10
 // (JobStripeRefund), in the transaction that claims the refund; it finds the row refunded and
 // does nothing, or retries the
 // refund under the same idempotency key when the call failed or never finished.
+//
+// ctx bounds reading the settings and calling Stripe. Each group of database statements
+// has its own few seconds instead, so a ctx that ran out still leaves the refund queued.
 func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
+	recordCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), refundJobRecordTimeout)
+	}
 	var intentID string
-	if err := h.db.QueryRowContext(ctx,
+	readCtx, readDone := recordCtx()
+	defer readDone()
+	if err := h.db.QueryRowContext(readCtx,
 		`SELECT COALESCE(stripe_payment_intent_id, '') FROM bookings WHERE id = ?`,
 		bookingID).Scan(&intentID); err != nil {
+		h.logger.ErrorContext(ctx, "stripe: refund on cancel: read booking", "error", err, "booking_id", bookingID)
 		return
 	}
 	if intentID == "" {
@@ -278,15 +287,17 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: refund on cancel: load settings", "error", err, "booking_id", bookingID)
 	}
+	claimCtx, claimDone := recordCtx()
+	defer claimDone()
 	if sc == nil {
 		// Payments were switched off after this booking was paid, or their settings could
 		// not be read now. The job keeps trying, and fails visibly, rather than the refund
 		// vanishing unlogged.
 		var paymentStatus string
-		if err := h.db.QueryRowContext(ctx,
+		if err := h.db.QueryRowContext(claimCtx,
 			`SELECT payment_status FROM bookings WHERE id = ?`, bookingID).Scan(&paymentStatus); err == nil && paymentStatus == "paid" {
 			h.logger.ErrorContext(ctx, "stripe: refund on cancel: no client, queueing the refund", "booking_id", bookingID)
-			if err := enqueueRefundJob(ctx, h.db, bookingID); err != nil {
+			if err := enqueueRefundJob(claimCtx, h.db, bookingID); err != nil {
 				h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
 			}
 		}
@@ -295,13 +306,13 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	// Claim the refund and queue its retry in one transaction: only a row still
 	// marked paid flips to refunding (a concurrent cancel updates zero rows and
 	// stops), and Stripe is called only once the retry is durably queued.
-	tx, err := h.db.BeginTx(ctx, nil)
+	tx, err := h.db.BeginTx(claimCtx, nil)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: claim refund: begin", "error", err, "booking_id", bookingID)
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
-	claimed, err := tx.ExecContext(ctx,
+	claimed, err := tx.ExecContext(claimCtx,
 		`UPDATE bookings SET payment_status = 'refunding'
 		 WHERE id = ? AND payment_status = 'paid'`, bookingID)
 	if err != nil {
@@ -311,7 +322,7 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if n, _ := claimed.RowsAffected(); n == 0 {
 		return // already refunded/refunding, or never paid
 	}
-	if err := enqueueRefundJob(ctx, tx, bookingID); err != nil {
+	if err := enqueueRefundJob(claimCtx, tx, bookingID); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
 		return
 	}
@@ -319,19 +330,22 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 		h.logger.ErrorContext(ctx, "stripe: claim refund: commit", "error", err, "booking_id", bookingID)
 		return
 	}
-	if err := sc.Refund(ctx, intentID, "refund:"+bookingID); err != nil {
+	refundErr := sc.Refund(ctx, intentID, "refund:"+bookingID)
+	endCtx, endDone := recordCtx()
+	defer endDone()
+	if err := refundErr; err != nil {
 		h.logger.ErrorContext(ctx, "stripe: refund on cancel", "error", err, "booking_id", bookingID)
 		// Revert the claim; the money was not moved and the queued job retries.
 		// If the revert itself fails, the row stays 'refunding', which the job
 		// also retries.
-		_, _ = h.db.ExecContext(ctx,
+		_, _ = h.db.ExecContext(endCtx,
 			`UPDATE bookings SET payment_status = 'paid'
 			 WHERE id = ? AND payment_status = 'refunding'`, bookingID)
 		return
 	}
 	// Stripe has the refund, so the row is refunded even if an overlapping job was
 	// refused under the same key and reverted the claim to paid (as in JobStripeRefund).
-	if _, err := h.db.ExecContext(ctx,
+	if _, err := h.db.ExecContext(endCtx,
 		`UPDATE bookings SET payment_status = 'refunded'
 		 WHERE id = ? AND payment_status IN ('paid', 'refunding')`, bookingID); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark refunded", "error", err, "booking_id", bookingID)
@@ -363,8 +377,8 @@ func enqueueRefundJob(ctx context.Context, ex jobExecer, bookingID string) error
 }
 
 // refundJobTimeout bounds one attempt of JobStripeRefund, and refundJobRecordTimeout the
-// write that records how it ended. Together they stay below the worker's 30-second job
-// lock, past which the job is taken for crashed.
+// write that records how it ended (refundBookingPayment uses it too). Together they stay
+// below the worker's 30-second job lock, past which the job is taken for crashed.
 var (
 	refundJobTimeout       = 15 * time.Second
 	refundJobRecordTimeout = 5 * time.Second

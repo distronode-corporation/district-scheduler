@@ -1793,6 +1793,9 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) cancelSideEffects(b booking.Booking) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// Refund the Stripe payment if this was a paid booking. First, so that nothing below
+	// that fails or runs slow can keep the refund from being queued.
+	h.refundBookingPayment(ctx, b.ID)
 	d, err := h.loadCancellationData(ctx, &b)
 	if err != nil {
 		h.logger.Error("booking cancellation: load data", "error", err, "booking_id", b.ID)
@@ -1817,8 +1820,6 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 	gc := h.getCal()
 	// Delete the Zoom meeting this booking minted (if any) — independent of the calendar.
 	h.cancelZoomMeeting(ctx, &b)
-	// Refund the Stripe payment if this was a paid booking.
-	h.refundBookingPayment(ctx, b.ID)
 	var primaryPrefs = allOnPrefs
 	hosts, hErr := h.assignedHosts(ctx, b.ID)
 	if hErr != nil {

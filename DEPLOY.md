@@ -530,14 +530,30 @@ finished jobs after 30 days, failed refunds included.
 In multi-tenant mode, run every statement below as the platform role (`DATABASE_ADMIN_URL`).
 The application role sees no rows and reports no error.
 
-1. **Before you roll back**, save the failed refund jobs:
+1. **Before you roll back**, copy the failed refund jobs to a table of their own:
 
    ```sql
-   SELECT * FROM jobs WHERE type = 'stripe.refund' AND status = 'failed';
+   CREATE TABLE IF NOT EXISTS refund_jobs_saved AS SELECT * FROM jobs WHERE 1 = 0;
+
+   INSERT INTO refund_jobs_saved SELECT * FROM jobs
+   WHERE type = 'stripe.refund' AND status = 'failed'
+     AND id NOT IN (SELECT id FROM refund_jobs_saved);
    ```
 
-2. **Once this version runs again**, count the jobs the older version could not run, then
-   requeue them, including any still pending:
+   While the older version runs, repeat the `INSERT` at least every two weeks. It adds the
+   refund jobs that version has failed since, before it deletes them.
+
+2. **Once this version runs again**, put back the jobs the older version deleted, and drop
+   the copy:
+
+   ```sql
+   INSERT INTO jobs SELECT * FROM refund_jobs_saved WHERE 1 = 1 ON CONFLICT DO NOTHING;
+
+   DROP TABLE refund_jobs_saved;
+   ```
+
+3. **Count the jobs the older version could not run**, then requeue them, including any
+   still pending:
 
    ```sql
    SELECT COUNT(*) FROM jobs

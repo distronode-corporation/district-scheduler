@@ -136,7 +136,7 @@ Fork-authored, not yet offered upstream.
   should not be refunded, then set `REFUND_SWEEP_ENABLED=true` and restart to have the
   worker queue them. A booking cancelled through the app still gets its refund job at
   once, whatever the flag says (#124).
-- **Rolling back past this version takes two extra steps.** An older worker does not know
+- **Rolling back past this version takes a few extra steps.** An older worker does not know
   `stripe.refund` jobs: it fails them without calling Stripe, and deletes failed ones after
   30 days. Save them before you roll back and requeue them afterwards, as described in
   DEPLOY.md section 12 (#124).
