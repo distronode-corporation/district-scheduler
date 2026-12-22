@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/calnode/calnode/internal/handler"
 	"github.com/calnode/calnode/internal/uid"
@@ -38,6 +39,19 @@ func postBooking(t *testing.T, h *handler.Handler, slug, startAt, name, email st
 	return rec
 }
 
+// wallClockSlots puts the test on the wall clock and returns slot start times a month from
+// now. A test of the active-booking cap needs it: the booking service counts a booking as
+// active while it has not ended by the wall clock, and TestMain pins validateBookingTime's
+// clock, so a fixed date stops counting as active once it passes (#119).
+func wallClockSlots(t *testing.T) (at func(day, hour int) string) {
+	t.Helper()
+	t.Cleanup(handler.UseRealBookingClock())
+	start := time.Now().UTC().AddDate(0, 0, 30).Truncate(24 * time.Hour)
+	return func(day, hour int) string {
+		return start.AddDate(0, 0, day).Add(time.Duration(hour) * time.Hour).Format(time.RFC3339)
+	}
+}
+
 // TestCreateBooking_maxActiveBookingsLimit verifies the per-invitee active-booking
 // cap: with max_active_bookings=1 a single email may hold only one upcoming booking,
 // the limit is keyed by email (case-insensitively) and scoped per invitee.
@@ -47,11 +61,8 @@ func TestCreateBooking_maxActiveBookingsLimit(t *testing.T) {
 
 	// Distinct, non-overlapping future slots so the double-booking guard (409)
 	// never fires — any rejection here must come from the active-booking cap (422).
-	const (
-		slot1 = "2027-03-01T10:00:00Z"
-		slot2 = "2027-03-01T12:00:00Z"
-		slot3 = "2027-03-01T14:00:00Z"
-	)
+	at := wallClockSlots(t)
+	slot1, slot2, slot3 := at(0, 10), at(0, 12), at(0, 14)
 
 	// First booking for Alice succeeds.
 	if rec := postBooking(t, h, slug, slot1, "Alice", "alice@example.com"); rec.Code != http.StatusCreated {
