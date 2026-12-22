@@ -4,10 +4,14 @@ name: CI
 # push to district (and main) and on PRs. The Go binary go:embeds frontend/build, so the frontend is built first
 # (otherwise `go build` fails on the missing embed dir). modernc SQLite is pure-Go → no CGO/C
 # toolchain needed.
+# `merge_group` runs the jobs in the merge queue too: `check` and `postgres` are required
+# checks on `district`, so a queued pull request waits for them on the merged result.
 on:
   push:
     branches: [main, district]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 # Least privilege: both jobs only check out, build and test. Declaring it at the top
 # level means a job added later starts read-only rather than inheriting the

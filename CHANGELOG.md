@@ -73,17 +73,22 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
-### Email invite text
+### Merge queue and code scanning
 
-Fork-authored, open upstream as [#337]; fork-only until it merges.
+Fork-only.
 
-- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
-  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
-  multi-octet UTF-8 character in an event type name, host name, location or translated
-  string, which a strict client shows as replacement characters or refuses. A fold now
-  moves back to the start of the character (RFC 5545 section 3.1).
-
-[#337]: https://github.com/Calnode/calnode/pull/337
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
 
 ### Signed release tags
 
@@ -160,6 +165,18 @@ Fork-only. Operators: the first item changes a default.
   (threat model and assurance case).
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
+
+### Email invite text
+
+Fork-authored, open upstream as [#337]; fork-only until it merges.
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+[#337]: https://github.com/Calnode/calnode/pull/337
 
 ### Upstream picks, 2026-11
 
