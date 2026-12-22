@@ -90,6 +90,17 @@ Fork-only.
   so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
   the workflow analyses it like any other. It takes over once default setup is turned off.
 
+### CalDAV event text
+
+Fork-authored.
+
+- **A long event line no longer splits an accented letter or emoji.** Lines sent to a
+  CalDAV server are folded at 75 octets, and a fold could fall inside a multi-octet UTF-8
+  character, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1) ([#118]).
+
+[#118]: https://github.com/distronode-corporation/district-scheduler/issues/118
+
 ### Signed release tags
 
 Fork-only.
@@ -154,6 +165,19 @@ Fork-authored, not yet offered upstream.
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
+### Setup
+
+Fork-authored, not yet offered upstream.
+
+- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
+  so the owner can sign in through OAuth and magic links, and an invite to the same
+  address is recognised as a duplicate. An address that is not a bare address (a display
+  name, a list, a control or invisible character) is refused with 400 (#128). An
+  instance set up before this change keeps the owner address it stored: if it has
+  capitals, lowercase that `users.email` row by hand, after removing or renaming any
+  invited account that already holds the lowercased address (an invite to the owner's
+  address created one), since the address is unique within a workspace.
+
 ### OpenSSF Best Practices, silver
 
 Fork-only. Operators: the first item changes a default.
@@ -198,6 +222,18 @@ Fork-only. Operators: the first item changes a default.
   (threat model and assurance case).
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
+
+### Email invite text
+
+Fork-authored, open upstream as [#337]; fork-only until it merges.
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+[#337]: https://github.com/Calnode/calnode/pull/337
 
 ### Upstream picks, 2026-11
 
