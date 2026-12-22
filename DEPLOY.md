@@ -558,17 +558,19 @@ The application role sees no rows and reports no error.
    The second statement lists the jobs that were not put back. Check those refunds in Stripe
    by hand: their workspace no longer exists here.
 
-3. **Count the jobs the older version could not run**, then requeue them, including any it
-   had not finished:
+3. **Count the jobs the older version could not run**, then requeue them. That includes any it
+   was interrupted in, which may have no error recorded:
 
    ```sql
    SELECT COUNT(*) FROM jobs
-   WHERE type = 'stripe.refund' AND status IN ('pending', 'running', 'failed')
-     AND last_error LIKE '%unknown job type%';
+   WHERE type = 'stripe.refund' AND status <> 'done'
+     AND (status = 'running' OR last_error LIKE '%unknown job type%'
+          OR last_error = 'max attempts exceeded after crash');
 
    UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL, locked_until = NULL
-   WHERE type = 'stripe.refund' AND status IN ('pending', 'running', 'failed')
-     AND last_error LIKE '%unknown job type%';
+   WHERE type = 'stripe.refund' AND status <> 'done'
+     AND (status = 'running' OR last_error LIKE '%unknown job type%'
+          OR last_error = 'max attempts exceeded after crash');
    ```
 
    The update must report the same number of rows as the count.
