@@ -166,6 +166,18 @@ Fork-only. Operators: the first item changes a default.
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
 
+### Email invite text
+
+Fork-authored, open upstream as [#337]; fork-only until it merges.
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+[#337]: https://github.com/Calnode/calnode/pull/337
+
 ### Upstream picks, 2026-11
 
 Nine fixes from upstream v0.11.2 to v0.14.0, taken as commits (`git cherry-pick -x`,
