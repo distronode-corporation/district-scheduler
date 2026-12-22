@@ -115,3 +115,23 @@ func TestCreateCheckoutSession(t *testing.T) {
 		t.Errorf("metadata booking_id = %q", vals.Get("metadata[booking_id]"))
 	}
 }
+
+// Only charge_already_refunded counts as a finished refund; any other refusal is an error,
+// whatever its message says.
+func TestRefund_alreadyRefunded(t *testing.T) {
+	for code, wantErr := range map[string]bool{"charge_already_refunded": false, "charge_disputed": true, "": true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":"Charge has already been refunded."}}`, code)
+		}))
+		c, err := New("sk_test_x", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetAPIBase(srv.URL)
+		if err := c.Refund(context.Background(), "pi_1", "refund:bk"); (err != nil) != wantErr {
+			t.Errorf("code %q: err = %v; want an error: %v", code, err, wantErr)
+		}
+		srv.Close()
+	}
+}

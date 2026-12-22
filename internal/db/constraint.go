@@ -83,6 +83,15 @@ func IsForeignKeyViolation(err error) bool {
 	return violates(err, pgForeignKeyViolation, sqliteForeignKeyText, sqliteConstraintForeignKey, sqliteConstraintForeignKeyKey)
 }
 
+// IsLockConflict reports whether err means PostgreSQL gave up on a row lock: a NOWAIT that
+// found the row taken (55P03, lock_not_available) or a deadlock (40P01, deadlock_detected).
+// Nothing was written, so the caller can ask for the same request again. SQLite has no row
+// locks and never matches.
+func IsLockConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
+}
+
 // violates classifies err: the driver's own error code when one is available, the
 // message only when it is not.
 //

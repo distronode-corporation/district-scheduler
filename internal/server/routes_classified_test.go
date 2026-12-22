@@ -253,6 +253,8 @@ func TestPlatformRoutesAreTheIdentityHostSet(t *testing.T) {
 		"DELETE /v1/platform/workspaces/{id}/users/{uid}/api-keys/{keyId}",
 		"POST /v1/platform/workspaces/{id}/users/{uid}/archive",
 		"PATCH /v1/platform/workspaces/{id}/webhooks",
+		// Retrying an unfinished refund, which a workspace delete is refused over.
+		"POST /v1/platform/workspaces/{id}/refunds/{bookingId}/retry",
 		// Bootstrap: creates the first user of a single-tenant instance.
 		"POST /v1/setup",
 		// OAuth login and its callbacks live on the identity host, because that is

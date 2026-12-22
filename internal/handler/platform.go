@@ -624,6 +624,10 @@ func (h *Handler) PatchWorkspace(w http.ResponseWriter, r *http.Request) {
 // cascade: the rows go, but the objects live in S3, so their keys are returned and
 // deleting them is the caller's job. Returning them AFTER the delete would mean reading a
 // table that no longer has the rows, so they are collected first.
+//
+// ⛔ Refused with 409 unfinished_refunds while a cancelled booking is still owed its
+// money: the cascade would take the booking, its payment intent and the job that retries
+// the refund, and nothing would be left to say who is owed what. See platform_refunds.go.
 func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !h.platformAuthorized(w, r) {
 		return
@@ -641,14 +645,51 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM workspaces WHERE id = ?`, id)
+	// READ COMMITTED by name: the refund check has to see what committed while the locks
+	// were being waited for, which a snapshot taken at the first statement would hide.
+	tx, err := h.db.BeginTx(r.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
+		h.logger.ErrorContext(r.Context(), "platform: delete workspace: begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockWorkspaceForDelete(r.Context(), tx, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			h.writeError(w, http.StatusNotFound, "workspace not found")
+			return
+		}
+		if db.IsLockConflict(err) {
+			h.writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "workspace_busy",
+				"message": "A booking in this workspace is being changed. Nothing was deleted. Try again.",
+			})
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "platform: delete workspace: lock", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	owed, refunds, err := unfinishedRefunds(r.Context(), tx, id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "platform: delete workspace: unfinished refunds", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if owed > 0 {
+		h.logger.WarnContext(r.Context(), "platform: workspace delete refused: unfinished refunds",
+			"workspace_id", id, "refunds", owed)
+		h.writeUnfinishedRefunds(w, owed, refunds)
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM workspaces WHERE id = ?`, id); err != nil {
 		h.logger.ErrorContext(r.Context(), "platform: delete workspace", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		h.writeError(w, http.StatusNotFound, "workspace not found")
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "platform: delete workspace: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 

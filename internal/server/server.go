@@ -421,6 +421,8 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, logger *slog.Logger
 	mux.HandleFunc("DELETE /v1/platform/workspaces/{id}/users/{uid}/api-keys/{keyId}", h.Platform((*H).DeleteWorkspaceUserAPIKey))
 	mux.HandleFunc("POST /v1/platform/workspaces/{id}/users/{uid}/archive", h.Platform((*H).ArchiveWorkspaceUser))
 	mux.HandleFunc("PATCH /v1/platform/workspaces/{id}/webhooks", h.Platform((*H).MarkWorkspaceWebhooksManaged))
+	// Queues again a refund that will not finish by itself, over which DELETE above is refused.
+	mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/retry", h.Platform((*H).RetryRefund))
 
 	// Bootstrap — public, once-only
 	mux.HandleFunc("POST /v1/setup", h.Platform((*H).Setup))
