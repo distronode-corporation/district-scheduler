@@ -73,18 +73,22 @@ Entries below are a mixture, and which is which decides where a patch should go:
 [#56]: https://github.com/Calnode/calnode/pull/56
 [#57]: https://github.com/Calnode/calnode/pull/57
 
-### Setup
+### Merge queue and code scanning
 
-Fork-authored, not yet offered upstream.
+Fork-only.
 
-- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
-  so the owner can sign in through OAuth and magic links, and an invite to the same
-  address is recognised as a duplicate. An address that is not a bare address (a display
-  name, a list, a control or invisible character) is refused with 400 (#128). An
-  instance set up before this change keeps the owner address it stored: if it has
-  capitals, lowercase that `users.email` row by hand, after removing or renaming any
-  invited account that already holds the lowercased address (an invite to the owner's
-  address created one), since the address is unique within a workspace.
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
 
 ### Signed release tags
 
@@ -116,6 +120,19 @@ Fork-only.
   development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
+
+### Setup
+
+Fork-authored, not yet offered upstream.
+
+- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
+  so the owner can sign in through OAuth and magic links, and an invite to the same
+  address is recognised as a duplicate. An address that is not a bare address (a display
+  name, a list, a control or invisible character) is refused with 400 (#128). An
+  instance set up before this change keeps the owner address it stored: if it has
+  capitals, lowercase that `users.email` row by hand, after removing or renaming any
+  invited account that already holds the lowercased address (an invite to the owner's
+  address created one), since the address is unique within a workspace.
 
 ### OpenSSF Best Practices, silver
 
