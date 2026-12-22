@@ -332,6 +332,35 @@ func TestRefundBookingPayment_outOfTimeDuringTheCallGivesTheClaimBack(t *testing
 	}
 }
 
+// TestCancelSideEffects_aSlowRefundLeavesTimeForTheRest: Stripe does not answer in time. The
+// host and the attendee are told about the cancellation all the same.
+func TestCancelSideEffects_aSlowRefundLeavesTimeForTheRest(t *testing.T) {
+	was := cancelRefundTimeout
+	cancelRefundTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { cancelRefundTimeout = was })
+	f := newHostMailFixture(t)
+	if _, err := f.h.db.Exec(`UPDATE bookings SET payment_status='paid', stripe_payment_intent_id='pi_slow' WHERE id = ?`, f.b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.bookingSvc.CancelByID(context.Background(), f.b.ID, "conflict"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.h.bookingSvc.Get(context.Background(), f.b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refundTestClient(t, f.h, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	})
+	f.h.cancelSideEffects(*b)
+	for _, to := range []string{bookingHostEmail, bookerEmail} {
+		if f.cap.find(to) == nil {
+			t.Errorf("no cancellation email to %s; sent to: %v", to, f.cap.recipients())
+		}
+	}
+}
+
 // TestCancelSideEffects_refundsWhenTheMailDataCannotBeLoaded: the host is unknown, so no
 // cancellation mail can be built. The payment is refunded all the same.
 func TestCancelSideEffects_refundsWhenTheMailDataCannotBeLoaded(t *testing.T) {

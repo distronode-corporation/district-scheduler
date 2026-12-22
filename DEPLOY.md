@@ -62,7 +62,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `BASE_URL` | **yes (prod)** | `http://localhost:3000` | Identity host — admin UI, OAuth callbacks, invite links. **Must include the scheme** (`https://booking.example.com`). The `https://` prefix flips the app into production mode (secure cookies, encryption-key enforcement). |
 | `PUBLIC_BASE_URL` | no | = `BASE_URL` | Booker-facing host for booking links/emails, if different from the identity host. |
 | `DATABASE_URL` | no | `sqlite://./data/calnode.db` | Point at the persistent volume, e.g. `sqlite:///data/calnode.db`. A `postgres://user:pass@host:5432/dbname` URL selects PostgreSQL instead; anything else is SQLite. In multi-tenant mode this is the **application** role. |
-| `REFUND_SWEEP_ENABLED` | no | off | Lets the worker queue a `stripe.refund` job for a cancelled booking changed in the last 7 days that is still `paid` or `refunding` with no such job (a refund the cancel path claimed but never queued). Off, it queues nothing and logs each such booking, once while it stays due and again after a restart, as `worker: refund due (report only)` with `booking_id`, `workspace`, `amount_paid_cents`, `currency` and `updated_at` (the booking's last change). Review that list before turning it on, from the logs or with `SELECT b.id, b.workspace_id, b.amount_paid_cents, b.amount_paid_currency, b.updated_at FROM bookings b WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding') AND COALESCE(b.stripe_payment_intent_id, '') <> '' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' \|\| b.id)` (the worker looks back 7 days; the query does not), then set `true` and restart. A booking cancelled through the app or API queues its own refund job at once either way. ⚠️ Parsed as a Go boolean, so use `1` or `true`: anything `strconv.ParseBool` cannot read means **off**. |
+| `REFUND_SWEEP_ENABLED` | no | off | Lets the worker queue a `stripe.refund` job for a cancelled booking changed in the last 7 days that is still `paid` or `refunding` with no such job (a refund the cancel path claimed but never queued). Off, it queues nothing and logs each such booking, once while it stays due and again after a restart, as `worker: refund due (report only)` with `booking_id`, `workspace`, `amount_paid_cents`, `currency` and `updated_at` (the booking's last change). Review that list before turning it on, from the logs or with `SELECT b.id, b.workspace_id, b.amount_paid_cents, b.amount_paid_currency, b.updated_at FROM bookings b WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding') AND COALESCE(b.stripe_payment_intent_id, '') <> '' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' \|\| b.id)` (the worker looks back 7 days; the query does not; in multi-tenant mode run it as the platform role, `DATABASE_ADMIN_URL`, because the application role sees no rows and reports no error), then set `true` and restart. A booking cancelled through the app or API queues its own refund job at once either way. ⚠️ Parsed as a Go boolean, so use `1` or `true`: anything `strconv.ParseBool` cannot read means **off**. |
 | `MULTI_TENANT` | no | off | Turns on multi-tenant mode: one process, many isolated workspaces, PostgreSQL row-level security as the boundary. ⚠️ Parsed as a Go boolean, so use `1` or `true`: a value `strconv.ParseBool` cannot read falls back to **off**, silently. Everything this mode adds is in §11. |
 | `DATABASE_ADMIN_URL` | **multi-tenant: yes** | — | The **platform** role's DSN: schema owner, `BYPASSRLS`, used for migrations, RLS setup, the worker's cross-tenant claim loop and the platform API. ⛔ Must be a different role from `DATABASE_URL`, and startup refuses them being the same: one role means the policies are inert against the application and nothing appears broken. |
 | `DB_MAX_OPEN_CONNS` | no | `10` | **PostgreSQL only.** Size of the connection pool. It has to fit inside the server's own `max_connections`, shared with every other client — raise it for a busy instance on a well-sized server, lower it behind PgBouncer or on a shared one. Must be a positive integer; anything else is ignored (with a warning) and the default stands. **Ignored on SQLite, which is always 1**: the single connection is what serialises write transactions, not a tuning choice. |
@@ -543,26 +543,35 @@ The application role sees no rows and reports no error.
    While the older version runs, repeat the `INSERT` at least every two weeks. It adds the
    refund jobs that version has failed since, before it deletes them.
 
-2. **Once this version runs again**, put back the jobs the older version deleted, and drop
-   the copy:
+2. **Stop the application before you start this version again**, and run steps 2 and 3 while
+   it is stopped. A running worker could use up a job's last attempt before step 3 resets it.
+   Put back the jobs the older version deleted, except those of a workspace deleted since:
 
    ```sql
-   INSERT INTO jobs SELECT * FROM refund_jobs_saved WHERE 1 = 1 ON CONFLICT DO NOTHING;
+   INSERT INTO jobs SELECT * FROM refund_jobs_saved
+   WHERE workspace_id IN (SELECT id FROM workspaces) ON CONFLICT DO NOTHING;
 
-   DROP TABLE refund_jobs_saved;
+   SELECT id, workspace_id, payload FROM refund_jobs_saved
+   WHERE id NOT IN (SELECT id FROM jobs);
    ```
 
-3. **Count the jobs the older version could not run**, then requeue them, including any
-   still pending:
+   The second statement lists the jobs that were not put back. Check those refunds in Stripe
+   by hand: their workspace no longer exists here.
+
+3. **Count the jobs the older version could not run**, then requeue them, including any it
+   had not finished:
 
    ```sql
    SELECT COUNT(*) FROM jobs
-   WHERE type = 'stripe.refund' AND status IN ('pending', 'failed')
+   WHERE type = 'stripe.refund' AND status IN ('pending', 'running', 'failed')
      AND last_error LIKE '%unknown job type%';
 
-   UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL
-   WHERE type = 'stripe.refund' AND status IN ('pending', 'failed')
+   UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL, locked_until = NULL
+   WHERE type = 'stripe.refund' AND status IN ('pending', 'running', 'failed')
      AND last_error LIKE '%unknown job type%';
    ```
 
    The update must report the same number of rows as the count.
+
+4. **Start this version.** Once the refund jobs are done and you have dealt with the ones
+   listed in step 2, remove the copy with `DROP TABLE refund_jobs_saved;`.
