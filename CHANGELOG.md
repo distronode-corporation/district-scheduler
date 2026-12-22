@@ -121,6 +121,19 @@ Fork-only.
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
+### Setup
+
+Fork-authored, not yet offered upstream.
+
+- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
+  so the owner can sign in through OAuth and magic links, and an invite to the same
+  address is recognised as a duplicate. An address that is not a bare address (a display
+  name, a list, a control or invisible character) is refused with 400 (#128). An
+  instance set up before this change keeps the owner address it stored: if it has
+  capitals, lowercase that `users.email` row by hand, after removing or renaming any
+  invited account that already holds the lowercased address (an invite to the owner's
+  address created one), since the address is unique within a workspace.
+
 ### OpenSSF Best Practices, silver
 
 Fork-only. Operators: the first item changes a default.
