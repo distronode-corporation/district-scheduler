@@ -114,6 +114,15 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Any return below without a new client may follow a saved change, so the old client goes:
+	// the next payment or refund then loads what is stored.
+	reloaded := false
+	defer func() {
+		if !reloaded {
+			h.stripeCache.invalidate(h.cacheKey())
+		}
+	}()
+
 	// Update publishable key (plain — it's a public value) when provided.
 	if req.PublishableKey != nil {
 		if _, err := h.db.ExecContext(r.Context(),
@@ -163,12 +172,14 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg == nil {
 		h.SetStripe(nil)
+		reloaded = true
 	} else if sc, err := stripe.New(cfg.SecretKey, cfg.PublishableKey, cfg.WebhookSecret); err != nil {
 		h.logger.ErrorContext(r.Context(), "stripe settings: init client", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "failed to initialize Stripe client")
 		return
 	} else {
 		h.SetStripe(sc)
+		reloaded = true
 		h.logger.Info("stripe settings: credentials updated and client hot-reloaded")
 	}
 

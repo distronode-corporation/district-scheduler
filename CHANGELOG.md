@@ -121,7 +121,9 @@ Fork-authored, not yet offered upstream.
   failed or interrupted refund is retried instead of only logged. A refund Stripe still
   refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
   last error, and the booking stays at `payment_status = 'paid'` for an operator. That
-  failed job is kept, not purged after 30 days like other finished jobs. The
+  failed job is kept, not purged after 30 days like other finished jobs. A refund goes
+  through the Stripe account configured when it runs, so let queued refunds finish before
+  you change that account or turn payments off. The
   worker also looks for any cancelled booking changed in the last 7 days that is still
   paid or refunding with no `stripe.refund` job; migration 00079 adds the partial index
   that lookup uses (#124).
@@ -141,8 +143,8 @@ Fork-authored, not yet offered upstream.
   a job's attempts without calling Stripe, with `worker: unknown job type` as the error, and
   then marks it failed. Once this version runs again, requeue those jobs, including any still
   pending: `UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL WHERE type =
-  'stripe.refund' AND status IN ('pending', 'failed') AND last_error LIKE '%unknown job
-  type%'`. In multi-tenant mode run both as the platform role (`DATABASE_ADMIN_URL`): the
+  'stripe.refund' AND status IN ('pending', 'failed') AND last_error LIKE
+  '%unknown job type%'`. In multi-tenant mode run both as the platform role (`DATABASE_ADMIN_URL`): the
   application role sees no rows and reports no error. Compare the number of rows the update
   reports with a `SELECT COUNT(*)` on the same condition (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
@@ -150,7 +152,8 @@ Fork-authored, not yet offered upstream.
   refunded (#125).
 - **A payment is no longer lost to a database error.** When a completed payment could not
   be recorded, the webhook still answered 200, so Stripe never sent it again. It now answers
-  500 and Stripe retries. A database error while reading the Stripe settings no longer turns
+  500 and Stripe retries. A payment for a released hold is saved together with its refund
+  job, so neither is kept without the other. A database error while reading the Stripe settings no longer turns
   payments off until a restart, and one refund attempt is limited to 15 seconds.
 
 ### Admin app on SvelteKit 3

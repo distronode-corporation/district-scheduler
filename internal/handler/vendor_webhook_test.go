@@ -259,7 +259,10 @@ func TestVendorWebhook_stripeResolvesTheOwningWorkspace(t *testing.T) {
 		{"unknown booking", "", "nobody", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok := handler.StripeEventWorkspaceForTest(h, c.session, c.metaBooking)
+			got, ok, err := handler.StripeEventWorkspaceForTest(h, c.session, c.metaBooking)
+			if err != nil {
+				t.Fatalf("lookup failed: %v", err)
+			}
 			if ok != c.found {
 				t.Fatalf("resolved = %v; want %v", ok, c.found)
 			}

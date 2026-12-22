@@ -69,6 +69,9 @@ func TestStripeWebhook_unrecordedPaymentIsRedelivered(t *testing.T) {
 		{"released hold", "cancelled",
 			`ALTER TABLE bookings RENAME COLUMN updated_at TO updated_at_unavailable`,
 			`ALTER TABLE bookings RENAME COLUMN updated_at_unavailable TO updated_at`, "refunded"},
+		{"released hold, refund job not queued", "cancelled",
+			`ALTER TABLE jobs RENAME TO jobs_unavailable`,
+			`ALTER TABLE jobs_unavailable RENAME TO jobs`, "refunded"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

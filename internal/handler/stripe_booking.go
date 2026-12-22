@@ -183,12 +183,18 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 // refundReleasedHold handles a payment that completed for a hold already
 // released (the worker's backstop sweep, or a cancel, ran before the webhook
 // arrived). The slot may belong to someone else by now, so the booking stays
-// cancelled: the payment is recorded and refunded. The conditional UPDATE makes a
-// redelivered webhook a no-op. updated_at moves with it: if the refund's job is then
-// never queued, that is what brings an old booking into the worker's 7-day backstop.
-// Like confirmPaidBooking it returns an error only when the payment was not recorded.
+// cancelled: the payment is recorded and refunded. The payment and its refund job are
+// saved in one transaction: with neither saved, the error returned makes Stripe deliver
+// the event again, and once both are, the conditional UPDATE makes a redelivery a no-op.
+// updated_at moves with it, which brings an old booking into the worker's 7-day backstop.
 func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) error {
-	res, err := h.db.ExecContext(ctx,
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: begin", "error", err, "booking_id", bookingID)
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	res, err := tx.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
 		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
 		 WHERE id = ? AND status = 'cancelled' AND payment_status = 'pending'`,
@@ -204,6 +210,14 @@ func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentInte
 	}
 	if n == 0 {
 		return nil
+	}
+	if err := enqueueRefundJob(ctx, tx, bookingID); err != nil {
+		h.logger.ErrorContext(ctx, "stripe: queue refund for released hold", "error", err, "booking_id", bookingID)
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: commit", "error", err, "booking_id", bookingID)
+		return err
 	}
 	h.logger.WarnContext(ctx, "stripe: payment arrived for a released hold; refunding", "booking_id", bookingID)
 	h.refundBookingPayment(ctx, bookingID)

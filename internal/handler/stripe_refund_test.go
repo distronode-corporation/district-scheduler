@@ -403,8 +403,8 @@ func TestRefundBookingPayment_refundedEvenIfTheJobRevertedTheClaim(t *testing.T)
 }
 
 // TestRefundReleasedHold_movesTheChangeTime: a payment for a hold released long ago
-// is recorded with a new change time, so if its refund job cannot be queued the
-// worker's backstop, which looks at the last 7 days, still finds the booking.
+// is recorded with a new change time, so the worker's backstop, which looks at the
+// last 7 days, covers the booking too.
 func TestRefundReleasedHold_movesTheChangeTime(t *testing.T) {
 	h, database, _ := newRefundTestSetup(t)
 	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
@@ -413,14 +413,12 @@ func TestRefundReleasedHold_movesTheChangeTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
-		t.Error("Stripe called with no retry queued")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	// The queue is unwritable, so the payment is recorded and its refund is not queued.
-	if _, err := database.Exec(`ALTER TABLE jobs RENAME TO jobs_unavailable`); err != nil {
+	// Stripe refuses for now, so the payment stays recorded as paid with its refund queued.
+	if err := h.confirmPaidBooking(context.Background(), "b-pay", "pi_late", 4200, "cad"); err != nil {
 		t.Fatal(err)
 	}
-	h.confirmPaidBooking(context.Background(), "b-pay", "pi_late", 4200, "cad")
 	if got := paymentStatusOf(t, database); got != "paid" {
 		t.Fatalf("payment_status = %q; want paid", got)
 	}
