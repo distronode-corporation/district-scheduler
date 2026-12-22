@@ -364,6 +364,75 @@ func TestRefundBookingPayment_noRetryQueuedNoStripeCall(t *testing.T) {
 	}
 }
 
+// revertClaim puts b-pay's refund claim back to paid, as an attempt Stripe refused
+// does, and reports whether it did. It runs on the test server's goroutine.
+func revertClaim(t *testing.T, database *db.DB) bool {
+	t.Helper()
+	res, err := database.Exec(`UPDATE bookings SET payment_status='paid' WHERE id='b-pay' AND payment_status='refunding'`)
+	if err != nil {
+		t.Errorf("revert the claim: %v", err)
+		return false
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Errorf("revert the claim: %d rows, err %v; want 1", n, err)
+		return false
+	}
+	return true
+}
+
+// TestRefundBookingPayment_refundedEvenIfTheJobRevertedTheClaim is the same overlap
+// the other way round: the job is refused and reverts the row while the inline
+// attempt's own call succeeds.
+func TestRefundBookingPayment_refundedEvenIfTheJobRevertedTheClaim(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled' WHERE id='b-pay'`); err != nil {
+		t.Fatal(err)
+	}
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		if !revertClaim(t, database) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+	})
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if got := paymentStatusOf(t, database); got != "refunded" {
+		t.Fatalf("payment_status = %q after Stripe refunded; want refunded", got)
+	}
+}
+
+// TestRefundReleasedHold_movesTheChangeTime: a payment for a hold released long ago
+// is recorded with a new change time, so if its refund job cannot be queued the
+// worker's backstop, which looks at the last 7 days, still finds the booking.
+func TestRefundReleasedHold_movesTheChangeTime(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := database.Exec(`UPDATE bookings SET status='cancelled', payment_status='pending',
+		stripe_payment_intent_id='', created_at=?, updated_at=? WHERE id='b-pay'`, old, old); err != nil {
+		t.Fatal(err)
+	}
+	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("Stripe called with no retry queued")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	// The queue is unwritable, so the payment is recorded and its refund is not queued.
+	if _, err := database.Exec(`ALTER TABLE jobs RENAME TO jobs_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	h.confirmPaidBooking(context.Background(), "b-pay", "pi_late", 4200, "cad")
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Fatalf("payment_status = %q; want paid", got)
+	}
+	var changed string
+	if err := database.QueryRow(`SELECT updated_at FROM bookings WHERE id='b-pay'`).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	if since := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339); changed <= since {
+		t.Fatalf("updated_at = %q; want it moved to now, inside the backstop's window", changed)
+	}
+}
+
 // TestJobStripeRefund_refundedEvenIfAnInlineAttemptRevertedTheClaim: an inline
 // refund overlapping the job gets Stripe's refusal for the concurrent same-key
 // request and reverts the row to paid while the job's own call succeeds. The row
@@ -375,7 +444,10 @@ func TestJobStripeRefund_refundedEvenIfAnInlineAttemptRevertedTheClaim(t *testin
 	}
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
 		// The overlapping inline attempt reverts its claim during the job's call.
-		_, _ = database.Exec(`UPDATE bookings SET payment_status='paid' WHERE id='b-pay'`)
+		if !revertClaim(t, database) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"re_test"}`))
 	})

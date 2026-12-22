@@ -267,10 +267,13 @@ func (w *Worker) Poll(ctx context.Context) {
 	// Purge terminal jobs older than 30 days. Every booking creates webhook +
 	// reminder rows; without this the table (and its Litestream-replicated copy)
 	// grows for the life of the instance. finished_at is set on every
-	// done/failed transition below, so only completed work is swept.
+	// done/failed transition below, so only completed work is swept. A failed
+	// stripe.refund job is kept: it is the record of a refund an operator still has to
+	// settle, and without it the refund backstop below could queue the booking again.
 	jobCutoff := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	if _, err := w.db.ExecContext(ctx,
-		`DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at IS NOT NULL AND finished_at < ?`, jobCutoff); err != nil {
+		`DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at IS NOT NULL AND finished_at < ?
+		   AND NOT (type = 'stripe.refund' AND status = 'failed')`, jobCutoff); err != nil {
 		w.logger.Error("worker: purge old jobs", "error", err)
 	}
 	// Backstop for the Stripe checkout.session.expired webhook: release any payment hold

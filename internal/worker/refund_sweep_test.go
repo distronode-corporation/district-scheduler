@@ -290,3 +290,42 @@ func TestWorker_refundSweepReportsOnlyByDefault(t *testing.T) {
 		t.Fatalf("bk-stuck reported %d times; want 1 (it stayed due)", n)
 	}
 }
+
+// TestWorker_keepsAFailedRefundJob: the 30-day purge drops finished jobs, but not a
+// refund that ran out of attempts, which an operator still has to settle.
+func TestWorker_keepsAFailedRefundJob(t *testing.T) {
+	database, svc := setup(t)
+	ctx := context.Background()
+	old := time.Now().UTC().Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)
+	for _, j := range []struct{ id, typ, status string }{
+		{"stripe.refund:bk-failed", "stripe.refund", "failed"},
+		{"stripe.refund:bk-done", "stripe.refund", "done"},
+		{"other-failed", "webhook.deliver", "failed"},
+	} {
+		if _, err := database.ExecContext(ctx, `
+			INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts, finished_at)
+			VALUES (?, ?, '{}', ?, ?, 10, 10, ?)`, j.id, j.typ, old, j.status, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker.New(database, svc, slog.Default()).Poll(ctx)
+	rows, err := database.QueryContext(ctx, `SELECT id FROM jobs ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0] != "stripe.refund:bk-failed" {
+		t.Fatalf("jobs left = %v; want only stripe.refund:bk-failed", left)
+	}
+}

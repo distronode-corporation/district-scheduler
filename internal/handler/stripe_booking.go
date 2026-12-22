@@ -163,13 +163,14 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 // released (the worker's backstop sweep, or a cancel, ran before the webhook
 // arrived). The slot may belong to someone else by now, so the booking stays
 // cancelled: the payment is recorded and refunded. The conditional UPDATE makes a
-// redelivered webhook a no-op.
+// redelivered webhook a no-op. updated_at moves with it: if the refund's job is then
+// never queued, that is what brings an old booking into the worker's 7-day backstop.
 func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) {
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?
+		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
 		 WHERE id = ? AND status = 'cancelled' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, bookingID)
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: record payment for released hold", "error", err, "booking_id", bookingID)
 		return
@@ -279,9 +280,11 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 			 WHERE id = ? AND payment_status = 'refunding'`, bookingID)
 		return
 	}
+	// Stripe has the refund, so the row is refunded even if an overlapping job was
+	// refused under the same key and reverted the claim to paid (as in JobStripeRefund).
 	if _, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'refunded'
-		 WHERE id = ? AND payment_status = 'refunding'`, bookingID); err != nil {
+		 WHERE id = ? AND payment_status IN ('paid', 'refunding')`, bookingID); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark refunded", "error", err, "booking_id", bookingID)
 	}
 }

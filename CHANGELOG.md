@@ -109,7 +109,8 @@ Fork-authored, not yet offered upstream.
   and before the Stripe call, under the same `refund:<booking id>` idempotency key, so a
   failed or interrupted refund is retried instead of only logged. A refund Stripe still
   refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
-  last error, and the booking stays at `payment_status = 'paid'` for an operator. The
+  last error, and the booking stays at `payment_status = 'paid'` for an operator. That
+  failed job is kept, not purged after 30 days like other finished jobs. The
   worker also looks for any cancelled booking changed in the last 7 days that is still
   paid or refunding with no `stripe.refund` job; migration 00079 adds the partial index
   that lookup uses (#124).
@@ -122,6 +123,12 @@ Fork-authored, not yet offered upstream.
   should not be refunded, then set `REFUND_SWEEP_ENABLED=true` and restart to have the
   worker queue them. A booking cancelled through the app still gets its refund job at
   once, whatever the flag says (#124).
+- **Rolling back past this version: check refund jobs afterwards.** An older worker does
+  not know `stripe.refund`, so it uses up a pending job's attempts without calling Stripe
+  and marks it failed with `worker: unknown job type`. Once this version runs again,
+  requeue those (Stripe was never called for them by that worker): `UPDATE jobs SET
+  status = 'pending', attempts = 0, finished_at = NULL WHERE type = 'stripe.refund' AND
+  status = 'failed' AND last_error LIKE '%unknown job type%'` (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).
