@@ -14,6 +14,11 @@ on:
   # looks for a scanner running on PRs, and a vulnerability or leaked secret is
   # cheaper to catch before the merge than on the push after it.
   pull_request:
+  # The claims guard is a required check on `district`, so it runs in the merge queue too.
+  # Scorecard and the SBOM do not: they describe the branch, and a queue entry's temporary
+  # ref is not it.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '20 6 * * 1' # weekly, Monday — catches newly-disclosed CVEs even with no code changes
   workflow_dispatch:
@@ -24,16 +29,17 @@ permissions:
   contents: read
 
 # One run per ref; a newer push supersedes an older PR run, but a push or scheduled run
-# on the default branch is left to finish so the published Scorecard result is complete.
+# on the default branch is left to finish so the published Scorecard result is complete. A
+# merge-queue run cancels like a pull request run: a re-queued entry reuses its queue ref.
 concurrency:
   group: audit-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   scorecard:
     name: OpenSSF Scorecard
-    # scorecard-action documents `pull_request` as experimental, and this job publishes results and needs id-token: write, neither of which means anything on a PR.
-    if: github.event_name != 'pull_request'
+    # scorecard-action documents `pull_request` as experimental, and this job publishes results and needs id-token: write, neither of which means anything on a PR or in the merge queue.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -63,7 +69,7 @@ jobs:
   sbom:
     name: SBOM (syft)
     # An SBOM published per pull request is noise; the one that matters is the one for what is on the branch.
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

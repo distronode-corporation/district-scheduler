@@ -1,0 +1,82 @@
+name: CodeQL
+
+# Code scanning in ADVANCED setup, replacing GitHub's default setup with the same three
+# languages and the same build modes: `actions` (these workflow files) and
+# `javascript-typescript` (the admin app, the booking pages' scripts and the embed widget)
+# with `build-mode: none`, and `go` with `autobuild`, as default setup ran it. The query
+# suite is `security-extended`, a superset of default setup's `default` suite.
+#
+# Why not default setup: it does not analyse a pull request from a fork, so the
+# `district` ruleset's code scanning rule waits for CodeQL results that never come and
+# the pull request cannot be merged. A workflow in the repository runs on every pull
+# request, fork or not, and in the merge queue. The job names are the ones default setup
+# used, `Analyze (<language>)`, and so are the categories, `/language:<language>`, so the
+# alert history carries on.
+#
+# `autobuild` is CodeQL's own build detection for Go, so this job builds project code the
+# way default setup did; `none` reads the source without a build.
+#
+# The `!github.event.repository.private` guard matters only if the repository is ever
+# private again: code scanning is not available to a private repository on the free plan,
+# so the upload would fail. `schedule` carries `repository` in its payload too, so the
+# weekly run is guarded the same way.
+on:
+  push:
+    branches: [district]
+  pull_request:
+    branches: [district]
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    # Weekly, so new queries in a CodeQL release reach code that has not changed.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+# Nothing at the top level; the job below asks for exactly what it uses.
+permissions: {}
+
+# Per ref and per trigger. Pull requests and merge-queue runs cancel in flight: a superseded
+# PR analysis is waste, a superseded push or weekly analysis is the record for that commit.
+# A re-queued entry reuses its queue ref, so without this its new run waits behind the dead
+# run of the removed entry.
+concurrency:
+  group: codeql-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      security-events: write # upload the results
+      contents: read # check out the code
+      actions: read # read this run's workflow details
+    strategy:
+      # One language failing says nothing about the others; let each finish.
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: '/language:${{ matrix.language }}'
