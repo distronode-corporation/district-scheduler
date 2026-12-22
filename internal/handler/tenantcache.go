@@ -20,10 +20,13 @@ type tenantCache[T any] struct {
 	mu      sync.RWMutex
 	entries map[string]T
 	present map[string]bool
+	// drops counts the invalidations of each key, so a build that began before one is not
+	// stored after it.
+	drops map[string]uint64
 }
 
 func newTenantCache[T any]() *tenantCache[T] {
-	return &tenantCache[T]{entries: map[string]T{}, present: map[string]bool{}}
+	return &tenantCache[T]{entries: map[string]T{}, present: map[string]bool{}, drops: map[string]uint64{}}
 }
 
 // get returns the cached value for key, building it with build if absent.
@@ -41,7 +44,8 @@ func (c *tenantCache[T]) get(key string, build func() T) T {
 
 // getOrErr is get for a builder that can fail. A failed build is returned and not
 // stored, so the next call tries again; a nil value with no error is stored like any
-// other.
+// other. A value built while its key was invalidated may be from before the change, so it
+// serves this call only.
 func (c *tenantCache[T]) getOrErr(key string, build func() (T, error)) (T, error) {
 	c.mu.RLock()
 	if c.present[key] {
@@ -49,6 +53,7 @@ func (c *tenantCache[T]) getOrErr(key string, build func() (T, error)) (T, error
 		c.mu.RUnlock()
 		return v, nil
 	}
+	drops := c.drops[key]
 	c.mu.RUnlock()
 
 	built, err := build()
@@ -58,7 +63,7 @@ func (c *tenantCache[T]) getOrErr(key string, build func() (T, error)) (T, error
 	if c.present[key] {
 		return c.entries[key], nil // another goroutine got there first; keep one
 	}
-	if err != nil {
+	if err != nil || c.drops[key] != drops {
 		return built, err
 	}
 	c.entries[key] = built
@@ -82,6 +87,7 @@ func (c *tenantCache[T]) invalidate(key string) {
 	defer c.mu.Unlock()
 	delete(c.entries, key)
 	delete(c.present, key)
+	c.drops[key]++
 }
 
 // size reports how many workspaces have a cached value. For tests.

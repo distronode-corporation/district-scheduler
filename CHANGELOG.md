@@ -136,17 +136,10 @@ Fork-authored, not yet offered upstream.
   should not be refunded, then set `REFUND_SWEEP_ENABLED=true` and restart to have the
   worker queue them. A booking cancelled through the app still gets its refund job at
   once, whatever the flag says (#124).
-- **Rolling back past this version: save the failed refund jobs first, then check them
-  afterwards.** An older worker deletes finished jobs after 30 days, failed `stripe.refund`
-  jobs included, so export those rows before you roll back: `SELECT * FROM jobs WHERE type =
-  'stripe.refund' AND status = 'failed'`. It also does not know `stripe.refund`, so it uses up
-  a job's attempts without calling Stripe, with `worker: unknown job type` as the error, and
-  then marks it failed. Once this version runs again, requeue those jobs, including any still
-  pending: `UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL WHERE type =
-  'stripe.refund' AND status IN ('pending', 'failed') AND last_error LIKE
-  '%unknown job type%'`. In multi-tenant mode run both as the platform role (`DATABASE_ADMIN_URL`): the
-  application role sees no rows and reports no error. Compare the number of rows the update
-  reports with a `SELECT COUNT(*)` on the same condition (#124).
+- **Rolling back past this version takes two extra steps.** An older worker does not know
+  `stripe.refund` jobs: it fails them without calling Stripe, and deletes failed ones after
+  30 days. Save them before you roll back and requeue them afterwards, as described in
+  DEPLOY.md section 12 (#124).
 - **A payment that completes after its hold was released is refunded, not confirmed.**
   The booking stays cancelled, no confirmation is sent, and the payment is recorded and
   refunded (#125).

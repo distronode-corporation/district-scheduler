@@ -248,6 +248,21 @@ func TestTenantCache_concurrentWorkspaces(t *testing.T) {
 
 // TestTenantCache_getBuildsOnceUnderContention pins the "first store wins"
 // behaviour that lets the builder run outside the lock.
+// A build that began before an invalidation read the old settings, so it must not be stored
+// after it: the next call builds again.
+func TestTenantCache_aBuildFromBeforeAnInvalidationIsNotStored(t *testing.T) {
+	c := newTenantCache[string]()
+	if got := c.get("acme", func() string { c.invalidate("acme"); return "old" }); got != "old" {
+		t.Fatalf("get = %q; want the value just built", got)
+	}
+	if got := c.get("acme", func() string { return "new" }); got != "new" {
+		t.Errorf("get after the invalidation = %q; want new", got)
+	}
+	if got := c.get("acme", func() string { return "again" }); got != "new" {
+		t.Errorf("get = %q; want the stored value", got)
+	}
+}
+
 func TestTenantCache_getBuildsOnceUnderContention(t *testing.T) {
 	c := newTenantCache[int]()
 	var mu sync.Mutex

@@ -520,3 +520,33 @@ this instance's secret to every other scraped pod on the cluster. Set
 Kubernetes, the cluster's pod CIDR) and those requests are served with no bearer.
 ⛔ It matches the TCP peer, so the endpoint must not be reachable through a proxy
 inside the allowed range, or every request arrives wearing that proxy's address.
+
+## 12. Rolling back past the refund jobs
+
+A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
+with `worker: unknown job type` as the error, and then marks them failed. It also deletes
+finished jobs after 30 days, failed refunds included.
+
+In multi-tenant mode, run every statement below as the platform role (`DATABASE_ADMIN_URL`).
+The application role sees no rows and reports no error.
+
+1. **Before you roll back**, save the failed refund jobs:
+
+   ```sql
+   SELECT * FROM jobs WHERE type = 'stripe.refund' AND status = 'failed';
+   ```
+
+2. **Once this version runs again**, count the jobs the older version could not run, then
+   requeue them, including any still pending:
+
+   ```sql
+   SELECT COUNT(*) FROM jobs
+   WHERE type = 'stripe.refund' AND status IN ('pending', 'failed')
+     AND last_error LIKE '%unknown job type%';
+
+   UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL
+   WHERE type = 'stripe.refund' AND status IN ('pending', 'failed')
+     AND last_error LIKE '%unknown job type%';
+   ```
+
+   The update must report the same number of rows as the count.

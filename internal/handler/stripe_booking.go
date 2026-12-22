@@ -261,7 +261,8 @@ const refundJobMaxAttempts = 10
 //
 // The booking is already cancelled when this runs, so no later cancel can retry
 // it. Before the Stripe call, a stripe.refund job is queued for the worker
-// (JobStripeRefund), in the transaction that claims the refund; it finds the row refunded and does nothing, or retries the
+// (JobStripeRefund), in the transaction that claims the refund; it finds the row refunded and
+// does nothing, or retries the
 // refund under the same idempotency key when the call failed or never finished.
 func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	var intentID string
@@ -273,14 +274,18 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if intentID == "" {
 		return
 	}
-	sc := h.getStripe()
+	sc, err := h.loadStripe(ctx)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "stripe: refund on cancel: load settings", "error", err, "booking_id", bookingID)
+	}
 	if sc == nil {
-		// Payments were switched off after this booking was paid. The job keeps
-		// trying, and fails visibly, rather than the refund vanishing unlogged.
+		// Payments were switched off after this booking was paid, or their settings could
+		// not be read now. The job keeps trying, and fails visibly, rather than the refund
+		// vanishing unlogged.
 		var paymentStatus string
 		if err := h.db.QueryRowContext(ctx,
 			`SELECT payment_status FROM bookings WHERE id = ?`, bookingID).Scan(&paymentStatus); err == nil && paymentStatus == "paid" {
-			h.logger.ErrorContext(ctx, "stripe: refund on cancel: payments not configured", "booking_id", bookingID)
+			h.logger.ErrorContext(ctx, "stripe: refund on cancel: no client, queueing the refund", "booking_id", bookingID)
 			if err := enqueueRefundJob(ctx, h.db, bookingID); err != nil {
 				h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
 			}

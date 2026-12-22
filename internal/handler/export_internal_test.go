@@ -75,6 +75,13 @@ func StripeEventWorkspaceForTest(h *Handler, sessionID, metadataBookingID string
 	return id, found, lookupErr
 }
 
+// StripeClientCachedForTest says whether a Stripe client is held for h's workspace.
+func StripeClientCachedForTest(h *Handler) bool {
+	h.stripeCache.mu.RLock()
+	defer h.stripeCache.mu.RUnlock()
+	return h.stripeCache.present[h.cacheKey()]
+}
+
 // STTBaseURLForWorkspaceForTest answers what the notetaker would use for one
 // workspace: the scoped handler's resolution, per-tenant column first.
 func STTBaseURLForWorkspaceForTest(h *Handler, workspaceID string) string {

@@ -89,13 +89,19 @@ func TestStripeSettings_failedReloadDropsTheOldClient(t *testing.T) {
 	slug := "paid-" + uid.New()[:8]
 	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Paid","duration_minutes":30}`)
 	const path = "/v1/settings/stripe"
-	settingsCall(t, h, h.PatchStripeSettings, http.MethodPatch, path, `{"clear":true}`, apiKey, http.StatusOK)
+	settingsCall(t, h, h.PatchStripeSettings, http.MethodPatch, path, `{"secret_key":"sk_test_old"}`, apiKey, http.StatusOK)
+	if !handler.StripeClientCachedForTest(h) {
+		t.Fatal("no client in use after the first save")
+	}
 
 	// Only the read needs this column when no webhook secret is sent.
 	if _, err := database.Exec(`ALTER TABLE server_settings RENAME COLUMN stripe_webhook_secret_enc TO unavailable`); err != nil {
 		t.Fatal(err)
 	}
 	settingsCall(t, h, h.PatchStripeSettings, http.MethodPatch, path, `{"secret_key":"sk_test_new"}`, apiKey, http.StatusInternalServerError)
+	if handler.StripeClientCachedForTest(h) {
+		t.Error("the client from before the save is still in use")
+	}
 	if _, err := database.Exec(`ALTER TABLE server_settings RENAME COLUMN unavailable TO stripe_webhook_secret_enc`); err != nil {
 		t.Fatal(err)
 	}
