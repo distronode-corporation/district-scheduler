@@ -148,6 +148,17 @@ Fork-authored, not yet offered upstream.
   500 and Stripe retries. A payment for a released hold is saved together with its refund
   job, so neither is kept without the other. A database error while reading the Stripe settings no longer turns
   payments off until a restart, and one refund attempt is limited to 15 seconds.
+- **A workspace that still owes a refund cannot be deleted.** Deleting a workspace also
+  deletes its bookings and the jobs that retry their refunds, so a refund that had not gone
+  through was lost without a trace. `DELETE /v1/platform/workspaces/{id}` now answers 409
+  `unfinished_refunds` with a list of them, and deletes nothing. With nothing owed it works
+  as before.
+- **A new platform route retries a refund that will not finish by itself.** `POST
+  /v1/platform/workspaces/{id}/refunds/{bookingId}/retry` queues it again. It asks who is
+  doing it and why, and logs it. See docs/MULTI_TENANT.md, "Unfinished refunds".
+- **A payment Stripe has already refunded in full counts as refunded.** Refunding it in the
+  Stripe dashboard first, or retrying after Stripe forgot the first request, used to end as
+  a failed refund.
 
 ### Admin app on SvelteKit 3
 

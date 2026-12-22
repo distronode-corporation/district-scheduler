@@ -108,8 +108,8 @@ runs) already carries that other answer. It lists nothing the booking pages do n
 publish to the same audience: no host names, no descriptions, no counts.
 
 ⛔ **No route was added or removed.** `GET /{$}` is the same registration; only the handler
-behind it changes, and the classification totals still read **184 routes — 30 host-scoped,
-108 credential-scoped, 38 platform, 8 allowlisted**. With the console **on**, in either
+behind it changes, and the classification totals still read **185 routes — 30 host-scoped,
+108 credential-scoped, 39 platform, 8 allowlisted**. With the console **on**, in either
 mode, the root is the redirect to `/admin/` it has always been, and a single-tenant
 instance never reaches the index at all because `ADMIN_SPA=off` is ignored there.
 
@@ -400,10 +400,68 @@ attempt leaves nothing behind.
 |---|---|
 | `GET /v1/platform/workspaces/{id}` | the row: `id, slug, public_host, region, status, created_at, updated_at` |
 | `PATCH …/{id}` | `public_host`, `status` (`active`\|`suspended`), `slug`. Nothing else: the id is referenced by every tenant row and the region is where the data physically is |
-| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job |
+| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, see below |
+| `POST …/{id}/refunds/{bookingId}/retry` | queue a refund again that will not finish by itself, see below |
 | `POST …/{id}/export` | one JSON document, tables in replay order |
 | `POST …/{id}/import` | 409 unless the workspace is empty |
 | `DELETE …/{id}/attendees?email=` | erasure, counts per table |
+
+### Unfinished refunds
+
+A workspace is not deleted while it owes a booker money: the cascade would take the booking,
+its payment intent and the job that retries the refund. `DELETE …/{id}` then answers **409**
+and changes nothing:
+
+```json
+{
+  "error": "unfinished_refunds",
+  "message": "This workspace has 1 refund that is not finished. Wait until every refund is finished, or retry it, then delete the workspace.",
+  "count": 1,
+  "refunds": [
+    { "booking_id": "…", "amount_paid_cents": 5000, "amount_paid_currency": "usd",
+      "state": "failed", "last_error": "Stripe returned HTTP 400" }
+  ]
+}
+```
+
+An unfinished refund is a cancelled booking with a payment intent whose `payment_status` is
+still `paid` or `refunding`, however old it is and whatever its `stripe.refund` job says.
+`refunds` lists the 50 that changed longest ago; `count` is all of them. No booker details are
+in it, and `last_error` (absent when there is none) is one of a few fixed sentences: Stripe's
+own message is in the `jobs` row and the server log.
+
+| `state` | meaning |
+|---|---|
+| `waiting` | queued, not tried by the worker yet |
+| `retrying` | the worker has tried and will try again, or is trying now |
+| `failed` | every attempt failed; nothing will try again |
+| `not_queued` | no job is queued (see `REFUND_SWEEP_ENABLED` in DEPLOY.md); nothing will try again |
+
+The last two need a retry:
+
+**`POST …/{id}/refunds/{bookingId}/retry`** → 200 `{"booking_id": "…", "state": "waiting"}`
+queues the refund again with ten fresh attempts. The body is `{"actor": "...", "reason":
+"..."}`, both required (up to 200 and 500 characters), because the platform token names no
+person. The change is logged with them, the booking, the amount and the time. Keep booker
+details out of `reason`.
+
+The idempotency key does not change, so within about a day of the first attempt Stripe may
+repeat the answer it stored for it, a refusal included. After that the retry is a new request,
+and a payment already refunded in full is recorded as refunded, never refunded twice. So when
+the money can only go back another way, refund the payment in the Stripe dashboard if Stripe
+allows it, then retry. A refund Stripe cannot complete at all keeps the workspace from being
+deleted.
+
+It answers **404** for a booking that is not in that workspace, **409**
+`{"error": "no_unfinished_refund", "message": "…"}` when nothing is owed, and **409**
+`{"error": "refund_in_progress", "message": "…"}` while an attempt is queued or running.
+
+Two things do **not** block the delete. A booking that is paid and not cancelled is not owed
+back: cancel the ones that will not take place first, which refunds them. A checkout nobody
+has paid yet holds no money, but it can still be paid for up to 31 minutes after it was
+opened, and a payment that lands after the workspace is gone has no booking to be recorded on
+and has to be refunded in Stripe. To avoid that, deactivate the paid event types an hour
+before the delete.
 
 ### The member API
 

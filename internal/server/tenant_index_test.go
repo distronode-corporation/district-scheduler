@@ -17,7 +17,7 @@ import (
 // lists the workspace's public, active event types.
 //
 // ⛔ No route was added. `GET /{$}` is the same registration it always was; only the
-// handler behind it changes, and routes_classified_test.go still reads 184 routes.
+// handler behind it changes, and routes_classified_test.go still reads 185 routes.
 
 const indexHost = "book.tenant.example"
 

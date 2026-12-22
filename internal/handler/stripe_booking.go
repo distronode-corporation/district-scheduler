@@ -430,10 +430,18 @@ func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload stri
 	if sc == nil {
 		return errors.New("stripe refund: payments not configured")
 	}
-	if _, err := h.db.ExecContext(ctx,
+	claimed, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'refunding'
-		 WHERE id = ? AND status = 'cancelled' AND payment_status = 'paid'`, p.BookingID); err != nil {
+		 WHERE id = ? AND status = 'cancelled' AND payment_status IN ('paid', 'refunding')`, p.BookingID)
+	if err != nil {
 		return err
+	}
+	n, err := claimed.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil // refunded by another attempt since it was read above
 	}
 	if err := sc.Refund(ctx, intentID, "refund:"+p.BookingID); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: refund retry", "error", err, "booking_id", p.BookingID)
