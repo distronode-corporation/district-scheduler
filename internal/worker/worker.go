@@ -64,7 +64,15 @@ type Worker struct {
 	// httpsOnlyRedirects refuses webhook redirects to anything but https; see
 	// WithHTTPSOnlyRedirects.
 	httpsOnlyRedirects bool
-	done               chan struct{}
+	// refundSweep turns the refund backstop's report into queued refunds; see
+	// WithRefundSweep. Off, the default, it only reports.
+	refundSweep bool
+	// refundReported holds the bookings the report-only sweep logged and that were
+	// still due on its last pass, so each is logged once rather than on every poll.
+	// Each pass replaces it with that pass's due set, so it never outgrows the 7-day
+	// window.
+	refundReported map[string]bool
+	done           chan struct{}
 }
 
 // RegisterHandler registers a processor for a custom job type whose logic lives outside this
@@ -116,13 +124,25 @@ func WithHTTPSOnlyRedirects(on bool) func(*Worker) {
 // HTTPSOnlyRedirects reports whether WithHTTPSOnlyRedirects is on.
 func (w *Worker) HTTPSOnlyRedirects() bool { return w.httpsOnlyRedirects }
 
+// WithRefundSweep lets the refund backstop in Poll queue stripe.refund jobs. The
+// server sets it from REFUND_SWEEP_ENABLED. Off, the default, the backstop only
+// logs the bookings it would refund, so a person reviews that list before any
+// money moves; refunds queued by the cancel path are not affected either way.
+func WithRefundSweep(on bool) func(*Worker) {
+	return func(w *Worker) { w.refundSweep = on }
+}
+
+// RefundSweep reports whether WithRefundSweep is on.
+func (w *Worker) RefundSweep() bool { return w.refundSweep }
+
 func New(db *db.DB, svc *webhook.Service, logger *slog.Logger, opts ...func(*Worker)) *Worker {
 	w := &Worker{
-		db:       db,
-		svc:      svc,
-		mailer:   &mailer.Noop{},
-		logger:   logger,
-		handlers: map[string]func(context.Context, string, string) error{},
+		db:             db,
+		svc:            svc,
+		mailer:         &mailer.Noop{},
+		logger:         logger,
+		handlers:       map[string]func(context.Context, string, string) error{},
+		refundReported: map[string]bool{},
 		httpClient: &http.Client{
 			Timeout:   10 * time.Second,
 			Transport: netutil.SafeTransport(logger, "worker: webhook SSRF block"),
@@ -247,10 +267,13 @@ func (w *Worker) Poll(ctx context.Context) {
 	// Purge terminal jobs older than 30 days. Every booking creates webhook +
 	// reminder rows; without this the table (and its Litestream-replicated copy)
 	// grows for the life of the instance. finished_at is set on every
-	// done/failed transition below, so only completed work is swept.
+	// done/failed transition below, so only completed work is swept. A failed
+	// stripe.refund job is kept: it is the record of a refund an operator still has to
+	// settle, and without it the refund backstop below could queue the booking again.
 	jobCutoff := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	if _, err := w.db.ExecContext(ctx,
-		`DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at IS NOT NULL AND finished_at < ?`, jobCutoff); err != nil {
+		`DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at IS NOT NULL AND finished_at < ?
+		   AND NOT (type = 'stripe.refund' AND status = 'failed')`, jobCutoff); err != nil {
 		w.logger.Error("worker: purge old jobs", "error", err)
 	}
 	// Backstop for the Stripe checkout.session.expired webhook: release any payment hold
@@ -262,6 +285,14 @@ func (w *Worker) Poll(ctx context.Context) {
 		 WHERE status = 'confirmed' AND payment_status = 'pending' AND created_at < ?`, holdCutoff); err != nil {
 		w.logger.Error("worker: release expired payment holds", "error", err)
 	}
+
+	// Backstop for refunds of cancelled, paid bookings. The cancel path queues the
+	// stripe.refund job in the transaction that claims the refund
+	// (handler.refundBookingPayment); this catches a booking that was cancelled, or
+	// whose late payment was recorded, with no job queued (the queue write failed, or
+	// the process stopped in between). Only bookings changed in the last 7 days are
+	// looked at. See sweepRefunds for the report-only default.
+	w.sweepRefunds(ctx)
 
 	// Reaper: handle running jobs whose lock has expired (process crashed mid-job).
 	// Jobs with retries remaining are reset to pending with a 1-minute delay so
@@ -360,6 +391,73 @@ func (w *Worker) Poll(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// refundDueWhere is the backstop's predicate: a cancelled booking still paid or
+// refunding, with a payment intent, changed since the first argument (twice), and
+// with no stripe.refund job under the id the handler uses. It matches the partial
+// index idx_bookings_refund_due (migration 00079).
+const refundDueWhere = `b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
+		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
+		  AND (b.updated_at > ? OR b.created_at > ?)
+		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)`
+
+// sweepRefunds runs the refund backstop.
+//
+// ⛔ REPORT-ONLY UNLESS WithRefundSweep IS ON. Off (REFUND_SWEEP_ENABLED unset, the
+// default), it queues nothing: each due booking is logged at warn, once while it stays
+// due, as "worker: refund due (report only)" with its id, workspace, amount, currency
+// and last change time, and nothing about the booker. On, it queues one stripe.refund job
+// per due booking, a minute out (as the handler does, so it never overlaps an inline
+// refund still claiming), under the handler's job id, so ON CONFLICT DO NOTHING leaves
+// a booking one refund job, and one that ran out of attempts stays failed.
+func (w *Worker) sweepRefunds(ctx context.Context) {
+	since := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	if w.refundSweep {
+		runAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+		if _, err := w.db.ExecContext(ctx, `
+		INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
+		SELECT 'stripe.refund:' || b.id, b.workspace_id, 'stripe.refund',
+		       '{"booking_id":"' || b.id || '"}', ?, 'pending', 0, 10
+		FROM bookings b
+		WHERE `+refundDueWhere+`
+		ON CONFLICT DO NOTHING`, runAt, since, since); err != nil {
+			w.logger.Error("worker: queue missed refunds", "error", err)
+		}
+		return
+	}
+	rows, err := w.db.QueryContext(ctx, `
+		SELECT b.id, b.workspace_id, b.amount_paid_cents, COALESCE(b.amount_paid_currency, ''), b.updated_at
+		FROM bookings b
+		WHERE `+refundDueWhere+`
+		ORDER BY b.updated_at, b.id`, since, since)
+	if err != nil {
+		w.logger.Error("worker: report missed refunds", "error", err)
+		return
+	}
+	defer rows.Close() //nolint:errcheck
+	due := map[string]bool{}
+	for rows.Next() {
+		var id, workspace, currency, changed string
+		var amount int64
+		if err := rows.Scan(&id, &workspace, &amount, &currency, &changed); err != nil {
+			w.logger.Error("worker: report missed refunds: scan", "error", err)
+			return
+		}
+		due[id] = true
+		if w.refundReported[id] {
+			continue
+		}
+		w.logger.Warn("worker: refund due (report only)", "booking_id", id, "workspace", workspace,
+			"amount_paid_cents", amount, "currency", currency, "updated_at", changed)
+	}
+	if err := rows.Err(); err != nil {
+		w.logger.Error("worker: report missed refunds: rows", "error", err)
+		return
+	}
+	// A booking that left the due set (refunded, queued, or older than 7 days) is
+	// dropped here, and logged again if it is ever due again.
+	w.refundReported = due
 }
 
 func backoff(attempt int) time.Duration {

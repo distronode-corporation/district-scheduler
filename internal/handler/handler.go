@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -86,23 +87,30 @@ func (h *Handler) SetStripe(c *stripe.Client) {
 }
 
 // getStripe returns this workspace's Stripe client, or nil when payments are
-// unconfigured for it.
+// unconfigured for it, or when its settings could not be read just now. Only the first
+// nil is cached: caching the second would turn one database error into "payments not
+// configured" for every payment and refund until a restart.
+//
+// The read has no deadline: a booking waits for a busy database instead of being told that
+// payments are off. A caller with a deadline of its own uses loadStripe.
 func (h *Handler) getStripe() *stripe.Client {
-	return h.stripeCache.get(h.cacheKey(), func() *stripe.Client {
-		cfg, err := LoadStripeSettingsFromDB(h.db, h.encKey)
-		if err != nil {
-			h.logger.Warn("stripe: could not load settings", "workspace", h.cacheKey(), "error", err)
-			return nil
+	sc, err := h.loadStripe(context.Background())
+	if err != nil {
+		h.logger.Warn("stripe: could not load settings", "workspace", h.cacheKey(), "error", err)
+		return nil
+	}
+	return sc
+}
+
+// loadStripe is getStripe within ctx, telling a failed read (an error) from payments that
+// are not configured (nil, nil).
+func (h *Handler) loadStripe(ctx context.Context) (*stripe.Client, error) {
+	return h.stripeCache.getOrErr(h.cacheKey(), func() (*stripe.Client, error) {
+		cfg, err := LoadStripeSettingsFromDB(ctx, h.db, h.encKey)
+		if err != nil || cfg == nil {
+			return nil, err
 		}
-		if cfg == nil {
-			return nil
-		}
-		sc, err := stripe.New(cfg.SecretKey, cfg.PublishableKey, cfg.WebhookSecret)
-		if err != nil {
-			h.logger.Warn("stripe: init failed", "workspace", h.cacheKey(), "error", err)
-			return nil
-		}
-		return sc
+		return stripe.New(cfg.SecretKey, cfg.PublishableKey, cfg.WebhookSecret)
 	})
 }
 

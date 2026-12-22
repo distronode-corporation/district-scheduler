@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -89,24 +91,29 @@ func (h *Handler) livekitEventWorkspace(ctx context.Context, egressID, room stri
 // column we wrote when we created the session, whereas metadata is a field that travels in the
 // event. The metadata booking id is the fallback for a session created before that column was
 // populated, and even then the workspace comes from the ROW rather than the payload.
-func (h *Handler) stripeEventWorkspace(ctx context.Context, sessionID, metadataBookingID string) (*Handler, bool) {
+//
+// A failed read is an error, not "no row": the caller must not acknowledge the event.
+func (h *Handler) stripeEventWorkspace(ctx context.Context, sessionID, metadataBookingID string) (*Handler, bool, error) {
 	if !h.multiTenant {
-		return h, true
+		return h, true, nil
 	}
-	var wsID string
-	if sessionID != "" {
-		if err := h.platformDB().QueryRowContext(ctx,
-			`SELECT workspace_id FROM bookings WHERE stripe_session_id = ?`, sessionID).Scan(&wsID); err == nil && wsID != "" {
-			return h.workspaceForJob(wsID), true
+	for _, by := range []struct{ query, id string }{
+		{`SELECT workspace_id FROM bookings WHERE stripe_session_id = ?`, sessionID},
+		{`SELECT workspace_id FROM bookings WHERE id = ?`, metadataBookingID},
+	} {
+		if by.id == "" {
+			continue
+		}
+		var wsID string
+		err := h.platformDB().QueryRowContext(ctx, by.query, by.id).Scan(&wsID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
+		}
+		if wsID != "" {
+			return h.workspaceForJob(wsID), true, nil
 		}
 	}
-	if metadataBookingID != "" {
-		if err := h.platformDB().QueryRowContext(ctx,
-			`SELECT workspace_id FROM bookings WHERE id = ?`, metadataBookingID).Scan(&wsID); err == nil && wsID != "" {
-			return h.workspaceForJob(wsID), true
-		}
-	}
-	return nil, false
+	return nil, false, nil
 }
 
 // peekVendorIDs pulls the few identifiers a resolver needs out of an as-yet-unverified body.

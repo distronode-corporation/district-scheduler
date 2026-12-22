@@ -60,17 +60,26 @@ func LiveKitEventWorkspaceForTest(h *Handler, egressID, room string) (string, bo
 	return id, found
 }
 
-func StripeEventWorkspaceForTest(h *Handler, sessionID, metadataBookingID string) (string, bool) {
+func StripeEventWorkspaceForTest(h *Handler, sessionID, metadataBookingID string) (string, bool, error) {
 	var id string
 	var found bool
+	var lookupErr error
 	h.Platform(func(p *Handler, _ http.ResponseWriter, r *http.Request) {
-		scoped, ok := p.stripeEventWorkspace(r.Context(), sessionID, metadataBookingID)
+		scoped, ok, err := p.stripeEventWorkspace(r.Context(), sessionID, metadataBookingID)
+		lookupErr = err
 		found = ok
 		if ok {
 			id = scoped.Workspace().ID
 		}
 	})(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/stripe/webhook", nil))
-	return id, found
+	return id, found, lookupErr
+}
+
+// StripeClientCachedForTest says whether a Stripe client is held for h's workspace.
+func StripeClientCachedForTest(h *Handler) bool {
+	h.stripeCache.mu.RLock()
+	defer h.stripeCache.mu.RUnlock()
+	return h.stripeCache.present[h.cacheKey()]
 }
 
 // STTBaseURLForWorkspaceForTest answers what the notetaker would use for one

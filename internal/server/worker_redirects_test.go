@@ -24,3 +24,18 @@ func TestNewWorkerRedirectRuleFollowsMultiTenant(t *testing.T) {
 		}
 	}
 }
+
+// The refund sweep follows REFUND_SWEEP_ENABLED through the worker the server builds:
+// report-only unless the operator switches it on.
+func TestNewWorkerRefundSweepFollowsConfig(t *testing.T) {
+	database := dbtest.Open(t)
+	logger := slog.New(slog.DiscardHandler)
+	h := handler.New(database, logger)
+	for _, on := range []bool{false, true} {
+		cfg := &config.Config{RefundSweepEnabled: on, BaseURL: "http://localhost:3000"}
+		w := newWorker(cfg, database, nil, logger, &mailer.Noop{}, h)
+		if got := w.RefundSweep(); got != on {
+			t.Errorf("RefundSweepEnabled=%v: RefundSweep() = %v, want %v", on, got, on)
+		}
+	}
+}

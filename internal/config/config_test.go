@@ -374,3 +374,17 @@ func TestValidate_platformReturnOriginsErrorNamesTheVariable(t *testing.T) {
 		t.Errorf("Validate() = %v; want it to quote the offending entry", err)
 	}
 }
+
+// REFUND_SWEEP_ENABLED is off unless set to a true value: the refund backstop reports
+// only until an operator has reviewed its list.
+func TestLoad_refundSweepIsOffUnlessEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want bool
+	}{{"", false}, {"false", false}, {"maybe", false}, {"true", true}, {"1", true}} {
+		t.Setenv("REFUND_SWEEP_ENABLED", tc.env)
+		if got := config.Load().RefundSweepEnabled; got != tc.want {
+			t.Errorf("REFUND_SWEEP_ENABLED=%q: RefundSweepEnabled = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+}

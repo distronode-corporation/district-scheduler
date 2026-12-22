@@ -194,6 +194,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		// Notetaker jobs live in the handler package (they need LLM/S3/encKey).
 		wrk.RegisterHandler("notetaker.transcribe", h.JobNotetakerTranscribe)
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
+		// Refund retries for cancelled paid bookings (they need the Stripe client).
+		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")
@@ -302,7 +304,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	}
 
 	// Optional Stripe payments — paid bookings. Off unless configured in Settings → Payments.
-	if dbStripe, dbStripeErr := loadIfSingleTenant(primeFromDB, func() (*handler.StripeConfig, error) { return handler.LoadStripeSettingsFromDB(db, encKey) }); dbStripeErr != nil {
+	if dbStripe, dbStripeErr := loadIfSingleTenant(primeFromDB, func() (*handler.StripeConfig, error) { return handler.LoadStripeSettingsFromDB(ctx, db, encKey) }); dbStripeErr != nil {
 		logger.Warn("stripe settings: could not load from database", "error", dbStripeErr)
 	} else if dbStripe != nil {
 		if sc, err := stripe.New(dbStripe.SecretKey, dbStripe.PublishableKey, dbStripe.WebhookSecret); err != nil {
@@ -346,6 +348,7 @@ func newWorker(cfg *config.Config, db *db.DB, whs *webhook.Service, logger *slog
 		worker.WithMailer(m),
 		worker.WithPublicURL(publicURL),
 		worker.WithHTTPSOnlyRedirects(cfg.MultiTenant),
+		worker.WithRefundSweep(cfg.RefundSweepEnabled),
 		worker.WithTenantResolver(func(workspaceID string) worker.TenantDeps {
 			bound, tm, wh := h.TenantRuntime(workspaceID)
 			return worker.TenantDeps{DB: bound, Mailer: tm, Webhook: wh,

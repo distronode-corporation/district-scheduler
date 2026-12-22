@@ -82,6 +82,34 @@ func TestStripeSettings_configureEnablesPricesAndClearDisablesThem(t *testing.T)
 	}
 }
 
+// The credentials are stored, but reading them back fails. The save answers 500, and what
+// was in use before it must not stay in use: the next request loads the stored ones.
+func TestStripeSettings_failedReloadDropsTheOldClient(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	slug := "paid-" + uid.New()[:8]
+	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Paid","duration_minutes":30}`)
+	const path = "/v1/settings/stripe"
+	settingsCall(t, h, h.PatchStripeSettings, http.MethodPatch, path, `{"secret_key":"sk_test_old"}`, apiKey, http.StatusOK)
+	if !handler.StripeClientCachedForTest(h) {
+		t.Fatal("no client in use after the first save")
+	}
+
+	// Only the read needs this column when no webhook secret is sent.
+	if _, err := database.Exec(`ALTER TABLE server_settings RENAME COLUMN stripe_webhook_secret_enc TO unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	settingsCall(t, h, h.PatchStripeSettings, http.MethodPatch, path, `{"secret_key":"sk_test_new"}`, apiKey, http.StatusInternalServerError)
+	if handler.StripeClientCachedForTest(h) {
+		t.Error("the client from before the save is still in use")
+	}
+	if _, err := database.Exec(`ALTER TABLE server_settings RENAME COLUMN unavailable TO stripe_webhook_secret_enc`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := patchET(t, h, apiKey, slug, `{"price_cents":1500,"currency":"cad"}`); code != http.StatusOK {
+		t.Errorf("the stored key is not in use after the failed reload: %d: %v", code, out)
+	}
+}
+
 func TestZoomSettings_saveKeepAndClear(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 	const path = "/v1/settings/zoom"

@@ -111,6 +111,44 @@ Fork-only.
   GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
   section when there is one. docs/VERIFYING.md shows how to verify a tag.
 
+### Paid booking refunds
+
+Fork-authored, not yet offered upstream.
+
+- **A refund on cancellation is retried for about 45 minutes.** Cancelling a paid
+  booking queues a `stripe.refund` worker job, in the transaction that claims the refund
+  and before the Stripe call, under the same `refund:<booking id>` idempotency key, so a
+  failed or interrupted refund is retried instead of only logged. A refund Stripe still
+  refuses after ten attempts stays in `jobs` as a failed `stripe.refund` job with Stripe's
+  last error, and the booking stays at `payment_status = 'paid'` for an operator. That
+  failed job is kept, not purged after 30 days like other finished jobs. A refund goes
+  through the Stripe account configured when it runs, so let queued refunds finish before
+  you change that account or turn payments off. The
+  worker also looks for any cancelled booking changed in the last 7 days that is still
+  paid or refunding with no `stripe.refund` job; migration 00079 adds the partial index
+  that lookup uses (#124).
+- **That backstop only reports until you turn it on.** With `REFUND_SWEEP_ENABLED`
+  unset (the default), the worker queues nothing for those bookings: it logs each one
+  as `worker: refund due (report only)` with `booking_id`, `workspace`,
+  `amount_paid_cents`, `currency` and `updated_at` (the booking's last change), and no
+  booker details, once while it stays due (again after a restart). Review that list
+  (search the logs for the line, or run the query in DEPLOY.md), settle any booking that
+  should not be refunded, then set `REFUND_SWEEP_ENABLED=true` and restart to have the
+  worker queue them. A booking cancelled through the app still gets its refund job at
+  once, whatever the flag says (#124).
+- **Rolling back past this version takes a few extra steps.** An older worker does not know
+  `stripe.refund` jobs: it fails them without calling Stripe, and deletes failed ones after
+  30 days. Save them before you roll back and requeue them afterwards, as described in
+  DEPLOY.md section 12 (#124).
+- **A payment that completes after its hold was released is refunded, not confirmed.**
+  The booking stays cancelled, no confirmation is sent, and the payment is recorded and
+  refunded (#125).
+- **A payment is no longer lost to a database error.** When a completed payment could not
+  be recorded, the webhook still answered 200, so Stripe never sent it again. It now answers
+  500 and Stripe retries. A payment for a released hold is saved together with its refund
+  job, so neither is kept without the other. A database error while reading the Stripe settings no longer turns
+  payments off until a restart, and one refund attempt is limited to 15 seconds.
+
 ### Admin app on SvelteKit 3
 
 - **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,

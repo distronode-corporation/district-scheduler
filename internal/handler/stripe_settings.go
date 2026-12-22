@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -21,17 +23,19 @@ type StripeConfig struct {
 
 // LoadStripeSettingsFromDB reads Stripe credentials from server_settings and decrypts the
 // secret key + webhook secret. Returns nil (not an error) when the secret key is unset.
-func LoadStripeSettingsFromDB(db *db.DB, encKey [32]byte) (*StripeConfig, error) {
+func LoadStripeSettingsFromDB(ctx context.Context, db *db.DB, encKey [32]byte) (*StripeConfig, error) {
 	var secretEnc, pubKey, whEnc string
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT stripe_secret_key_enc, stripe_publishable_key, stripe_webhook_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&secretEnc, &pubKey, &whEnc)
-	if err == sql.ErrNoRows || secretEnc == "" {
-		return nil, nil
-	}
-	if err != nil {
+	// The error first: a failed read leaves secretEnc empty too, and that is not the
+	// same as payments being unconfigured.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if secretEnc == "" {
+		return nil, nil
 	}
 	cfg := &StripeConfig{PublishableKey: pubKey}
 	if cfg.SecretKey, err = secret.Decrypt(encKey, secretEnc); err != nil {
@@ -110,6 +114,15 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Any return below without a new client may follow a saved change, so the old client goes:
+	// the next payment or refund then loads what is stored.
+	reloaded := false
+	defer func() {
+		if !reloaded {
+			h.stripeCache.invalidate(h.cacheKey())
+		}
+	}()
+
 	// Update publishable key (plain — it's a public value) when provided.
 	if req.PublishableKey != nil {
 		if _, err := h.db.ExecContext(r.Context(),
@@ -150,8 +163,8 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Hot-reload from the now-current DB state.
-	cfg, err := LoadStripeSettingsFromDB(h.db, h.encKey)
+	// Hot-reload from the now-current DB state, even if the browser has gone: the save is done.
+	cfg, err := LoadStripeSettingsFromDB(context.WithoutCancel(r.Context()), h.db, h.encKey)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "stripe settings: reload", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -159,12 +172,14 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg == nil {
 		h.SetStripe(nil)
+		reloaded = true
 	} else if sc, err := stripe.New(cfg.SecretKey, cfg.PublishableKey, cfg.WebhookSecret); err != nil {
 		h.logger.ErrorContext(r.Context(), "stripe settings: init client", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "failed to initialize Stripe client")
 		return
 	} else {
 		h.SetStripe(sc)
+		reloaded = true
 		h.logger.Info("stripe settings: credentials updated and client hot-reloaded")
 	}
 

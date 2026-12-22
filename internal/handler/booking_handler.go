@@ -1785,12 +1785,23 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 	go h.cancelSideEffects(*b) // #nosec G118 -- deliberately its own context.Background(); see cancelSideEffects' doc comment
 }
 
+// cancelRefundTimeout bounds reading the payment settings and calling Stripe for the refund
+// of a cancelled booking. A variable so that a test can shorten it.
+var cancelRefundTimeout = 30 * time.Second
+
 // cancelSideEffects removes every assigned host's calendar event, notifies each
 // host, emails the attendee, and fires the webhook for a cancelled booking. Runs
 // in its own context so it can be launched in a goroutine after the response is
 // written. Shared by the admin (CancelBooking) and manage-link (CancelByToken)
 // cancel paths so both fan out across all hosts (Group bookings).
 func (h *Handler) cancelSideEffects(b booking.Booking) {
+	// Refund the Stripe payment if this was a paid booking. First, so that nothing below
+	// that fails or runs slow can keep the refund from being queued; and on time of its own,
+	// so that a slow Stripe cannot keep the rest from running.
+	refundCtx, refundDone := context.WithTimeout(context.Background(), cancelRefundTimeout)
+	h.refundBookingPayment(refundCtx, b.ID)
+	refundDone()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d, err := h.loadCancellationData(ctx, &b)
@@ -1817,8 +1828,6 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 	gc := h.getCal()
 	// Delete the Zoom meeting this booking minted (if any) — independent of the calendar.
 	h.cancelZoomMeeting(ctx, &b)
-	// Refund the Stripe payment if this was a paid booking.
-	h.refundBookingPayment(ctx, b.ID)
 	var primaryPrefs = allOnPrefs
 	hosts, hErr := h.assignedHosts(ctx, b.ID)
 	if hErr != nil {
