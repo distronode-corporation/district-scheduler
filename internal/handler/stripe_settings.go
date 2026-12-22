@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtime"
@@ -24,9 +23,7 @@ type StripeConfig struct {
 
 // LoadStripeSettingsFromDB reads Stripe credentials from server_settings and decrypts the
 // secret key + webhook secret. Returns nil (not an error) when the secret key is unset.
-func LoadStripeSettingsFromDB(db *db.DB, encKey [32]byte) (*StripeConfig, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func LoadStripeSettingsFromDB(ctx context.Context, db *db.DB, encKey [32]byte) (*StripeConfig, error) {
 	var secretEnc, pubKey, whEnc string
 	err := db.QueryRowContext(ctx, `
 		SELECT stripe_secret_key_enc, stripe_publishable_key, stripe_webhook_secret_enc
@@ -157,8 +154,8 @@ func (h *Handler) PatchStripeSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Hot-reload from the now-current DB state.
-	cfg, err := LoadStripeSettingsFromDB(h.db, h.encKey)
+	// Hot-reload from the now-current DB state, even if the browser has gone: the save is done.
+	cfg, err := LoadStripeSettingsFromDB(context.WithoutCancel(r.Context()), h.db, h.encKey)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "stripe settings: reload", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

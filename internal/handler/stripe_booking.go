@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -343,8 +344,8 @@ func enqueueRefundJob(ctx context.Context, ex jobExecer, bookingID string) error
 }
 
 // refundJobTimeout bounds one attempt of JobStripeRefund, and refundJobRecordTimeout the
-// write that records how it ended. With the settings read (5 seconds) they stay below the
-// worker's 30-second job lock, past which the job is taken for crashed.
+// write that records how it ended. Together they stay below the worker's 30-second job
+// lock, past which the job is taken for crashed.
 var (
 	refundJobTimeout       = 15 * time.Second
 	refundJobRecordTimeout = 5 * time.Second
@@ -389,7 +390,10 @@ func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload stri
 	if status != "cancelled" || intentID == "" || (paymentStatus != "paid" && paymentStatus != "refunding") {
 		return nil // refunded already, or nothing this job may refund
 	}
-	sc := h.getStripe()
+	sc, err := h.loadStripe(ctx)
+	if err != nil {
+		return fmt.Errorf("stripe refund: read settings: %w", err)
+	}
 	if sc == nil {
 		return errors.New("stripe refund: payments not configured")
 	}

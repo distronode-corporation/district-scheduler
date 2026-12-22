@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/dbtest"
 	"github.com/calnode/calnode/internal/secret"
 	"github.com/calnode/calnode/internal/stripe"
 )
@@ -165,11 +167,51 @@ func TestJobStripeRefund_timesOutAndGivesTheClaimBack(t *testing.T) {
 	}
 }
 
-// The attempt plus the settings read and the write of its outcome must fit in the worker's
+// The one SQLite connection is busy for longer than a refund attempt may take. The refund
+// gives up and says why, and is retried. Any other caller waits for the settings: told that
+// payments are off, a booking would give up its hold.
+func TestGetStripe_waitsForABusyDatabase(t *testing.T) {
+	if dbtest.PostgresDSN() != "" {
+		t.Skip("holds SQLite's single connection")
+	}
+	h, database, _ := newRefundTestSetup(t)
+	enc, err := secret.Encrypt(h.encKey, "sk_test_x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, database, `INSERT INTO server_settings (id) VALUES (1) ON CONFLICT DO NOTHING`)
+	mustExec(t, database, `UPDATE server_settings SET stripe_secret_key_enc = ? WHERE id = 1`, enc)
+	tx, err := database.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if sc, err := h.loadStripe(short); sc != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("loadStripe past its deadline = %v, %v; want the deadline as the error", sc, err)
+	}
+	got := make(chan bool, 1)
+	go func() { got <- h.getStripe() != nil }()
+	select {
+	case <-got:
+		t.Fatal("getStripe did not wait for the database")
+	case <-time.After(5500 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if !<-got {
+		t.Error("getStripe answered nil once the database was free; want the client")
+	}
+}
+
+// The attempt and the write of its outcome must fit in the worker's
 // 30-second job lock, or the job is taken for crashed while it still runs.
 func TestJobStripeRefund_fitsInTheJobLock(t *testing.T) {
-	const settingsRead, jobLock = 5 * time.Second, 30 * time.Second
-	if total := refundJobTimeout + refundJobRecordTimeout + settingsRead; total >= jobLock {
+	const jobLock = 30 * time.Second
+	if total := refundJobTimeout + refundJobRecordTimeout; total >= jobLock {
 		t.Errorf("one attempt can take %s; want under %s", total, jobLock)
 	}
 }
