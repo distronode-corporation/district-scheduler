@@ -535,15 +535,16 @@ func (h *Handler) ArchiveWorkspaceUser(w http.ResponseWriter, r *http.Request) {
 		what string
 		sql  string
 	}{
-		{"archive user", `UPDATE users SET archived_at = ? WHERE workspace_id = ? AND id = ?`},
+		{"archive user", `UPDATE users SET archived_at = ? WHERE workspace_id = ? AND id = ? AND is_owner = 0`},
 		{"deactivate event types", `UPDATE event_types SET is_active = 0 WHERE workspace_id = ? AND user_id = ?`},
 		{"revoke managed keys", `DELETE FROM api_keys WHERE workspace_id = ? AND user_id = ? AND managed = 1`},
 		{"revoke sessions", `DELETE FROM sessions WHERE workspace_id = ? AND user_id = ?`},
 		{"revoke oauth tokens", `DELETE FROM oauth_access_tokens WHERE workspace_id = ? AND user_id = ?`},
 	} {
+		var res sql.Result
 		var err error
 		if stmt.what == "archive user" {
-			_, err = tx.ExecContext(r.Context(), stmt.sql, now, workspaceID, userID)
+			res, err = tx.ExecContext(r.Context(), stmt.sql, now, workspaceID, userID)
 		} else {
 			_, err = tx.ExecContext(r.Context(), stmt.sql, workspaceID, userID)
 		}
@@ -551,6 +552,14 @@ func (h *Handler) ArchiveWorkspaceUser(w http.ResponseWriter, r *http.Request) {
 			h.logger.ErrorContext(r.Context(), "platform: archive: "+stmt.what, "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
 			return
+		}
+		// The owner check above ran outside this transaction, so the UPDATE repeats it: a
+		// member made owner in the meantime is not archived.
+		if res != nil {
+			if n, _ := res.RowsAffected(); n == 0 {
+				h.writeJSON(w, http.StatusConflict, map[string]any{"error": "owner_cannot_be_archived"})
+				return
+			}
 		}
 	}
 

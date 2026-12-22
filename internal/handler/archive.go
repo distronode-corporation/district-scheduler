@@ -81,10 +81,17 @@ func (h *Handler) ArchiveUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	if _, err := tx.ExecContext(r.Context(),
-		`UPDATE users SET archived_at = ?, archived_by = ? WHERE id = ?`, now, actor.ID, targetID); err != nil {
+	// The owner check above ran on a read outside this transaction, so it is repeated in the
+	// UPDATE itself: a member made owner in the meantime is not archived.
+	res, err := tx.ExecContext(r.Context(),
+		`UPDATE users SET archived_at = ?, archived_by = ? WHERE id = ? AND is_owner = 0`, now, actor.ID, targetID)
+	if err != nil {
 		h.logger.ErrorContext(r.Context(), "archive user: set archived_at", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		h.writeError(w, http.StatusConflict, "this member changed while being archived; reload and try again")
 		return
 	}
 	// Deactivate their event types so public booking pages stop taking bookings.

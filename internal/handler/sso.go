@@ -383,9 +383,10 @@ func (h *Handler) ssoResolveUser(ctx context.Context, claims ssoClaims, workspac
 		return "", false, errSSOArchived
 	}
 	if claims.Role == "owner" && !h.ssoOwnerExists(ctx, workspaceID) {
-		if _, err := h.db.ExecContext(ctx,
-			`UPDATE users SET is_owner = 1, is_admin = 1 WHERE workspace_id = ? AND id = ?`,
-			workspaceID, userID); err != nil {
+		promoted, err := h.db.ExecContext(ctx,
+			`UPDATE users SET is_owner = 1, is_admin = 1 WHERE workspace_id = ? AND id = ? AND archived_at IS NULL`,
+			workspaceID, userID)
+		if err != nil {
 			// Same race as the create path, decided the same way. The admin half of the
 			// promotion is dropped along with the owner half, which is deliberate: this
 			// branch exists to bootstrap an OWNER, and the claim's role is not otherwise
@@ -396,6 +397,10 @@ func (h *Handler) ssoResolveUser(ctx context.Context, claims ssoClaims, workspac
 				return userID, false, nil
 			}
 			return "", false, err
+		}
+		// Archived since the read above: an owner nobody can sign in as.
+		if n, _ := promoted.RowsAffected(); n == 0 {
+			return "", false, errSSOArchived
 		}
 	}
 	return userID, false, nil

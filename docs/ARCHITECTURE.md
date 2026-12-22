@@ -313,7 +313,8 @@ the platform/recovery secret doesn't expose secrets.
 - **Roles:** Member / Admin / Owner. `is_owner` is additive over `is_admin`.
   Owner-gated actions: grant/revoke admin, transfer ownership. Admins can cancel
   any booking, see all bookings, manage teams/members. Safe-removal + archive
-  guards prevent orphaning.
+  guards prevent orphaning. The owner cannot be archived, and ownership cannot be
+  transferred to an archived member (409).
 - **Sign out everywhere** (`POST /v1/auth/sessions/revoke-all`, `session.go`). With no
   body it drops all of the caller's sessions **except the one that made the request** —
   "sign out my other devices", as distinct from `POST /v1/auth/logout`, which ends the
