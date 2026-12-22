@@ -565,12 +565,12 @@ The application role sees no rows and reports no error.
    SELECT COUNT(*) FROM jobs
    WHERE type = 'stripe.refund' AND status <> 'done'
      AND (status = 'running' OR last_error LIKE '%unknown job type%'
-          OR last_error = 'max attempts exceeded after crash');
+          OR last_error LIKE '%after crash');
 
    UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL, locked_until = NULL
    WHERE type = 'stripe.refund' AND status <> 'done'
      AND (status = 'running' OR last_error LIKE '%unknown job type%'
-          OR last_error = 'max attempts exceeded after crash');
+          OR last_error LIKE '%after crash');
    ```
 
    The update must report the same number of rows as the count.

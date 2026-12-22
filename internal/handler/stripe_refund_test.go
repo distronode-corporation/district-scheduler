@@ -349,11 +349,26 @@ func TestCancelSideEffects_aSlowRefundLeavesTimeForTheRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	arrived := make(chan struct{}, 1)
 	refundTestClient(t, f.h, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		<-r.Context().Done()
 	})
+	start := time.Now()
 	f.h.cancelSideEffects(*b)
+	// Far above the 300ms set here, below the refund's normal 30 seconds.
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("cancelSideEffects took %s; the refund's own limit did not end it", took)
+	}
+	select {
+	case <-arrived:
+	default:
+		t.Error("the refund never reached Stripe")
+	}
 	for _, to := range []string{bookingHostEmail, bookerEmail} {
 		if f.cap.find(to) == nil {
 			t.Errorf("no cancellation email to %s; sent to: %v", to, f.cap.recipients())
