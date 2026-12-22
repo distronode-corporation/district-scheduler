@@ -108,7 +108,7 @@ runs) already carries that other answer. It lists nothing the booking pages do n
 publish to the same audience: no host names, no descriptions, no counts.
 
 ⛔ **No route was added or removed.** `GET /{$}` is the same registration; only the handler
-behind it changes, and the classification totals still read **185 routes — 30 host-scoped,
+behind it changes, and the classification totals still read **185 routes: 30 host-scoped,
 108 credential-scoped, 39 platform, 8 allowlisted**. With the console **on**, in either
 mode, the root is the redirect to `/admin/` it has always been, and a single-tenant
 instance never reaches the index at all because `ADMIN_SPA=off` is ignored there.
@@ -435,9 +435,9 @@ own message is in the `jobs` row and the server log.
 | `waiting` | queued, not tried by the worker yet |
 | `retrying` | the worker has tried and will try again, or is trying now |
 | `failed` | every attempt failed; nothing will try again |
-| `not_queued` | no job is queued (see `REFUND_SWEEP_ENABLED` in DEPLOY.md); nothing will try again |
+| `not_queued` | no job is queued now; with `REFUND_SWEEP_ENABLED` on (DEPLOY.md), the worker may queue one for a booking changed in the last 7 days |
 
-The last two need a retry:
+`failed` needs a retry, and so does `not_queued` unless the worker queues the refund itself:
 
 **`POST …/{id}/refunds/{bookingId}/retry`** → 200 `{"booking_id": "…", "state": "waiting"}`
 queues the refund again with ten fresh attempts. The body is `{"actor": "...", "reason":
