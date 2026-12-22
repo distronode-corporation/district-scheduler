@@ -239,31 +239,46 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if jobStatus == "pending" || jobStatus == "running" {
-		h.writeJSON(w, http.StatusConflict, map[string]any{
-			"error":   "refund_in_progress",
-			"message": "A refund attempt for this booking is queued or running. Wait for it to finish.",
-		})
+		h.writeRefundInProgress(w)
 		return
 	}
 	payload, _ := json.Marshal(map[string]string{"booking_id": bookingID})
-	if _, err := tx.ExecContext(ctx, `
+	// With no row to lock above, the worker's sweep can queue the job first: the condition
+	// leaves that one alone.
+	queued, err := tx.ExecContext(ctx, `
 		INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
 		VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)
 		ON CONFLICT (id) DO UPDATE SET status = 'pending', attempts = 0,
 			max_attempts = excluded.max_attempts, run_at = excluded.run_at,
-			last_error = NULL, locked_until = NULL, finished_at = NULL`,
+			last_error = NULL, locked_until = NULL, finished_at = NULL
+		WHERE jobs.status NOT IN ('pending', 'running')`,
 		refundJobType+":"+bookingID, workspaceID, refundJobType, string(payload),
-		time.Now().UTC().Format(time.RFC3339), refundJobMaxAttempts); err != nil {
+		time.Now().UTC().Format(time.RFC3339), refundJobMaxAttempts)
+	if err != nil {
 		fail("queue", err)
 		return
 	}
+	if n, _ := queued.RowsAffected(); n == 0 {
+		h.writeRefundInProgress(w)
+		return
+	}
+	// Before the commit, so a retry the worker can act on always has its line. A failed
+	// commit logs its own error after it.
+	h.logger.WarnContext(ctx, "platform: retrying an unfinished refund by hand",
+		"workspace_id", workspaceID, "booking_id", bookingID,
+		"actor", req.Actor, "reason", req.Reason,
+		"amount_paid_cents", amount, "currency", currency)
 	if err := tx.Commit(); err != nil {
 		fail("commit", err)
 		return
 	}
-	h.logger.WarnContext(ctx, "platform: unfinished refund retried by hand",
-		"workspace_id", workspaceID, "booking_id", bookingID,
-		"actor", req.Actor, "reason", req.Reason,
-		"amount_paid_cents", amount, "currency", currency)
 	h.writeJSON(w, http.StatusOK, map[string]any{"booking_id": bookingID, "state": "waiting"})
+}
+
+// writeRefundInProgress refuses a retry because an attempt is already queued or running.
+func (h *Handler) writeRefundInProgress(w http.ResponseWriter) {
+	h.writeJSON(w, http.StatusConflict, map[string]any{
+		"error":   "refund_in_progress",
+		"message": "A refund attempt for this booking is queued or running. Wait for it to finish.",
+	})
 }

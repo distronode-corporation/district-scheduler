@@ -489,7 +489,7 @@ func TestRetryRefund_unblocksTheDelete(t *testing.T) {
 	}
 	var line map[string]any
 	for _, l := range strings.Split(p.log.String(), "\n") {
-		if strings.Contains(l, "retried by hand") {
+		if strings.Contains(l, "refund by hand") {
 			_ = json.Unmarshal([]byte(l), &line)
 		}
 	}
@@ -508,6 +508,36 @@ func TestRetryRefund_unblocksTheDelete(t *testing.T) {
 	}
 	if rec := p.do(http.MethodDelete, "acme", ""); rec.Code != http.StatusOK {
 		t.Fatalf("delete after = %d — %s; want 200", rec.Code, rec.Body.String())
+	}
+}
+
+// There is no job to lock yet, and the worker's sweep queues one while the retry waits to
+// insert its own: the sweep's job stays as it is.
+func TestRetryRefund_leavesAJobTheSweepQueuedMeanwhile(t *testing.T) {
+	p := newRefundPlatform(t)
+	p.booking(t, "bk", "cancelled", "paid", "pi_1")
+	tx := p.begin(t)
+	txExec(t, tx, `INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
+		VALUES ('stripe.refund:bk', 'acme', 'stripe.refund', '{"booking_id":"bk"}', '2030-01-01T00:00:00Z', 'pending', 0, 10)`)
+	var rec *httptest.ResponseRecorder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec = p.do(http.MethodPost, "acme/refunds/bk/retry", refundWho)
+	}()
+	waitForLockWait(t, p.platform, done, "INSERT INTO jobs")
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "refund_in_progress") {
+		t.Fatalf("retry = %d — %s; want 409 refund_in_progress", rec.Code, rec.Body.String())
+	}
+	if n := p.count(t, `SELECT COUNT(*) FROM jobs WHERE run_at = '2030-01-01T00:00:00Z'`); n != 1 {
+		t.Error("the retry replaced the job the sweep queued")
+	}
+	if strings.Contains(p.log.String(), "refund by hand") {
+		t.Error("a refused retry was logged as made")
 	}
 }
 

@@ -633,6 +633,10 @@ workspace would be a way to write into any other.
 second workspace while the first still holds its rows collides on the primary key. The supported
 sequence is export → delete → import, normally into another instance.
 
+⚠️ **Export again if a refund was settled after the export.** The delete can be refused until a
+refund is finished (above). The first document still says that refund is owed, and the import
+would restore it so: take a fresh export once the refund is finished, then delete.
+
 ⛔ **The DEK fingerprint rule.** `crypto_keystore` holds one wrapped data key per **process**, not
 per workspace, so the key itself does not travel — an export of one tenant containing the key that
 decrypts every tenant would be the opposite of isolation. Instead the document carries a SHA-256 of

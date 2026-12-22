@@ -129,6 +129,103 @@ func TestWorker_deliversSuccessfully(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// A job queued again with fresh attempts while a worker holds older facts
+// ---------------------------------------------------------------------------
+
+// queueAgain is what the platform's refund retry does to a failed job.
+const queueAgain = `UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL WHERE id = ?`
+
+// failingWebhookJobs queues n deliveries to an endpoint that runs onCall and answers 500,
+// each on its last attempt, and returns their ids in the order the worker takes them.
+func failingWebhookJobs(t *testing.T, database *db.DB, svc *webhook.Service, n int, onCall func(call int)) []string {
+	t.Helper()
+	ctx := context.Background()
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		onCall(calls)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	if _, _, err := svc.Create(ctx, "host-01", srv.URL, []string{"booking.created"}); err != nil {
+		t.Fatal(err)
+	}
+	for range n {
+		svc.Enqueue(ctx, "booking.created", webhook.BookingPayload{HostID: "host-01", Status: "confirmed"})
+	}
+	if _, err := database.ExecContext(ctx,
+		`UPDATE jobs SET attempts = 9, max_attempts = 10, run_at = '2020-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.QueryContext(ctx, `SELECT id FROM jobs ORDER BY run_at, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != n {
+		t.Fatalf("%d jobs queued; want %d", len(ids), n)
+	}
+	return ids
+}
+
+func jobState(t *testing.T, database *db.DB, id string) (status string, attempts int) {
+	t.Helper()
+	if err := database.QueryRowContext(context.Background(),
+		`SELECT status, attempts FROM jobs WHERE id = ?`, id).Scan(&status, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	return status, attempts
+}
+
+// The worker read both jobs as on their last attempt, and the second is queued again with
+// fresh attempts before the worker reaches it: its one failure leaves nine.
+func TestWorker_countsAttemptsFromTheClaim(t *testing.T) {
+	database, svc := setup(t)
+	var ids []string
+	ids = failingWebhookJobs(t, database, svc, 2, func(call int) {
+		if call == 1 {
+			if _, err := database.ExecContext(context.Background(), queueAgain, ids[1]); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	newWorker(t, database, svc).Poll(context.Background())
+	if status, attempts := jobState(t, database, ids[0]); status != "failed" || attempts != 10 {
+		t.Errorf("first job = %s after %d; want failed after 10", status, attempts)
+	}
+	if status, attempts := jobState(t, database, ids[1]); status != "pending" || attempts != 1 {
+		t.Errorf("second job = %s after %d; want pending after 1", status, attempts)
+	}
+}
+
+// The job is given up and queued again while the worker's attempt still runs: that
+// attempt's late failure does not end the new ones.
+func TestWorker_lateFailureLeavesAJobQueuedAgain(t *testing.T) {
+	database, svc := setup(t)
+	var ids []string
+	ids = failingWebhookJobs(t, database, svc, 1, func(int) {
+		if _, err := database.ExecContext(context.Background(), queueAgain, ids[0]); err != nil {
+			t.Error(err)
+		}
+	})
+	newWorker(t, database, svc).Poll(context.Background())
+	if status, attempts := jobState(t, database, ids[0]); status != "pending" || attempts != 0 {
+		t.Errorf("job = %s after %d; want pending with fresh attempts", status, attempts)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Endpoint returns 5xx — retry until exhausted
 // ---------------------------------------------------------------------------
 

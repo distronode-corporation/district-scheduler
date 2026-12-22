@@ -317,7 +317,7 @@ func (w *Worker) Poll(ctx context.Context) {
 	// workspace-leading one. A bound handle here would serve one tenant and starve
 	// the rest.
 	rows, err := w.db.QueryContext(ctx, `
-		SELECT id, workspace_id, type, payload, attempts, max_attempts
+		SELECT id, workspace_id, type, payload
 		FROM jobs
 		WHERE status = 'pending' AND run_at <= ?
 		ORDER BY run_at ASC, id ASC
@@ -334,7 +334,7 @@ func (w *Worker) Poll(ctx context.Context) {
 	var jobs []job
 	for rows.Next() {
 		var j job
-		if err := rows.Scan(&j.id, &j.workspaceID, &j.typ, &j.payload, &j.attempts, &j.maxAttempts); err != nil {
+		if err := rows.Scan(&j.id, &j.workspaceID, &j.typ, &j.payload); err != nil {
 			w.logger.Error("worker: scan job", "error", err)
 			continue
 		}
@@ -344,26 +344,32 @@ func (w *Worker) Poll(ctx context.Context) {
 
 	for _, j := range jobs {
 		lockedUntil := time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339)
-		res, err := w.db.ExecContext(ctx,
+		// The counters come back from the claim, not from the batch read above: the job can
+		// have failed and been queued again with fresh attempts since then.
+		err := w.db.QueryRowContext(ctx,
 			`UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?
-			 WHERE id = ? AND status = 'pending'`,
-			lockedUntil, j.id)
+			 WHERE id = ? AND status = 'pending'
+			 RETURNING attempts, max_attempts`,
+			lockedUntil, j.id).Scan(&j.attempts, &j.maxAttempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // claimed by another worker
+		}
 		if err != nil {
 			w.logger.Error("worker: claim job", "error", err, "job_id", j.id)
 			continue
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			continue // claimed by another worker
-		}
-		j.attempts++
 
 		if err := w.processJob(ctx, j.workspaceID, j.typ, j.payload); err != nil {
 			w.logger.Error("worker: process job", "error", err, "job_id", j.id, "type", j.typ, "workspace", j.workspaceID)
 			finishedAt := time.Now().UTC().Format(time.RFC3339Nano)
+			// Both updates name the claim (still running, same attempt): if the lock expired
+			// mid-job, the row may be waiting again with fresh attempts, or be another
+			// worker's, and this late failure is not that attempt's.
 			if j.attempts >= j.maxAttempts {
 				if _, uerr := w.db.ExecContext(ctx,
-					`UPDATE jobs SET status = 'failed', last_error = ?, finished_at = ? WHERE id = ?`,
-					err.Error(), finishedAt, j.id); uerr != nil {
+					`UPDATE jobs SET status = 'failed', last_error = ?, finished_at = ?
+					 WHERE id = ? AND status = 'running' AND attempts = ?`,
+					err.Error(), finishedAt, j.id, j.attempts); uerr != nil {
 					w.logger.Error("worker: mark job failed", "error", uerr, "job_id", j.id)
 				}
 				if j.typ == "webhook.deliver" {
@@ -372,8 +378,9 @@ func (w *Worker) Poll(ctx context.Context) {
 			} else {
 				runAt := time.Now().UTC().Add(backoff(j.attempts)).Format(time.RFC3339)
 				if _, uerr := w.db.ExecContext(ctx,
-					`UPDATE jobs SET status = 'pending', last_error = ?, run_at = ? WHERE id = ?`,
-					err.Error(), runAt, j.id); uerr != nil {
+					`UPDATE jobs SET status = 'pending', last_error = ?, run_at = ?
+					 WHERE id = ? AND status = 'running' AND attempts = ?`,
+					err.Error(), runAt, j.id, j.attempts); uerr != nil {
 					w.logger.Error("worker: requeue job", "error", uerr, "job_id", j.id)
 				}
 			}
