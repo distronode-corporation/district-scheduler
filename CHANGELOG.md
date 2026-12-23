@@ -148,7 +148,12 @@ Fork-authored.
   types carrying the team's id, which nothing but the demo data ever writes, so the page
   showed the members and nothing to book. Only public, active event types appear, and an
   archived member does not count ([#131]).
+- **A paid event type can still be edited after Stripe is disconnected.** The editor sends
+  the price with every save, and any price was refused without Stripe, so such an event
+  type could not be renamed or even switched off. Only a changed price is refused now
+  ([#127]).
 
+[#127]: https://github.com/distronode-corporation/district-scheduler/issues/127
 [#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
 
 ### CalDAV event text
