@@ -440,18 +440,17 @@ func TestRollback_refundsTheOlderVersionMade(t *testing.T) {
 					}
 					return n
 				}
-				mustExec(t, database, `UPDATE bookings SET status = 'cancelled', payment_status = 'refunded', updated_at = '2026-01-30T09:00:00Z' WHERE id = 'b-pay'`)
-				if n := listed(); n != 0 {
-					t.Fatalf("a refund from before the rollback is listed")
-				}
-				if job == "" {
-					mustExec(t, database, `UPDATE bookings SET updated_at = '2026-02-01T09:00:00Z' WHERE id = 'b-pay'`)
-				} else { // only its job ran during the rollback
+				mustExec(t, database, `INSERT INTO bookings (id, event_type_id, host_id, start_at, end_at, status, payment_status, stripe_payment_intent_id)
+					SELECT 'b-before', event_type_id, host_id, '2099-01-02T10:00:00Z', '2099-01-02T10:30:00Z', 'cancelled', 'refunded', 'pi_before' FROM bookings`)
+				mustExec(t, database, deploySQL(t, "**Also save which refunds are done already**", 1))
+				// What the older version writes: nothing but the status is certain to change.
+				mustExec(t, database, `UPDATE bookings SET status = 'cancelled', payment_status = 'refunded' WHERE id = 'b-pay'`)
+				if job != "" {
 					mustExec(t, database, `INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts, finished_at)
 						VALUES ('stripe.refund:b-pay', 'stripe.refund', '{"booking_id":"b-pay"}', '2026-02-01T09:00:00Z', 'done', 1, 10, '2026-02-01T09:00:00Z')`)
 				}
 				if n := listed(); n != 1 {
-					t.Fatalf("listed = %d; want the refund made during the rollback", n)
+					t.Fatalf("listed = %d; want only the refund made during the rollback", n)
 				}
 				fix := strings.NewReplacer("BOOKING_ID", "b-pay", "REFUND_ID", "re_old").Replace(deploySQL(t, section, 2))
 				for _, stmt := range strings.Split(fix, ";\n") {

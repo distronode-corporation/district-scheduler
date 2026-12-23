@@ -563,6 +563,13 @@ SELECT id, stripe_refund_id FROM bookings
 WHERE status = 'cancelled' AND payment_status IN ('paid', 'refunding') AND stripe_refund_id <> '';
 ```
 
+**Also save which refunds are done already**, to tell them from the ones the older version makes:
+
+```sql
+CREATE TABLE refunds_before_rollback AS SELECT id FROM bookings
+WHERE status = 'cancelled' AND payment_status = 'refunded' AND stripe_refund_id = '';
+```
+
 While the older version runs, look at the listed refunds in Stripe yourself, and do not retry
 them with the platform API. When you come back to this version, let it read them again before
 you start it (after steps 2 and 3 below, if they apply):
@@ -574,14 +581,12 @@ WHERE type = 'stripe.refund' AND status = 'failed' AND last_error = 'held for a 
 
 **Refunds the older version made.** It recorded each as refunded without waiting for Stripe and
 without its id, so this version would not notice one that is still waiting or fails later. Also
-before you start this version, list them. Put the time you stopped this version for the
-rollback in both places, in UTC:
+before you start this version, list them:
 
 ```sql
 SELECT id, stripe_payment_intent_id FROM bookings
 WHERE status = 'cancelled' AND payment_status = 'refunded' AND stripe_refund_id = ''
-  AND (updated_at >= '2026-01-31T09:00:00Z' OR EXISTS (SELECT 1 FROM jobs
-    WHERE jobs.id = 'stripe.refund:' || bookings.id AND jobs.finished_at >= '2026-01-31T09:00:00Z'));
+  AND id NOT IN (SELECT id FROM refunds_before_rollback);
 ```
 
 Find the refund of each payment in Stripe (`re_...`) and run this with it. This version then
@@ -599,6 +604,8 @@ ON CONFLICT (id) DO UPDATE SET status = 'pending', attempts = 0, run_at = exclud
   last_error = NULL, finished_at = NULL, locked_until = NULL;
 COMMIT;
 ```
+
+When the list is empty, remove the copy with `DROP TABLE refunds_before_rollback;`.
 
 A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
 with `worker: unknown job type` as the error, and then marks them failed. It also deletes
