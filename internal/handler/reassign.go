@@ -143,6 +143,9 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 
 	h.writeJSON(w, http.StatusOK, toBookingJSON(updated))
 
+	if updated.HostID == oldHostID {
+		return // it has this host already, whose calendar event stays
+	}
 	// Side effects: move the calendar event and notify attendee + new host.
 	go h.reassignSideEffects(updated, assignedHost{UserID: oldHostID, ExternalEventID: extEventID, // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
 		ExternalCalendarID: extCalendarID, ExternalProvider: extProvider}, etName, orgName, orgEmail, orgLocale)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -512,6 +514,46 @@ func TestReassignSideEffects_unpaidHold(t *testing.T) {
 			}
 			if n := queryInt(t, f, `SELECT COUNT(*) FROM bookings WHERE external_event_id = 'ev-0'`); n != 0 {
 				t.Error("the booking still points at the deleted event")
+			}
+		})
+	}
+}
+
+// TestReassignBooking_sameHostKeepsTheEvent (#134): a request that names the host the booking
+// already has leaves the calendar event alone. Deleting it left its id on the host's seat, and
+// a booking paid after that never got an event.
+func TestReassignBooking_sameHostKeepsTheEvent(t *testing.T) {
+	for _, payment := range []string{"pending", "paid"} {
+		t.Run(payment, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+payment+`', external_event_id = 'ev-0' WHERE id = 'b-1'`)
+			mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav' WHERE booking_id = 'b-1' AND is_primary = 1`)
+			cancelled := make(chan struct{}, 1)
+			useCalendar(t, f, &slowCalendar{during: func() { cancelled <- struct{}{} }})
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/bookings/b-1/reassign", strings.NewReader(`{"host_id":"`+f.b.HostID+`"}`))
+			req.Header.Set("X-API-Key", f.apiKey)
+			req.SetPathValue("id", "b-1")
+			rec := httptest.NewRecorder()
+			f.h.RequireAuth(f.h.ReassignBooking)(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("reassign: %d: %s", rec.Code, rec.Body.String())
+			}
+
+			// The side effects would run after the answer, so give them a moment to be wrong.
+			select {
+			case <-cancelled:
+				t.Error("the host's calendar event was deleted")
+			case <-time.After(300 * time.Millisecond):
+			}
+			if n := queryInt(t, f, `SELECT COUNT(*) FROM bookings WHERE id = 'b-1' AND external_event_id = 'ev-0'`); n != 1 {
+				t.Error("the booking lost its event id")
+			}
+			if n := queryInt(t, f, `SELECT COUNT(*) FROM booking_hosts WHERE booking_id = 'b-1' AND external_event_id = 'ev-0'`); n != 1 {
+				t.Error("the host's seat lost its event id")
+			}
+			if to := f.cap.recipients(); len(to) > 0 {
+				t.Errorf("emails to %v; want none", to)
 			}
 		})
 	}

@@ -174,6 +174,8 @@ Fork-authored, not yet offered upstream.
   reconciler now waits for the payment, gives a paid booking the same five minutes from
   that moment, and a host who already has the event does not get another. Reassigning an
   unpaid checkout still removes such an event from the old host's calendar (#134).
+- **Reassigning a booking to the host it already has changes nothing.** It deleted that
+  host's calendar event, made another, and told the booker again (#134).
 
 ### Paid booking refunds
 
