@@ -111,6 +111,19 @@ Fork-only.
   GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
   section when there is one. docs/VERIFYING.md shows how to verify a tag.
 
+### Booking side effects
+
+Fork-authored, not yet offered upstream.
+
+- **A slow or unreachable mail server no longer costs a booking its reminders, its webhook
+  or its failure flag.** Creating, moving, cancelling or reassigning a booking did
+  everything on one 30-second limit, email first and the database writes last, so a mail
+  server that did not answer used it all up: no reminder was ever queued, `booking.created`
+  was never sent, and `confirm_failed` stayed off. Reminders are now queued first, the
+  webhook before any email, and every calendar, meeting and mail call has its own time. A
+  confirmation that waited is not sent when the booking was cancelled or moved meanwhile
+  (#130).
+
 ### Paid booking refunds
 
 Fork-authored, not yet offered upstream.

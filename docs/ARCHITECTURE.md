@@ -566,8 +566,10 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   (`is_primary` flag) + attendee + answers. Double-book is guarded by both the
   app-level check (serialized) and a partial unique index on (host_id, start_at).
   HTTP 201 returns immediately; **side effects run in a background goroutine**:
-  per-host Google Calendar event creation (store `external_event_id` per host),
-  per-host confirmation emails (by prefs), attendee confirmation, webhook, reminders.
+  reminders, per-host Google Calendar event creation (store `external_event_id` per host),
+  webhook, per-host confirmation emails (by prefs), attendee confirmation. **In that order,
+  and each network call on its own time limit** (`localCtx`/`networkCtx`): the database
+  writes must not wait for, or share a deadline with, a mail server that does not answer.
   **Idempotency (opt-in):** an `Idempotency-Key` header reserves the request
   (`idempotency_keys`, migration 00024); a retry with the same key + body replays
   the original 201 verbatim instead of creating a duplicate (agent/retry safety),

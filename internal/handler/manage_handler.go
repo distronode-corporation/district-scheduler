@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -292,8 +291,14 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 // logged, never fatal. Shared by the manage-link RescheduleByToken handler and the
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := localCtx()
 	defer cancel()
+
+	// Reminders first, and the webhook before any provider is called: both are only database
+	// writes, and a slow calendar or mail server must not keep them from happening.
+	if err := h.replaceReminderJobs(ctx, bCopy.ID, capturedEtID, bCopy.StartAt); err != nil {
+		h.logger.Error("reschedule: replace reminder jobs", "error", err, "booking_id", bCopy.ID)
+	}
 
 	// LiveKit join URLs expire with the original meeting: re-mint them first so the
 	// email data loaded below, the manage page, and the stored record all carry
@@ -309,41 +314,6 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	d.PreviousStartAt = previousStart
 	d.PreviousEndAt = previousEnd
 	h.applyBranding(ctx, &d)
-
-	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
-	h.moveCalendarEvents(ctx, bCopy.ID, bCopy.StartAt, bCopy.EndAt)
-	// Update the Zoom meeting time too (the join URL is unchanged).
-	h.rescheduleZoomMeeting(ctx, &bCopy)
-
-	// Rotate the token so the original confirmation-email link is invalidated.
-	if tok, err := h.bookingSvc.RotateManageToken(ctx, bCopy.ID); err == nil {
-		d.ManageURL = h.publicURL() + "/manage/" + tok
-	}
-	h.applyInviteDelivery(ctx, &d, bCopy.InviteDelivery, bCopy.HostID)
-	d.ICSSequence = int(bCopy.UpdatedAt.Unix())
-
-	prefs := h.hostPrefsOrDefault(ctx, bCopy.ID, bCopy.HostID)
-	var msgNote, subjNote sql.NullString
-	_ = h.db.QueryRowContext(ctx, `SELECT msg_reschedule, subj_reschedule FROM event_types WHERE id = ?`, capturedEtID).
-		Scan(&msgNote, &subjNote)
-	if msgNote.Valid {
-		d.CustomNote = msgNote.String
-	}
-	if subjNote.Valid {
-		d.SubjectOverride = subjNote.String
-	}
-	if prefs.NotifyReschedule {
-		if err := mailer.SendRescheduleToAttendee(ctx, h.getMailer(), d); err != nil {
-			h.logger.Error("reschedule email (attendee)", "error", err, "booking_id", bCopy.ID)
-		}
-	}
-	if prefs.NotifyHostReschedule {
-		hd := d
-		h.applyHostInvite(ctx, &hd, bCopy.InviteDelivery, bCopy.HostID)
-		if err := mailer.SendRescheduleToHost(ctx, h.getMailer(), hd); err != nil {
-			h.logger.Error("reschedule email (host)", "error", err, "booking_id", bCopy.ID)
-		}
-	}
 
 	// ⚠️ Only a real time change is counted. A host reassignment (reassign.go) also fires
 	// the booking.rescheduled webhook, because a subscriber does need to hear about it, but
@@ -367,8 +337,44 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 		}
 	}
 
-	if err := h.replaceReminderJobs(ctx, bCopy.ID, capturedEtID, bCopy.StartAt); err != nil {
-		h.logger.Error("reschedule: replace reminder jobs", "error", err, "booking_id", bCopy.ID)
+	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
+	h.moveCalendarEvents(ctx, bCopy.ID, bCopy.StartAt, bCopy.EndAt)
+	// Update the Zoom meeting time too (the join URL is unchanged).
+	zoomCtx, zoomDone := networkCtx()
+	h.rescheduleZoomMeeting(zoomCtx, &bCopy)
+	zoomDone()
+
+	mailCtx, mailDataDone := localCtx()
+	defer mailDataDone()
+
+	// Rotate the token so the original confirmation-email link is invalidated.
+	if tok, err := h.bookingSvc.RotateManageToken(mailCtx, bCopy.ID); err == nil {
+		d.ManageURL = h.publicURL() + "/manage/" + tok
+	}
+	h.applyInviteDelivery(mailCtx, &d, bCopy.InviteDelivery, bCopy.HostID)
+	d.ICSSequence = int(bCopy.UpdatedAt.Unix())
+
+	prefs := h.hostPrefsOrDefault(mailCtx, bCopy.ID, bCopy.HostID)
+	var msgNote, subjNote sql.NullString
+	_ = h.db.QueryRowContext(mailCtx, `SELECT msg_reschedule, subj_reschedule FROM event_types WHERE id = ?`, capturedEtID).
+		Scan(&msgNote, &subjNote)
+	if msgNote.Valid {
+		d.CustomNote = msgNote.String
+	}
+	if subjNote.Valid {
+		d.SubjectOverride = subjNote.String
+	}
+	hd := d
+	h.applyHostInvite(mailCtx, &hd, bCopy.InviteDelivery, bCopy.HostID)
+	if prefs.NotifyReschedule {
+		if err := h.sendMail(mailer.SendRescheduleToAttendee, d); err != nil {
+			h.logger.Error("reschedule email (attendee)", "error", err, "booking_id", bCopy.ID)
+		}
+	}
+	if prefs.NotifyHostReschedule {
+		if err := h.sendMail(mailer.SendRescheduleToHost, hd); err != nil {
+			h.logger.Error("reschedule email (host)", "error", err, "booking_id", bCopy.ID)
+		}
 	}
 }
 
