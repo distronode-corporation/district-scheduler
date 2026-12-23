@@ -110,10 +110,17 @@ Fork-authored.
   host in California a day off used to block the end of the working day before it and leave
   the last hour of the day off open for booking; hosts east of UTC had the mirror of that.
   Times without a timezone in a CalDAV event are read in the host's timezone too ([#133]).
+- **No slot is lost at a month boundary when the booker is far from the host.** `from` and
+  `to` in `GET /v1/event-types/{slug}/slots` are now days in the request's `tz`. They were
+  read as the host's days, so for a New York host and a Tokyo booker the last afternoon of a
+  month appeared in neither month. The response has the same fields; a request with `tz` no
+  longer returns slots on days outside the range it asked for, and one without `tz` answers
+  as before ([#136]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
+[#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
 
 ### CalDAV event text
 

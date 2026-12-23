@@ -62,6 +62,9 @@ var (
 //	from=YYYY-MM-DD  (default: today)
 //	to=YYYY-MM-DD    (default: today + max_future_days)
 //	tz=IANA/Zone     (default: UTC)
+//
+// from and to are days in tz, both included. A request without tz gets times in UTC, and
+// its from and to are each host's own local days.
 func (h *Handler) GetSlots(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	tzName := r.URL.Query().Get("tz")
@@ -159,7 +162,8 @@ type slotsWanted struct {
 // computeSlots returns the bookable slots (and the candidate hosts' display map) for
 // an active+public event type over the given optional date range, in tzName. It's
 // the shared core behind the REST GetSlots handler and the MCP get_available_slots
-// tool. tzName "" → UTC; fromStr/toStr "" → today / the max-future cap. Returns one
+// tool. tzName "" → UTC; fromStr/toStr "" → today / the max-future cap. The range is in
+// days of tzName, or of each host when tzName is "" (see GetSlots). Returns one
 // of the sentinel errors above on bad input, or a wrapped error on internal failure.
 func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr string, want slotsWanted) (slotsResult, error) {
 	et, err := h.loadBookableEventType(ctx, slug)
@@ -167,7 +171,8 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		return slotsResult{}, err
 	}
 
-	if tzName == "" {
+	bookerDays := tzName != ""
+	if !bookerDays {
 		tzName = "UTC"
 	}
 	bookerTZ, err := time.LoadLocation(tzName)
@@ -176,9 +181,24 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 	}
 
 	now := time.Now().UTC()
-	dateFrom, dateTo, ok := parseDateRangeStr(fromStr, toStr, now, et.MaxFutureDays)
+	dateFrom, dateTo, ok := parseDateRangeStr(fromStr, toStr, wallClockAsUTC(now, bookerTZ), et.MaxFutureDays)
 	if !ok {
 		return slotsResult{}, errBadDateRange
+	}
+	// The engine walks host-local days. The booker's days are a different span of time,
+	// up to 26 hours away from the host's days of the same dates, so generate over every
+	// host day that can touch them (hosts are between UTC-12 and UTC+14) and keep only the
+	// starts inside. Reading the dates as the host's instead lost the slots at a month
+	// boundary: they fell on a day of the next month for the booker, and the request for
+	// that month started after them (#136).
+	var within slots.Interval
+	if bookerDays {
+		within = slots.Interval{
+			Start: time.Date(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), 0, 0, 0, 0, bookerTZ).UTC(),
+			End:   time.Date(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, 0, 0, 0, 0, bookerTZ).UTC(),
+		}
+		dateFrom = within.Start.Add(-12 * time.Hour).Truncate(24 * time.Hour)
+		dateTo = within.End.Add(14 * time.Hour).Truncate(24 * time.Hour)
 	}
 
 	// Resolve the host pool for this event type by routing mode. Round-robin
@@ -261,6 +281,7 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		DateTo:   dateTo,
 		BookerTZ: bookerTZ,
 		Now:      now,
+		Within:   within,
 	}
 
 	// Taken slots are produced only when the caller asked for them AND this event type
@@ -537,6 +558,13 @@ func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string
 	return events, rows.Err()
 }
 
+// wallClockAsUTC returns the date and time a clock in loc shows at t, as a UTC time: the
+// form parseDateRangeStr takes "now" in, so that "today" is today in loc.
+func wallClockAsUTC(t time.Time, loc *time.Location) time.Time {
+	_, offset := t.In(loc).Zone()
+	return t.UTC().Add(time.Duration(offset) * time.Second)
+}
+
 // parseDateRangeStr resolves from/to date strings (either may be "") to UTC-midnight times.
 // Returns (from, to, ok). ok=false means the params were malformed.
 // maxFutureDays=0 is treated as 365 (no configured limit). The resolved
@@ -544,9 +572,9 @@ func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string
 //
 // The work slot generation does is proportional to the number of days in the range, so
 // the range is bounded on both sides whatever the caller or the event type asks for: the
-// start is never earlier than yesterday (UTC; a booker west of UTC may still be on it),
-// since every slot before now is discarded anyway, and the horizon never exceeds
-// slotHorizonMaxDays, however large the stored max_future_days is.
+// start is never earlier than yesterday (a host west of the clock that now is read on may
+// still be on it), since every slot before now is discarded anyway, and the horizon never
+// exceeds slotHorizonMaxDays, however large the stored max_future_days is.
 func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) (time.Time, time.Time, bool) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	floor := today.AddDate(0, 0, -1)

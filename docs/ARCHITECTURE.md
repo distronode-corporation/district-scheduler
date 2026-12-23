@@ -459,6 +459,11 @@ Booking and rescheduling pages and the embed widget group the displayed starts i
   external free/busy are therefore both read from the start of the host's first day to the
   end of its last, widened by the event type's buffers (regression-tested in
   `slots_busy_test.go` and `slots_edge_day_test.go`).
+- **`from` and `to` are the booker's days**, that is days in the request's `tz`, both
+  included. `computeSlots` generates over the host days that cover them and the engine drops
+  starts outside (`Request.Within`), so two adjacent months return every slot exactly once
+  however far apart the two timezones are. A request with no `tz` keeps the older meaning:
+  each host's own local days, with the times in UTC.
 
 ### Client calendar perf (book.html / manage.html)
 
