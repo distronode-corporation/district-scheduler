@@ -257,3 +257,35 @@ func TestMCP_rescheduleBooking_rejectsPastDate(t *testing.T) {
 		t.Errorf("reschedule_booking to a past date should error; got %+v", res.Content)
 	}
 }
+
+// The dates mean something else when timezone is left out (each host's local days, not UTC
+// days), and an agent can only learn that from the field descriptions.
+func TestMCP_slotDatesSayWhatNoTimezoneMeans(t *testing.T) {
+	h, _, _ := setupWorkspace(t)
+	res, err := connectMCP(t, h).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name != "get_available_slots" {
+			continue
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Properties map[string]struct{ Description string }
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"date_from", "date_to", "timezone"} {
+			if got := schema.Properties[field].Description; !strings.Contains(got, "each host's local days") {
+				t.Errorf("%s is described as %q; want it to say what an omitted timezone means", field, got)
+			}
+		}
+		return
+	}
+	t.Fatal("get_available_slots is not listed")
+}

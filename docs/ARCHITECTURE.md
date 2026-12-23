@@ -455,9 +455,16 @@ Booking and rescheduling pages and the embed widget group the displayed starts i
   confirmed bookings and, crucially, frees a slot whose booking was *cancelled* but
   whose Google event hasn't been deleted yet — without waiting for the reconciler.
 - **Timezone boundary:** slots are generated per host-local day but bookings are
-  stored UTC; a morning slot for a +UTC host maps to the previous UTC day. The busy
-  fetch window is widened ±1–2 days so it isn't missed (regression-tested in
-  `slots_busy_test.go`).
+  stored UTC; a morning slot for a +UTC host maps to the previous UTC day. Bookings and
+  external free/busy are therefore both read from the start of the host's first day to the
+  end of its last, widened by the event type's buffers (regression-tested in
+  `slots_busy_test.go` and `slots_edge_day_test.go`).
+- **`from` and `to` are the booker's days**, that is days in the request's `tz`, both
+  included. `computeSlots` generates over the host days that cover them and the engine drops
+  starts outside (`Request.Within`), so two adjacent months return every slot exactly once
+  however far apart the two timezones are. A request with no `tz` keeps the older meaning:
+  each host's own local days, with the times in UTC. A day starts at its first existing
+  instant (`slots.StartOfDay`): where the clocks skip midnight, that is 01:00.
 
 ### Client calendar perf (book.html / manage.html)
 
@@ -553,6 +560,8 @@ them - the most common "why can't I see those times".
 ## 9. Booking lifecycle
 
 New public and assistant bookings recheck selected external calendars before committing. This uses the same buffer orientation and own-event subtraction as the slots page and checks each required host; round-robin routing filters busy candidates and busy optional guests are omitted. A failed provider check rejects the request with HTTP 503 and a retry message; a busy slot returns HTTP 409. Assistant and MCP bookings keep the same distinction. The external check and database write cannot share a transaction. Rescheduling still uses the existing validation path.
+
+The event type's buffers are part of the overlap check, not only of the slots page: `Create`, `Reschedule` and `ReassignHost` read them inside the transaction, after the host locks, and widen the span they check (`booking.conflictWindow`). The rule is the slots page's: the buffers of the event type being booked count, not those of the booking already there. A negative buffer counts as none, and no write stores one: the API refuses a new one, and a duplicate or a workspace import stores 0 instead. Timestamps are text of varying width, so the query only narrows (`dbtime.OverlapBounds`) and `hostBusy` compares the parsed instants.
 
 Google Meet and Teams event types can opt into `allow_phone_call`. Their booking page and widget then accept an optional `phone` value. A valid number selects a telephone appointment; leaving it empty preserves video. The booking stores its own location type so management pages, calendar retries, and paid confirmation do not generate a video link for a telephone appointment. Event duplication preserves the setting.
 
@@ -688,7 +697,11 @@ Calnode talks to calendars through a **provider abstraction**, not a single vend
   fails naming both addresses rather than with "no writable calendar found". CalDAV implements
   `calendar.SelectionValidator` (below). Free/busy REPORTs each calendar ticked for conflicts
   (`ConflictCalendarIDs`) and makes no discovery requests; an account that never saved a
-  selection reads only its bound collection. A 401/403 wraps `calendar.ErrReauthRequired`, so
+  selection reads only its bound collection. All-day events and floating times (no `Z`, no
+  `TZID`) are read in the host's timezone (`users.iana_timezone`), so a day off is the host's
+  day rather than a UTC one; the REPORT asks for 26 hours more on each side, because the server
+  matches such events in a timezone of its own choosing. In a `DURATION`, days and weeks keep
+  the wall clock across a DST change and hours are exact. A 401/403 wraps `calendar.ErrReauthRequired`, so
   a revoked app password shows as "needs reconnecting" in the picker.
   **Listing never leaves the bound collection's origin.** It runs on every picker load and
   every saved selection, with the account's credentials, against hrefs the server chooses, so
