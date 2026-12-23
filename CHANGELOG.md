@@ -127,9 +127,16 @@ Fork-authored.
 - **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
   other places the last hour of the day before was counted to the wrong day once a year: it
   could be missing from its own day, or be offered although it was booked.
+- **A weekly rule with a time that cannot be read is refused.** `POST
+  /v1/availability-rules` stored any text as a time, and one rule ending at `24:00` made
+  every booking page of that host answer 500. Creating a rule now makes the same checks as
+  changing one: both times are `HH:MM`, and the end is after the start. An
+  `event_type_id` that matches no event type answers 400 instead of 500. A rule stored
+  before this that cannot be read opens no hours and is named in the log ([#129]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
+[#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 [#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
 

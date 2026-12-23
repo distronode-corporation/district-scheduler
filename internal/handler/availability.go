@@ -40,6 +40,28 @@ func (h *Handler) CreateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, http.StatusBadRequest, "day_of_week must be 0 (Sun) through 6 (Sat)")
 		return
 	}
+	if !validHHMM(req.StartTime) || !validHHMM(req.EndTime) {
+		h.writeError(w, http.StatusBadRequest, "start_time and end_time must be HH:MM (e.g. 09:00)")
+		return
+	}
+	if req.StartTime >= req.EndTime {
+		h.writeError(w, http.StatusBadRequest, "end_time must be after start_time")
+		return
+	}
+	if req.EventTypeID != nil {
+		var found int
+		err := h.db.QueryRowContext(r.Context(),
+			`SELECT 1 FROM event_types WHERE id = ?`, *req.EventTypeID).Scan(&found)
+		if err == sql.ErrNoRows {
+			h.writeError(w, http.StatusBadRequest, "event_type_id does not match an event type")
+			return
+		}
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "create availability rule: look up event type", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
 
 	id := uid.New()
 	_, err := h.db.ExecContext(r.Context(), `
