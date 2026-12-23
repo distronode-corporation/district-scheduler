@@ -33,3 +33,13 @@ func Now() string { return time.Now().UTC().Format(DateTime) }
 // NowMilli returns the current UTC time in the RFC3339Milli layout — the
 // replacement for strftime('%Y-%m-%dT%H:%M:%fZ','now').
 func NowMilli() string { return time.Now().UTC().Format(RFC3339Milli) }
+
+// OverlapBounds returns text bounds that select every row overlapping [from, to) with
+// "start_at < to AND end_at > from". Columns written as RFC3339Nano have no fixed width, so
+// within one second their text does not sort by time ("10:30:00Z" is after "10:30:00.5Z").
+// The bounds are whole seconds just outside the range, which can let in a row that only
+// comes within two seconds of it: a caller that must be exact compares the parsed times.
+func OverlapBounds(from, to time.Time) (fromText, toText string) {
+	return from.UTC().Truncate(time.Second).Add(-time.Second).Format(time.RFC3339),
+		to.UTC().Truncate(time.Second).Add(time.Second).Format(time.RFC3339)
+}

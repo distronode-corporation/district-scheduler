@@ -3,6 +3,7 @@ package dbtime_test
 import (
 	"regexp"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -49,3 +50,21 @@ func TestLayoutsMatchSQLite(t *testing.T) {
 var digits = regexp.MustCompile(`[0-9]`)
 
 func mask(s string) string { return digits.ReplaceAllString(s, "N") }
+
+// Every row overlapping the range has to pass the text comparison, whatever fraction of a
+// second it was written with.
+func TestOverlapBounds(t *testing.T) {
+	base := time.Date(2026, 3, 10, 10, 30, 0, 0, time.UTC)
+	for _, from := range []time.Duration{0, time.Nanosecond, 500 * time.Millisecond, 999999999} {
+		for _, step := range []time.Duration{time.Nanosecond, 300 * time.Millisecond, time.Second, 90 * time.Second} {
+			edge := base.Add(from)
+			lo, hi := dbtime.OverlapBounds(edge, edge)
+			if end := edge.Add(step).Format(time.RFC3339Nano); end <= lo {
+				t.Errorf("a row ending at %s is not after %s", end, lo)
+			}
+			if start := edge.Add(-step).Format(time.RFC3339Nano); start >= hi {
+				t.Errorf("a row starting at %s is not before %s", start, hi)
+			}
+		}
+	}
+}

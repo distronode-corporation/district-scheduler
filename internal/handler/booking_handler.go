@@ -537,6 +537,8 @@ func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*book
 		return nil, errEventTypeNotFound
 	}
 	et.ShowTakenSlots = showTaken != 0
+	// A negative buffer counts as none, as it does when the booking is written.
+	et.BufferBeforeMinutes, et.BufferAfterMinutes = max(et.BufferBeforeMinutes, 0), max(et.BufferAfterMinutes, 0)
 	return &et, nil
 }
 

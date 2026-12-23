@@ -3,6 +3,8 @@ package caldav
 import (
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/slots"
 )
 
 // icsEvent is the minimal slice of a VEVENT we need for conflict checking.
@@ -15,8 +17,9 @@ type icsEvent struct {
 // parseVEvents extracts the VEVENT components from a VCALENDAR body, pulling DTSTART/DTEND
 // (or DURATION) into concrete times. It is deliberately small: it does NOT expand RRULEs —
 // FreeBusy asks the server to expand recurrence (CalDAV <C:expand>), so the events handed
-// here are already concrete instances. Unparseable events are skipped.
-func parseVEvents(data string) []icsEvent {
+// here are already concrete instances. Unparseable events are skipped. loc is the zone of the
+// values that name none (see parseICSTime).
+func parseVEvents(data string, loc *time.Location) []icsEvent {
 	lines := unfold(data)
 	var out []icsEvent
 	var cur *icsEvent
@@ -32,10 +35,10 @@ func parseVEvents(data string) []icsEvent {
 			}
 		case "END":
 			if strings.EqualFold(value, "VEVENT") && cur != nil {
-				// Default end if none was given: all-day → +24h, timed → same as start.
+				// Default end if none was given: all-day → the next midnight, timed → same as start.
 				if cur.end.IsZero() && !cur.start.IsZero() {
 					if startDate {
-						cur.end = cur.start.Add(24 * time.Hour)
+						cur.end = addDays(cur.start, 1)
 					} else {
 						cur.end = cur.start
 					}
@@ -49,17 +52,23 @@ func parseVEvents(data string) []icsEvent {
 			}
 			switch upper {
 			case "DTSTART":
-				if t, isDate, ok := parseICSTime(params, value); ok {
+				if t, isDate, ok := parseICSTime(params, value, loc); ok {
 					cur.start = t
 					startDate = isDate
 				}
 			case "DTEND":
-				if t, _, ok := parseICSTime(params, value); ok {
+				if t, _, ok := parseICSTime(params, value, loc); ok {
 					cur.end = t
 				}
 			case "DURATION":
-				if d, ok := parseICSDuration(value); ok && !cur.start.IsZero() {
-					cur.end = cur.start.Add(d)
+				if days, exact, ok := parseICSDuration(value); ok && !cur.start.IsZero() {
+					// Calendar days in the event's own zone, which are not all 24 hours
+					// long (DST), and then the exact part.
+					if startDate {
+						cur.end = addDays(cur.start, days).Add(exact)
+					} else {
+						cur.end = cur.start.AddDate(0, 0, days).Add(exact)
+					}
 				}
 			case "TRANSP":
 				cur.transparent = strings.EqualFold(strings.TrimSpace(value), "TRANSPARENT")
@@ -69,6 +78,12 @@ func parseVEvents(data string) []icsEvent {
 		}
 	}
 	return out
+}
+
+// addDays returns the start of the day that is n days after date, itself the start of a day.
+func addDays(date time.Time, n int) time.Time {
+	y, m, d := date.Date()
+	return slots.StartOfDay(y, m, d+n, date.Location())
 }
 
 // unfold joins RFC 5545 folded lines (a continuation line starts with a space or tab) and
@@ -109,15 +124,18 @@ func splitLine(ln string) (name string, params map[string]string, value string) 
 }
 
 // parseICSTime parses an iCalendar date/date-time value, honouring VALUE=DATE and TZID.
-// Returns (time, isDateOnly, ok). Floating times (no Z, no TZID) are treated as UTC.
-func parseICSTime(params map[string]string, value string) (time.Time, bool, bool) {
+// Returns (time, isDateOnly, ok). A date and a floating time (no Z, no TZID) mean the
+// calendar's local day and wall clock, not UTC, so they are read in loc; so is a time whose
+// TZID is not a zone we know. The result stays in the zone it was read in, so that adding
+// days to it keeps the wall clock across a DST change.
+func parseICSTime(params map[string]string, value string, loc *time.Location) (time.Time, bool, bool) {
 	value = strings.TrimSpace(value)
 	if strings.EqualFold(params["VALUE"], "DATE") || (len(value) == 8 && !strings.Contains(value, "T")) {
 		t, err := time.Parse("20060102", value)
 		if err != nil {
 			return time.Time{}, false, false
 		}
-		return t.UTC(), true, true
+		return slots.StartOfDay(t.Year(), t.Month(), t.Day(), loc), true, true
 	}
 	if strings.HasSuffix(value, "Z") {
 		t, err := time.Parse("20060102T150405Z", value)
@@ -127,7 +145,6 @@ func parseICSTime(params map[string]string, value string) (time.Time, bool, bool
 		return t.UTC(), false, true
 	}
 	// Local time, possibly with a TZID.
-	loc := time.UTC
 	if tz := params["TZID"]; tz != "" {
 		if l, err := time.LoadLocation(tz); err == nil {
 			loc = l
@@ -137,14 +154,16 @@ func parseICSTime(params map[string]string, value string) (time.Time, bool, bool
 	if err != nil {
 		return time.Time{}, false, false
 	}
-	return t.UTC(), false, true
+	return t, false, true
 }
 
-// parseICSDuration parses an RFC 5545 duration like "PT1H30M", "P1D", "-PT15M".
-func parseICSDuration(v string) (time.Duration, bool) {
+// parseICSDuration parses an RFC 5545 duration like "PT1H30M", "P1D", "-PT15M". Weeks and
+// days are calendar time and are returned as days, apart from the exact hours, minutes and
+// seconds (section 3.3.6).
+func parseICSDuration(v string) (days int, exact time.Duration, ok bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
-		return 0, false
+		return 0, 0, false
 	}
 	neg := false
 	if v[0] == '-' {
@@ -154,10 +173,9 @@ func parseICSDuration(v string) (time.Duration, bool) {
 		v = v[1:]
 	}
 	if len(v) == 0 || v[0] != 'P' {
-		return 0, false
+		return 0, 0, false
 	}
 	v = v[1:]
-	var total time.Duration
 	inTime := false
 	num := ""
 	for _, r := range v {
@@ -171,26 +189,26 @@ func parseICSDuration(v string) (time.Duration, bool) {
 			num = ""
 			switch r {
 			case 'W':
-				total += time.Duration(n) * 7 * 24 * time.Hour
+				days += 7 * n
 			case 'D':
-				total += time.Duration(n) * 24 * time.Hour
+				days += n
 			case 'H':
-				total += time.Duration(n) * time.Hour
+				exact += time.Duration(n) * time.Hour
 			case 'M':
 				if inTime {
-					total += time.Duration(n) * time.Minute
+					exact += time.Duration(n) * time.Minute
 				}
 			case 'S':
-				total += time.Duration(n) * time.Second
+				exact += time.Duration(n) * time.Second
 			default:
-				return 0, false
+				return 0, 0, false
 			}
 		}
 	}
 	if neg {
-		total = -total
+		days, exact = -days, -exact
 	}
-	return total, true
+	return days, exact, true
 }
 
 func atoi(s string) int {

@@ -116,3 +116,21 @@ func TestParseDateRangeStr_capsAHugeConfiguredHorizon(t *testing.T) {
 		t.Errorf("span = %d days; want the absolute cap %d", days, slotHorizonMaxDays)
 	}
 }
+
+// "Today" is today where the booker is: at 02:00 UTC on the 15th it is still the 14th in
+// Los Angeles and already the 15th, 14:00, in Auckland.
+func TestParseDateRangeStr_todayIsTheBookersToday(t *testing.T) {
+	now := time.Date(2026, 6, 15, 2, 0, 0, 0, time.UTC)
+	for zone, want := range map[string]string{
+		"UTC": "2026-06-15", "America/Los_Angeles": "2026-06-14", "Pacific/Auckland": "2026-06-15",
+	} {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, _, ok := parseDateRangeStr("", "", wallClockAsUTC(now, loc), 60)
+		if got := from.Format("2006-01-02"); !ok || got != want {
+			t.Errorf("%s: today = %s (ok=%v); want %s", zone, got, ok, want)
+		}
+	}
+}

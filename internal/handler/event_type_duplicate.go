@@ -130,7 +130,8 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 	// column the copy inherits is named once, and its value never passes through this
 	// process, so a column cannot be quietly zeroed or truncated in transit. The
 	// overridden fields are the only literals here. created_at is omitted so the copy
-	// gets its own creation timestamp from the column default.
+	// gets its own creation timestamp from the column default. A negative buffer, stored
+	// before they were refused, becomes none.
 	//
 	// ⛔ workspace_id is copied from the SOURCE row rather than left to the column
 	// default, which would resolve to whatever this session is bound to
@@ -157,7 +158,8 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 		  duration_minutes, slot_interval_minutes,
 		  location_type, location_value, allow_phone_call,
 		  routing_mode, rr_strategy,
-		  buffer_before_minutes, buffer_after_minutes,
+		  CASE WHEN buffer_before_minutes < 0 THEN 0 ELSE buffer_before_minutes END,
+		  CASE WHEN buffer_after_minutes < 0 THEN 0 ELSE buffer_after_minutes END,
 		  min_notice_minutes, max_future_days, max_active_bookings, seat_limit,
 		  0, is_public, show_taken_slots, NULL,
 		  msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
