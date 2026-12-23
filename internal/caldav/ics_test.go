@@ -52,7 +52,7 @@ func TestParseICSTime(t *testing.T) {
 		{"date by shape", nil, "20261217", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), true, true},
 		{"tzid", map[string]string{"TZID": "America/Toronto"}, "20261217T100000",
 			time.Date(2026, 12, 17, 10, 0, 0, 0, toronto).UTC(), false, true},
-		// An unknown zone falls back to UTC rather than dropping the event.
+		// An unknown zone falls back to the calendar's own (UTC here) rather than dropping the event.
 		{"unknown tzid", map[string]string{"TZID": "Mars/Olympus"}, "20261217T100000",
 			time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC), false, true},
 		{"floating", nil, " 20261217T100000 ", time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC), false, true},
@@ -60,7 +60,7 @@ func TestParseICSTime(t *testing.T) {
 		{"bad utc", nil, "2026121715Z", time.Time{}, false, false},
 		{"bad local", nil, "tomorrow at ten", time.Time{}, false, false},
 	} {
-		got, isDate, ok := parseICSTime(tc.params, tc.in)
+		got, isDate, ok := parseICSTime(tc.params, tc.in, time.UTC)
 		if ok != tc.okay || isDate != tc.isDate || !got.Equal(tc.want) {
 			t.Errorf("%s: parseICSTime(%q) = %v, %v, %v; want %v, %v, %v",
 				tc.name, tc.in, got, isDate, ok, tc.want, tc.isDate, tc.okay)
@@ -101,7 +101,7 @@ func TestParseVEvents(t *testing.T) {
 		"END:VCALENDAR",
 	}, "\r\n")
 
-	got := parseVEvents(body)
+	got := parseVEvents(body, time.UTC)
 	if len(got) != 5 {
 		t.Fatalf("parsed %d events, want 5: %+v", len(got), got)
 	}

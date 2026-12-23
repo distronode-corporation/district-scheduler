@@ -691,7 +691,10 @@ Calnode talks to calendars through a **provider abstraction**, not a single vend
   fails naming both addresses rather than with "no writable calendar found". CalDAV implements
   `calendar.SelectionValidator` (below). Free/busy REPORTs each calendar ticked for conflicts
   (`ConflictCalendarIDs`) and makes no discovery requests; an account that never saved a
-  selection reads only its bound collection. A 401/403 wraps `calendar.ErrReauthRequired`, so
+  selection reads only its bound collection. All-day events and floating times (no `Z`, no
+  `TZID`) are read in the host's timezone (`users.iana_timezone`), so a day off is the host's
+  day rather than a UTC one; the REPORT asks for a day more on each side, because the server
+  matches such events in a timezone of its own choosing. A 401/403 wraps `calendar.ErrReauthRequired`, so
   a revoked app password shows as "needs reconnecting" in the picker.
   **Listing never leaves the bound collection's origin.** It runs on every picker load and
   every saved selection, with the account's credentials, against hrefs the server chooses, so

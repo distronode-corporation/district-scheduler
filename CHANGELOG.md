@@ -106,9 +106,14 @@ Fork-authored.
   west of UTC in the late afternoon of the last, although their calendar was busy; the
   booking was then refused. The same window now covers a buffer that reaches in from just
   outside those days ([#122]).
+- **An all-day event on a CalDAV calendar blocks the host's day, not a UTC day.** For a
+  host in California a day off used to block the end of the working day before it and leave
+  the last hour of the day off open for booking; hosts east of UTC had the mirror of that.
+  Times without a timezone in a CalDAV event are read in the host's timezone too ([#133]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
+[#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 
 ### CalDAV event text
 
