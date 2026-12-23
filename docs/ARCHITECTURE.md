@@ -554,6 +554,8 @@ them - the most common "why can't I see those times".
 
 New public and assistant bookings recheck selected external calendars before committing. This uses the same buffer orientation and own-event subtraction as the slots page and checks each required host; round-robin routing filters busy candidates and busy optional guests are omitted. A failed provider check rejects the request with HTTP 503 and a retry message; a busy slot returns HTTP 409. Assistant and MCP bookings keep the same distinction. The external check and database write cannot share a transaction. Rescheduling still uses the existing validation path.
 
+The event type's buffers are part of the overlap check, not only of the slots page: `Create`, `Reschedule` and `ReassignHost` read them inside the transaction, after the host locks, and widen the span they check (`booking.conflictWindow`). The rule is the slots page's: the buffers of the event type being booked count, not those of the booking already there.
+
 Google Meet and Teams event types can opt into `allow_phone_call`. Their booking page and widget then accept an optional `phone` value. A valid number selects a telephone appointment; leaving it empty preserves video. The booking stores its own location type so management pages, calendar retries, and paid confirmation do not generate a video link for a telephone appointment. Event duplication preserves the setting.
 
 `internal/booking/service.go` (transactions) + `internal/handler/booking_handler.go`

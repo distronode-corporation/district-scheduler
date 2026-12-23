@@ -90,6 +90,20 @@ Fork-only.
   so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
   the workflow analyses it like any other. It takes over once default setup is turned off.
 
+### Availability and booking conflicts
+
+Fork-authored.
+
+- **Buffers are enforced when a booking is made, not only when times are listed.** A stale
+  booking page, a direct API call or an assistant could still book a start inside the
+  buffer around another booking. Create, reschedule and reassign now check the event
+  type's buffers inside the booking transaction, with the same rule the slots page uses:
+  the buffers of the event type being booked count, not those of the booking already
+  there. Reassigning a booking to a host with another booking inside the buffer now
+  answers 409. Existing bookings are not touched ([#123]).
+
+[#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
+
 ### CalDAV event text
 
 Fork-authored.
