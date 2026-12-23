@@ -225,7 +225,7 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		wg.Add(1)
 		go func(i int, ph poolHost) {
 			defer wg.Done()
-			ha, degraded, err := h.hostAvailability(ctx, ph.id, et.ID, dateFrom, dateTo)
+			ha, degraded, err := h.hostAvailability(ctx, ph.id, et, dateFrom, dateTo)
 			if err != nil {
 				errsByHost[i] = err
 				return
@@ -362,8 +362,6 @@ func (h *Handler) hostDisplayMap(ctx context.Context, ids []string) map[string]m
 	return out
 }
 
-// hostAvailability loads one host's timezone, availability rules, overrides, and
-// busy intervals (DB bookings + Google Calendar free/busy) for the date range.
 // loadHostSchedule loads a host's timezone plus the raw availability inputs (weekly
 // rules + date overrides) that slots.ResolveDayWindows needs for eventTypeID. Shared by
 // hostAvailability (slot generation, which layers busy-booking loading on top) and
@@ -433,20 +431,26 @@ func (h *Handler) loadHostSchedule(ctx context.Context, userID, eventTypeID stri
 	return hostLoc, rules, overrides, nil
 }
 
-func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID string, dateFrom, dateTo time.Time) (slots.HostAvailability, bool, error) {
-	hostLoc, rules, overrides, err := h.loadHostSchedule(ctx, userID, eventTypeID)
+// hostAvailability loads one host's timezone, availability rules, overrides, and busy
+// intervals (DB bookings + external calendar free/busy) for the host-local days dateFrom
+// to dateTo (UTC midnights naming calendar dates, as the slot engine takes them).
+func (h *Handler) hostAvailability(ctx context.Context, userID string, et *bookableEventType, dateFrom, dateTo time.Time) (slots.HostAvailability, bool, error) {
+	hostLoc, rules, overrides, err := h.loadHostSchedule(ctx, userID, et.ID)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
 
-	// Widen the busy window by a day on each side. Slots are generated for
-	// host-local days, but bookings are stored in UTC — a morning slot for a
-	// positive-UTC-offset host (e.g. NZ) maps to the *previous* UTC day, so a
-	// tight [dateFrom, dateTo] UTC window would miss the booking that blocks it
-	// and the slot would be wrongly offered (then 409 at booking time).
-	// Over-fetching is harmless: the engine only subtracts busy that overlaps.
-	busyFrom := dateFrom.Add(-24 * time.Hour).Format(time.RFC3339)
-	busyTo := dateTo.Add(48 * time.Hour).Format(time.RFC3339)
+	// Everything below reads busy time over the HOST's days, not the UTC days of the same
+	// dates: slots are generated for host-local days, so a morning slot for a
+	// positive-UTC-offset host (e.g. NZ) falls on the *previous* UTC day and a late one in
+	// California on the next. A UTC window missed the conflict there, and the slot was
+	// offered only to be refused with a 409. The buffers widen it, because a meeting just
+	// outside these days still blocks the slots its buffer reaches.
+	busyFrom := time.Date(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), 0, 0, 0, 0, hostLoc).
+		Add(-time.Duration(et.BufferAfterMinutes) * time.Minute).UTC()
+	busyTo := time.Date(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, 0, 0, 0, 0, hostLoc).
+		Add(time.Duration(et.BufferBeforeMinutes) * time.Minute).UTC()
+	busyFromStr, busyToStr := busyFrom.Format(time.RFC3339Nano), busyTo.Format(time.RFC3339Nano)
 	// Count every booking this host attends (primary OR a Group/fixed-host seat) as
 	// busy — join booking_hosts rather than matching bookings.host_id, so a host on
 	// a multi-host call isn't offered an overlapping slot on another event.
@@ -454,8 +458,8 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE bh.user_id = ? AND b.status != 'cancelled'
-		  AND b.start_at >= ? AND b.start_at < ?`,
-		userID, busyFrom, busyTo)
+		  AND b.start_at < ? AND b.end_at > ?`,
+		userID, busyToStr, busyFromStr)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
@@ -485,7 +489,7 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 	// only while we believe a Google event still exists (it's cleared on a successful
 	// cancel, inline or via the reconciler), so this targets exactly our own events.
 	// Materialise fully before the free/busy call (single-connection pool).
-	ownEvents, err := h.ownCalendarEvents(ctx, userID, busyFrom, busyTo)
+	ownEvents, err := h.ownCalendarEvents(ctx, userID, busyFromStr, busyToStr)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
@@ -496,7 +500,7 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 	// and rejects these slots at commit time).
 	degraded := false
 	if gc := h.getCal(); gc != nil {
-		if gcalBusy, err := gc.FreeBusy(ctx, userID, dateFrom, dateTo.Add(24*time.Hour)); err != nil {
+		if gcalBusy, err := gc.FreeBusy(ctx, userID, busyFrom, busyTo); err != nil {
 			h.logger.ErrorContext(ctx, "slots: gcal freebusy", "error", err, "host", userID)
 			degraded = true
 		} else {

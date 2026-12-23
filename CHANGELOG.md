@@ -101,7 +101,13 @@ Fork-authored.
   the buffers of the event type being booked count, not those of the booking already
   there. Reassigning a booking to a host with another booking inside the buffer now
   answers 409. Existing bookings are not touched ([#123]).
+- **The slots page reads external calendars for the host's days, not the UTC days.** A host
+  east of UTC could be shown as free in the morning of the first day asked for, and one
+  west of UTC in the late afternoon of the last, although their calendar was busy; the
+  booking was then refused. The same window now covers a buffer that reaches in from just
+  outside those days ([#122]).
 
+[#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
 
 ### CalDAV event text
