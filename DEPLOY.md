@@ -70,7 +70,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `PORT` | no | `3000` | The app listens on `$PORT`. Many platforms inject their own (Railway injects `8080`) — let them. |
 | `EMAIL_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` | no¹ | — / `587` | SMTP. Can also be set later in Settings → Email (DB-stored, encrypted). |
 | `EMAIL_SMTP_CONNECT_HOST` / `EMAIL_SMTP_CONNECT_PORT` | no | SMTP host / port | TCP relay address, loaded at startup. Applies to environment and database SMTP settings; TLS and authentication still use the SMTP host. |
-| `EMAIL_SMTP_TLS` / `_STARTTLS` | no | `false` / `true` | `STARTTLS` for 587, implicit `TLS` for 465. STARTTLS is on unless `EMAIL_SMTP_TLS=true`; plaintext SMTP needs an explicit `EMAIL_SMTP_STARTTLS=false` (for example a local test mail catcher). The `EMAIL_SMTP_*` values seed the stored email settings only while none are stored (normally the first boot); after that, change them in Settings → Email. |
+| `EMAIL_SMTP_TLS` / `_STARTTLS` | no | `false` / `true` | `STARTTLS` for 587, implicit `TLS` for 465. STARTTLS is on unless `EMAIL_SMTP_TLS=true`; plaintext SMTP needs an explicit `EMAIL_SMTP_STARTTLS=false` (for example a local test mail catcher). On a single-tenant instance, the `EMAIL_SMTP_*` (except `_CONNECT_*`) and `EMAIL_FROM_*` values seed the stored email settings only while no SMTP host or Resend API key is stored (normally the first boot); after that, change them in Settings → Email. |
 | `EMAIL_FROM_ADDRESS` / `EMAIL_FROM_NAME` | no | `bookings@localhost` / `District AI Scheduling` | The From identity. Set `EMAIL_FROM_NAME` to your own business name: it is what a booker reads in their inbox. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | no | — | Google sign-in + calendar. Can also be set in Settings → Google OAuth. |
 | `LITESTREAM_REPLICA_URL` | recommended | — | Enables continuous SQLite backup (see §6). |
@@ -83,7 +83,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `SENTRY_RELEASE` | no | the build's commit | The `release` events carry. The image stamps the commit (`COMMIT` build arg), so this needs no setting there; a build with no commit reports `district-scheduler@<version>`. |
 | `STT_BASE_URL` | no | `https://api.deepgram.com` | Speech-to-text endpoint **host** for meeting transcription, e.g. a regional endpoint so recording audio stays in one jurisdiction. Host only — the path, model and options are fixed. Shown read-only in Settings → Notetaker as `stt_base_url`. |
 
-¹ Email is optional to boot, but bookings won't send confirmations until SMTP is configured (env **or** the admin UI). Precedence is **env var > DB setting > default**.
+¹ Email is optional to boot, but bookings won't send confirmations until SMTP is configured (env **or** the admin UI). Precedence is **DB setting > env var > default**: once an SMTP host or a Resend API key is stored, the stored email settings are used and changing `EMAIL_SMTP_*` or `EMAIL_FROM_*` has no effect. The exception is `EMAIL_SMTP_CONNECT_*`, which is never stored and always comes from the environment. In multi-tenant mode the same order applies per workspace: its own stored settings first, and the environment settings for a workspace that has none.
 
 ---
 
