@@ -672,8 +672,8 @@ and the delete then removes it. To move a workspace:
 3. **Export, and check the document before you delete.** A `stripe.refund` or `zoom.delete` job
    that is `pending` or `running`, or a booking still at `refunding`, can finish between the
    export and the delete, which then goes through while the document says it has not. Wait until
-   it is done, then export again. A `zoom.delete` job that `failed` leaves its meeting at Zoom:
-   delete that one by hand, because nothing will after the move.
+   it is done, then export again. A `zoom.delete` job that `failed` can leave its meeting at Zoom:
+   check there, and delete it by hand if it still exists, because nothing will after the move.
 4. **Delete at once.** Reminders and webhooks sent since the export are still queued in the
    document, and are sent again after the import.
 5. **Import** into the new instance. A new workspace is `active`; the document does not change that.
