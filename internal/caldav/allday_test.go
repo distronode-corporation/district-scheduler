@@ -247,3 +247,23 @@ func TestParseICSTime_skippedByTheClocks(t *testing.T) {
 		}
 	}
 }
+
+// A clock time that occurs twice when summer time ends is the first of the two (RFC 5545
+// section 3.3.5), on either side of UTC.
+func TestParseICSTime_occursTwice(t *testing.T) {
+	for _, tc := range []struct{ zone, value, want string }{
+		{"Europe/Berlin", "20261025T013000", "2026-10-24T23:30:00Z"},
+		{"Europe/Berlin", "20261025T020000", "2026-10-25T00:00:00Z"},
+		{"Europe/Berlin", "20261025T023000", "2026-10-25T00:30:00Z"},
+		{"Europe/Berlin", "20261025T030000", "2026-10-25T02:00:00Z"},
+		{"America/New_York", "20261101T013000", "2026-11-01T05:30:00Z"},
+		{"America/New_York", "20261101T020000", "2026-11-01T07:00:00Z"},
+		{"Australia/Lord_Howe", "20260405T014500", "2026-04-04T14:45:00Z"}, // half an hour
+		{"UTC", "20261025T023000", "2026-10-25T02:30:00Z"},
+	} {
+		got, _, ok := parseICSTime(map[string]string{"TZID": tc.zone}, tc.value, time.UTC)
+		if !ok || got.UTC().Format(time.RFC3339) != tc.want {
+			t.Errorf("%s %s = %s (ok %v); want %s", tc.zone, tc.value, got.UTC().Format(time.RFC3339), ok, tc.want)
+		}
+	}
+}

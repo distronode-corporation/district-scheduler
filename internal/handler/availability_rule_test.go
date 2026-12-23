@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -258,5 +259,27 @@ func TestStoredRuleWithUnreadableTimes_isSkipped(t *testing.T) {
 	h.CreateBooking(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Errorf("booking: status = %d; want 201 - %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The event type can be deleted between the check for it and the write.
+func TestCreateAvailabilityRule_eventTypeDeletedMeanwhile(t *testing.T) {
+	h, database, key, _ := setupWorkspaceWithDB(t)
+	if database.Dialect() != db.DialectSQLite {
+		t.Skip("the trigger that stands in for the other request is SQLite's")
+	}
+	slug := "deleted-" + uid.New()[:8]
+	createEventType(t, h, key, `{"slug":"`+slug+`","name":"Deleted","duration_minutes":30}`)
+	var id string
+	if err := database.QueryRow(`SELECT id FROM event_types WHERE slug = ?`, slug).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`CREATE TRIGGER deleted_meanwhile BEFORE INSERT ON availability_rules
+		BEGIN DELETE FROM event_types WHERE id = NEW.event_type_id; END`); err != nil {
+		t.Fatal(err)
+	}
+	code, resp := createRule(t, h, key, `{"event_type_id":"`+id+`","day_of_week":1,"start_time":"09:00","end_time":"11:00"}`)
+	if code != http.StatusBadRequest {
+		t.Errorf("status = %d; want 400 - %v", code, resp)
 	}
 }

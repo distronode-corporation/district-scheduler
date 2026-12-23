@@ -98,9 +98,10 @@ func addDays(date time.Time, n int) time.Time {
 	return slots.StartOfDay(y, m, d+n, date.Location())
 }
 
-// localTime is time.Date, except for a clock time that a DST change skips. RFC 5545 section
-// 3.3.5 reads that one with the UTC offset from before the gap, so 02:30 on the day New York
-// skips 02:00 to 03:00 is 03:30; time.Date may answer 01:30.
+// localTime is time.Date, except for a clock time that a DST change skips or repeats, where
+// time.Date picks either answer. RFC 5545 section 3.3.5 reads a skipped one with the UTC
+// offset from before the gap, so 02:30 on the day New York skips 02:00 to 03:00 is 03:30, and
+// takes the first of the two when the clock time occurs twice.
 func localTime(year int, month time.Month, day, hour, min, sec int, loc *time.Location) time.Time {
 	t := time.Date(year, month, day, hour, min, sec, 0, loc)
 	wall := time.Date(year, month, day, hour, min, sec, 0, time.UTC)
@@ -109,6 +110,13 @@ func localTime(year int, month time.Month, day, hour, min, sec int, loc *time.Lo
 	// offset is the one to use.
 	if before := wall.Add(-time.Duration(offset) * time.Second); before.After(t) {
 		return before.In(loc)
+	}
+	// Read with the offset from before the last change, a repeated clock time lies before it.
+	if change, _ := t.ZoneBounds(); !change.IsZero() {
+		_, offset := change.Add(-time.Second).Zone()
+		if first := wall.Add(-time.Duration(offset) * time.Second); first.Before(change) {
+			return first.In(loc)
+		}
 	}
 	return t
 }

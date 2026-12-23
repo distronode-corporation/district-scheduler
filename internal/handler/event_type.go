@@ -610,8 +610,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, http.StatusBadRequest, "price_cents cannot be negative (0 = free)")
 			return
 		}
-		// Whether a price may be set at all is checked below, against the stored one.
-		set("price_cents", *req.PriceCents)
+		// Written below, once it is compared with the stored one.
 	}
 	if req.Currency != nil {
 		cur := strings.ToLower(strings.TrimSpace(*req.Currency))
@@ -763,6 +762,11 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	if req.PriceCents != nil && *req.PriceCents > 0 && *req.PriceCents != curPriceCents && h.getStripe() == nil {
 		h.writeError(w, http.StatusBadRequest, "connect Stripe in Settings → Payments before setting a price")
 		return
+	}
+	// An unchanged price is not written: it was read a moment ago, and writing it back could
+	// undo a change another request made since.
+	if req.PriceCents != nil && *req.PriceCents != curPriceCents {
+		set("price_cents", *req.PriceCents)
 	}
 
 	// Validate the location only when this patch actually CHANGES it, comparing what

@@ -73,6 +73,10 @@ func (h *Handler) CreateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 			h.writeError(w, http.StatusConflict, "a rule for this day and time already exists")
 			return
 		}
+		if req.EventTypeID != nil && db.IsForeignKeyViolation(err) { // deleted since the check above
+			h.writeError(w, http.StatusBadRequest, "event_type_id does not match an event type")
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "create availability rule", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return

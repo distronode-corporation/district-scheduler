@@ -136,8 +136,8 @@ Fork-authored.
 - **A CalDAV event blocks its whole length in three more cases.** An event that gives its
   length before its start was read as having no length, or as one day if it was all-day.
   The pause between two alerts of a repeating reminder was taken for the length of the
-  event. And a start or end inside the hour skipped by the change to summer time could be
-  read an hour early ([#158]).
+  event. And a start or end inside the hour that the change to summer time skips, or that the
+  change back repeats, could be read an hour off ([#158]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
@@ -151,9 +151,9 @@ Fork-authored.
 Fork-authored.
 
 - **A team's public page lists the event types its members host.** It listed only event
-  types carrying the team's id, which nothing but the demo data ever writes, so the page
-  showed the members and nothing to book. Only public, active event types appear, and an
-  archived member does not count ([#131]).
+  types carrying the team's id, which only the demo data and a copy of such an event type
+  have, so the page showed the members and nothing to book. The id no longer counts. Only
+  public, active event types appear, and an archived member does not count ([#131]).
 - **A paid event type can still be edited after Stripe is disconnected.** The editor sends
   the price with every save, and any price was refused without Stripe, so such an event
   type could not be renamed or even switched off. Only a changed price is refused now

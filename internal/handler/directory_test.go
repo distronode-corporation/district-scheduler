@@ -119,9 +119,9 @@ func TestTeamPage_listsMembersAndEventTypes(t *testing.T) {
 	database.Exec(`INSERT INTO teams (id,name,slug) VALUES ('t1','Design','design')`)                                                       //nolint:errcheck
 	database.Exec(`INSERT INTO team_members (id,team_id,user_id) VALUES ('tm1','t1','u2')`)                                                 //nolint:errcheck
 
-	// Team-owned event type.
+	// An event type the team's member hosts.
 	slug, etID := seedEventTypeHTTP(t, h, key)
-	database.Exec(`UPDATE event_types SET team_id = 't1' WHERE id = ?`, etID) //nolint:errcheck
+	database.Exec(`INSERT INTO event_type_hosts (id,event_type_id,user_id,role) VALUES ('h1',?,'u2','required')`, etID) //nolint:errcheck
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/team/design", nil)
@@ -164,8 +164,8 @@ func TestPersonPage_includesHostedNotOwned(t *testing.T) {
 	}
 }
 
-// An event type belongs on a team's page because a member of the team hosts it; no request
-// ever writes event_types.team_id.
+// An event type belongs on a team's page because a member of the team hosts it, whatever
+// its team_id says.
 func TestTeamPage_listsWhatItsMembersHost(t *testing.T) {
 	h, database, key, _ := setupWorkspaceWithDB(t)
 	exec := func(query string, args ...any) {
@@ -192,6 +192,9 @@ func TestTeamPage_listsWhatItsMembersHost(t *testing.T) {
 	archivedHost, _ := hosted("gone")
 	private, privateID := hosted("member")
 	exec(`UPDATE event_types SET is_public = 0 WHERE id = ?`, privateID)
+	// A duplicate copies the team's id, and its hosts can be replaced afterwards.
+	copied, copiedID := hosted("outsider")
+	exec(`UPDATE event_types SET team_id = 't1' WHERE id = ?`, copiedID)
 	inactive, inactiveID := hosted("member")
 	exec(`UPDATE event_types SET is_active = 0 WHERE id = ?`, inactiveID)
 
@@ -207,7 +210,8 @@ func TestTeamPage_listsWhatItsMembersHost(t *testing.T) {
 		t.Errorf("the event type a member hosts is listed %d times; want once", got)
 	}
 	for why, slug := range map[string]string{
-		"hosted by another team": otherTeam, "whose only member host is archived": archivedHost,
+		"with the team's id but none of its members": copied,
+		"hosted by another team":                     otherTeam, "whose only member host is archived": archivedHost,
 		"that is not public": private, "that is not active": inactive,
 	} {
 		if strings.Contains(body, "/book/"+slug) {

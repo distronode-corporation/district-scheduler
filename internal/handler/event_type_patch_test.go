@@ -351,6 +351,23 @@ func TestPatchEventType_storedPriceIsSaveableWithoutStripe(t *testing.T) {
 		t.Errorf("a refused save wrote name %q, price %d", name, price)
 	}
 
+	// The stored price is not written back either: read a moment earlier, it could undo a
+	// change made in between.
+	if database.Dialect() == db.DialectSQLite {
+		if _, err := database.Exec(`CREATE TRIGGER price_written BEFORE UPDATE OF price_cents ON event_types
+			BEGIN SELECT RAISE(ABORT, 'price written'); END`); err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{`{"name":"Again","price_cents":5000}`, `{"price_cents":5000}`} {
+			if code, out = patchET(t, h, apiKey, slug, body); code != http.StatusOK {
+				t.Errorf("%s wrote the unchanged price: status = %d - %v", body, code, out)
+			}
+		}
+		if _, err := database.Exec(`DROP TRIGGER price_written`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if code, out = patchET(t, h, apiKey, slug, `{"price_cents":0}`); code != http.StatusOK {
 		t.Errorf("making it free: status = %d; want 200 - %v", code, out)
 	}
