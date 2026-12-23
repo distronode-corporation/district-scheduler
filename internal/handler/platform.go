@@ -736,8 +736,15 @@ func (h *Handler) workspaceRecordingKeys(w http.ResponseWriter, r *http.Request,
 
 // readPlatformWorkspace reads one workspace row for the API's responses.
 func (h *Handler) readPlatformWorkspace(ctx context.Context, id string) (map[string]any, error) {
+	return readWorkspaceRow(ctx, h.db, id)
+}
+
+// readWorkspaceRow is readPlatformWorkspace on the handle or in a transaction.
+func readWorkspaceRow(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *db.Row
+}, id string) (map[string]any, error) {
 	var wsID, slug, publicHost, region, status, createdAt, updatedAt string
-	if err := h.db.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT id, slug, public_host, region, status, created_at, updated_at
 		FROM workspaces WHERE id = ?`, id).
 		Scan(&wsID, &slug, &publicHost, &region, &status, &createdAt, &updatedAt); err != nil {
