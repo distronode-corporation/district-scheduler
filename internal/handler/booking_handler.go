@@ -1147,6 +1147,7 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 						join, mid, b.ID); err != nil {
 						h.logger.Error("zoom: save meeting", "error", err, "booking_id", b.ID)
 					}
+					h.queueZoomDeletion(b.ID)
 				}
 			}
 		}
@@ -1921,20 +1922,11 @@ func (h *Handler) rescheduleZoomMeeting(ctx context.Context, b *booking.Booking)
 	}
 }
 
-// cancelZoomMeeting deletes the booking's Zoom meeting (if it minted one). No-op when Zoom
-// isn't configured or no meeting was created.
+// cancelZoomMeeting deletes the booking's Zoom meeting (if it minted one). A failure is only
+// logged here: the job queued with the cancellation tries again (JobDeleteZoomMeeting).
 func (h *Handler) cancelZoomMeeting(ctx context.Context, b *booking.Booking) {
-	zc := h.getZoom()
-	if zc == nil {
-		return
-	}
-	var meetingID string
-	if err := h.db.QueryRowContext(ctx,
-		`SELECT COALESCE(zoom_meeting_id,'') FROM bookings WHERE id = ?`, b.ID).Scan(&meetingID); err != nil || meetingID == "" {
-		return
-	}
-	if err := zc.DeleteMeeting(ctx, b.HostID, meetingID); err != nil {
-		h.logger.Error("zoom: delete meeting on cancel", "error", err, "booking_id", b.ID)
+	if err := h.deleteZoomMeeting(ctx, b.ID); err != nil {
+		h.logger.Error("zoom: delete meeting on cancel; the worker will try again", "error", err, "booking_id", b.ID)
 	}
 }
 

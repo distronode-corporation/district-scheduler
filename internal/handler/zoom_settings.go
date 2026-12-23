@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -28,11 +29,11 @@ func LoadZoomSettingsFromDB(db *db.DB, encKey [32]byte) (*ZoomOAuthConfig, error
 		SELECT zoom_client_id, zoom_client_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&clientID, &secretEnc)
-	if err == sql.ErrNoRows || clientID == "" {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if clientID == "" {
+		return nil, nil
 	}
 	var clientSecret string
 	if secretEnc != "" {

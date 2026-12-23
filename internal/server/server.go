@@ -196,6 +196,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
 		// Refund retries for cancelled paid bookings (they need the Stripe client).
 		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
+		// Retries of deleting a cancelled booking's Zoom meeting (they need the Zoom client).
+		wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")

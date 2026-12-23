@@ -265,17 +265,13 @@ func (s *Service) clearNeedsSync(ctx context.Context, bookingID string) {
 // ErrAlreadyCancelled if it is already in that state.
 func (s *Service) Cancel(ctx context.Context, hostID, id, reason string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.db.ExecContext(ctx, `
+	n, err := s.execCancel(ctx, id, `
 		UPDATE bookings
 		SET status = 'cancelled', cancellation_reason = ?, updated_at = ?
 		WHERE id = ? AND host_id = ? AND status != 'cancelled'`,
 		reason, now, id, hostID)
 	if err != nil {
 		return fmt.Errorf("booking: cancel: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("booking: cancel rows: %w", err)
 	}
 	if n == 0 {
 		var exists int
@@ -297,7 +293,7 @@ func (s *Service) Cancel(ctx context.Context, hostID, id, reason string) error {
 // enforced by the caller (admin check in the handler), not here.
 func (s *Service) CancelByID(ctx context.Context, id, reason string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.db.ExecContext(ctx, `
+	n, err := s.execCancel(ctx, id, `
 		UPDATE bookings
 		SET status = 'cancelled', cancellation_reason = ?, updated_at = ?
 		WHERE id = ? AND status != 'cancelled'`,
@@ -305,7 +301,7 @@ func (s *Service) CancelByID(ctx context.Context, id, reason string) error {
 	if err != nil {
 		return fmt.Errorf("booking: cancel by id: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		var exists int
 		if err := s.db.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM bookings WHERE id = ?`, id).Scan(&exists); err != nil {
@@ -686,14 +682,14 @@ func (s *Service) CancelByToken(ctx context.Context, rawToken, reason string) (*
 		return nil, ErrAlreadyCancelled
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.db.ExecContext(ctx, `
+	n, err := s.execCancel(ctx, b.ID, `
 		UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ?
 		WHERE id = ? AND status != 'cancelled'`,
 		reason, now, b.ID)
 	if err != nil {
 		return nil, fmt.Errorf("booking: cancel by token: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		// A concurrent cancel won the race between our status check and this UPDATE.
 		return nil, ErrAlreadyCancelled
 	}
