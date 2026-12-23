@@ -30,6 +30,8 @@ type fakeRefunds struct {
 	status  map[string]string
 	byKey   map[string]string
 	created int
+	// afterCreate runs once a refund exists and before its answer is sent.
+	afterCreate func(id string)
 }
 
 func (f *fakeRefunds) set(id, status string) {
@@ -56,6 +58,10 @@ func (f *fakeRefunds) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/refunds/")
+		if f.status[id] == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		_, _ = w.Write([]byte(body(id, f.status[id])))
 		return
 	}
@@ -65,6 +71,9 @@ func (f *fakeRefunds) serve(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("re_%d", f.created)
 		f.status[id] = f.next
 		f.byKey[key] = body(id, f.next)
+		if f.afterCreate != nil {
+			f.afterCreate(id)
+		}
 	}
 	_, _ = w.Write([]byte(f.byKey[key]))
 }
@@ -316,9 +325,15 @@ func TestRefund_unreadableRefundStaysBeingChecked(t *testing.T) {
 	f := useFakeRefunds(t, h, "pending")
 	mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
 	h.refundBookingPayment(context.Background(), "b-pay")
-	refundTestClient(t, h, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
-	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err == nil {
-		t.Fatal("job = nil; want an error, so that it runs again")
+	f.set("re_1", "") // no answer for it
+	poll, due := refundWorker(t, h, database)
+	for range refundJobMaxAttempts + 2 { // an outage longer than the attempts of a job
+		due()
+		poll()
+	}
+	job, _, lastError, runAt := refundJob(t, database)
+	if job != "pending" || time.Until(runAt) < 30*time.Minute || refundErrorSummary(lastError) != "Stripe returned HTTP 500" {
+		t.Errorf("job = %s, next look at %s, %q; want pending, in about an hour, with Stripe's answer", job, runAt, lastError)
 	}
 	if got := paymentStatusOf(t, database); got != "refunding" {
 		t.Errorf("payment_status = %q; want refunding", got)
@@ -351,5 +366,40 @@ func TestRefund_eventDuringTheCancellationWins(t *testing.T) {
 	}
 	if job, _, _, _ := refundJob(t, database); job != "failed" || f.count() != 1 {
 		t.Errorf("job = %q, refunds created %d; want failed, 1", job, f.count())
+	}
+}
+
+// TestRefund_failedBeforeItsIDWasSaved: Stripe answers "succeeded", and the refund fails before
+// its id is saved. That event found no booking, so nothing else would say that it failed.
+func TestRefund_failedBeforeItsIDWasSaved(t *testing.T) {
+	for _, by := range []string{"cancellation", "job"} {
+		t.Run(by, func(t *testing.T) {
+			h, database, _ := newRefundTestSetup(t)
+			f := useFakeRefunds(t, h, "succeeded")
+			f.afterCreate = func(id string) { f.status[id] = "failed" }
+			mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
+			if by == "cancellation" {
+				h.refundBookingPayment(context.Background(), "b-pay")
+			} else if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err == nil {
+				t.Error("job = nil; want the refund's failure")
+			}
+			if got := paymentStatusOf(t, database); got != "paid" || f.count() != 1 {
+				t.Errorf("payment_status = %q, refunds created %d; want paid (the money is owed), 1", got, f.count())
+			}
+		})
+	}
+}
+
+// TestRefundEvent_busyJobNamesTheBooking: the operator can tell which refund an event that
+// could not be handled belongs to.
+func TestRefundEvent_busyJobNamesTheBooking(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	useFakeRefunds(t, h, "pending")
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
+	h.refundBookingPayment(context.Background(), "b-pay")
+	mustExec(t, database, `UPDATE jobs SET status = 'running' WHERE id = 'stripe.refund:b-pay'`)
+	err := h.refundChanged(context.Background(), &stripe.Refund{ID: "re_1", Status: "failed"})
+	if !errors.Is(err, errRefundBusy) || !strings.Contains(err.Error(), "b-pay") {
+		t.Errorf("err = %v; want errRefundBusy with the booking's id", err)
 	}
 }

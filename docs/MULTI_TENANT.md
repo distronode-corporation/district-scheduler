@@ -432,7 +432,7 @@ own message is in the `jobs` row and the server log.
 
 | `state` | meaning |
 |---|---|
-| `waiting` | queued, not tried by the worker yet; or, with the `last_error` `Stripe has not finished the refund yet`, accepted by Stripe and read again every hour until it ends, which can take days |
+| `waiting` | queued, not tried by the worker yet; or, with a `last_error`, accepted by Stripe and read again every hour until it ends, which can take days: `Stripe has not finished the refund yet`, or why it could not be read last time |
 | `retrying` | the worker has tried and will try again, or is trying now |
 | `failed` | every attempt failed, or Stripe could not complete the refund (`last_error` has its reason); nothing will try again |
 | `not_queued` | no job is queued now; with `REFUND_SWEEP_ENABLED` on (DEPLOY.md), the worker may queue one for a booking changed in the last 7 days |

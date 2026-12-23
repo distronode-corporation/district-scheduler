@@ -184,7 +184,8 @@ Fork-authored, not yet offered upstream.
   at once, and a refund that failed later went unnoticed. The booking now stays `refunding`
   and the refund is read again every hour until it ends. One that fails, even after it had
   succeeded, puts the booking back to `paid`, and shows in the unfinished refunds with
-  Stripe's reason. A refund whose state cannot be read stays `refunding`. **Add `refund.updated` and `refund.failed` to your Stripe webhook
+  Stripe's reason. A refund whose state cannot be read stays `refunding` and is read again
+  every hour too. **Add `refund.updated` and `refund.failed` to your Stripe webhook
   endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
   Refunds recorded before this version are not looked at again (#154).
 

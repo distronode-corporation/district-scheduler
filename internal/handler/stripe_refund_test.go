@@ -43,7 +43,14 @@ func newRefundTestSetup(t *testing.T) (*Handler, *db.DB, string) {
 
 func refundTestClient(t *testing.T, h *Handler, handler func(w http.ResponseWriter, r *http.Request)) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(handler))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reading a refund that was made. handler gets the requests that make or list them.
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/refunds/"); ok && r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"id":"` + id + `","status":"succeeded"}`))
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	sc, err := stripe.New("sk_test_x", "", "")
 	if err != nil {

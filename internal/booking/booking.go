@@ -9,6 +9,7 @@ var (
 	ErrDoubleBooked        = errors.New("booking: time slot is no longer available")
 	ErrNotFound            = errors.New("booking: not found")
 	ErrAlreadyCancelled    = errors.New("booking: already cancelled")
+	ErrChanged             = errors.New("booking: changed since it was read")
 	ErrTokenNotFound       = errors.New("booking: manage token not found or expired")
 	ErrBookingLimitReached = errors.New("booking: active booking limit reached for this invitee")
 	ErrEmailThrottled      = errors.New("booking: too many bookings from this email address")

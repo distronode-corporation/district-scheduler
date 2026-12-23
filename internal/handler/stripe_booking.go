@@ -428,15 +428,23 @@ func (e refundWaiting) Error() string {
 }
 func (refundWaiting) RetryIn() time.Duration { return refundPollInterval }
 
-// refundUnknown says that Stripe has the refund, and that its state could not be read or its
-// id not saved. The money may be on its way, so the booking stays 'refunding'.
+// refundUnknown says that Stripe has the refund, and that its id could not be saved. The
+// money may be on its way, so the booking stays 'refunding'.
 type refundUnknown struct{ error }
 
 func (e refundUnknown) Unwrap() error { return e.error }
 
+// refundUnread says that the state of a refund whose id is saved could not be read. The
+// booking stays 'refunding', and like a refundWaiting it is read again for as long as it
+// takes: nothing else would find out how the refund ended.
+type refundUnread struct{ error }
+
+func (e refundUnread) Unwrap() error        { return e.error }
+func (refundUnread) RetryIn() time.Duration { return refundPollInterval }
+
 // refundUnfinished reports whether err leaves the refund with Stripe, to be read again.
 func refundUnfinished(err error) bool {
-	return errors.As(err, new(refundWaiting)) || errors.As(err, new(refundUnknown))
+	return errors.As(err, new(refundWaiting)) || errors.As(err, new(refundUnknown)) || errors.As(err, new(refundUnread))
 }
 
 // refundEnded says that Stripe gave up on the refund. Asking again on its own could move
@@ -452,9 +460,9 @@ func (refundEnded) Permanent() bool { return true }
 // askForRefund moves the refund of a booking forward at Stripe: it reads the refund the
 // booking has, or creates one and saves its id. It returns nil only when the refund
 // succeeded and its id is saved, without which a later refund.failed could not find the
-// booking. It returns a refundWaiting or refundEnded for the other states, a refundUnknown
-// when there is a refund it cannot tell the state of, and any other error when Stripe did
-// not answer the request for one.
+// booking. It returns a refundWaiting or refundEnded for the other states, a refundUnread or
+// refundUnknown when there is a refund whose state or id it could not read or save, and any
+// other error when Stripe did not answer the request for one.
 //
 // A refund that ended is replaced only when an operator allowed it for that very refund
 // (stripe_refund_retry_of). The new one has an idempotency key of its own, because Stripe
@@ -470,7 +478,7 @@ func (h *Handler) askForRefund(ctx context.Context, sc *stripe.Client, bookingID
 	var err error
 	if id != "" {
 		if r, err = sc.GetRefund(ctx, id); err != nil {
-			return refundUnknown{err}
+			return refundUnread{err}
 		}
 		if r.Ended() && retryOf == id {
 			key, r = key+":after:"+id, nil
@@ -486,6 +494,13 @@ func (h *Handler) askForRefund(ctx context.Context, sc *stripe.Client, bookingID
 			`UPDATE bookings SET stripe_refund_id = ? WHERE id = ?`, r.ID, bookingID); err != nil {
 			// The next attempt gets the same refund back under the same key.
 			return refundUnknown{fmt.Errorf("stripe refund: save its id: %w", err)}
+		}
+		if r.Succeeded() {
+			// An event before the id was saved found no booking and was acknowledged, so the
+			// refund can have failed unnoticed since Stripe answered.
+			if r, err = sc.GetRefund(ctx, r.ID); err != nil {
+				return refundUnread{err}
+			}
 		}
 	}
 	switch {
@@ -551,7 +566,7 @@ func (h *Handler) refundChanged(ctx context.Context, r *stripe.Refund) error {
 		return err
 	} else if n == 0 {
 		// The attempt may have read the refund before this change.
-		return errRefundBusy
+		return fmt.Errorf("%w (booking %s)", errRefundBusy, bookingID)
 	}
 	return tx.Commit()
 }

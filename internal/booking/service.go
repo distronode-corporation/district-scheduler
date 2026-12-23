@@ -712,8 +712,10 @@ func (s *Service) CancelByToken(ctx context.Context, rawToken, reason string) (*
 
 // RotateManageToken invalidates all existing manage tokens for a booking and
 // issues a fresh one atomically. Called after a reschedule so that the original
-// confirmation-email link cannot be reused or undo the new time.
-func (s *Service) RotateManageToken(ctx context.Context, bookingID string) (string, error) {
+// confirmation-email link cannot be reused or undo the new time. It returns ErrChanged, and
+// changes nothing, when b is not the current booking any more: the link the booker has may be
+// the one a newer change sent.
+func (s *Service) RotateManageToken(ctx context.Context, b *Booking) (string, error) {
 	rawHex, hash, expiresAt, err := generateManageToken()
 	if err != nil {
 		return "", err
@@ -725,16 +727,32 @@ func (s *Service) RotateManageToken(ctx context.Context, bookingID string) (stri
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// The no-op UPDATE locks the booking, so it cannot change before the tokens have.
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET status = status WHERE id = ?`, b.ID); err != nil {
+		return "", fmt.Errorf("booking: rotate token: lock booking: %w", err)
+	}
+	now, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, b.ID))
+	if err != nil {
+		return "", err
+	}
+	if !now.SameMeeting(b) {
+		return "", ErrChanged
+	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM booking_manage_tokens WHERE booking_id = ?`, bookingID); err != nil {
+		`DELETE FROM booking_manage_tokens WHERE booking_id = ?`, b.ID); err != nil {
 		return "", fmt.Errorf("booking: delete old tokens: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO booking_manage_tokens (token_hash, booking_id, expires_at)
-		VALUES (?, ?, ?)`, hash, bookingID, expiresAt); err != nil {
+		VALUES (?, ?, ?)`, hash, b.ID, expiresAt); err != nil {
 		return "", fmt.Errorf("booking: insert rotated token: %w", err)
 	}
 	return rawHex, tx.Commit()
+}
+
+// SameMeeting reports whether b and o have the same status, time and host.
+func (b *Booking) SameMeeting(o *Booking) bool {
+	return b.Status == o.Status && b.HostID == o.HostID && b.StartAt.Equal(o.StartAt) && b.EndAt.Equal(o.EndAt)
 }
 
 type scanner interface {

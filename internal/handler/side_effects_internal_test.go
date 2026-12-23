@@ -340,7 +340,7 @@ func TestEnqueueReminder_dueNowWaitsForTheMeetingLink(t *testing.T) {
 		min, max time.Duration
 	}{
 		{2 * time.Hour, hostEventsTimeout, 5 * time.Minute},
-		{time.Minute, time.Minute, time.Minute},
+		{time.Minute, 20 * time.Second, 40 * time.Second}, // late for a link, never after the start
 		{48 * time.Hour, 24 * time.Hour, 24 * time.Hour},
 	} {
 		mustExec(t, f.h.db, `DELETE FROM jobs`)
@@ -450,4 +450,60 @@ func TestReassign_bookingChangesWhileTheCalendarIsSlow(t *testing.T) {
 			t.Error("the obsolete event was saved for the next host")
 		}
 	})
+}
+
+// TestRescheduleSideEffects_overtakenKeepsTheNewestManageLink: a reschedule that was overtaken
+// while the calendar was slow sends no email, so it must not invalidate the link in the email
+// the newer one sent.
+func TestRescheduleSideEffects_overtakenKeepsTheNewestManageLink(t *testing.T) {
+	f := newHostMailFixture(t)
+	mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav' WHERE id = 'bh-1'`)
+	ctx := context.Background()
+	var newest string
+	useCalendar(t, f, &fakeCalendar{update: func(context.Context) error {
+		b, err := f.h.bookingSvc.Reschedule(ctx, f.b.ID, f.b.StartAt.Add(2*time.Hour), f.b.EndAt.Add(2*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest, err = f.h.bookingSvc.RotateManageToken(ctx, b)
+		return err
+	}})
+	f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
+	if _, err := f.h.bookingSvc.ValidateManageToken(ctx, newest); err != nil {
+		t.Errorf("the newest manage link: %v; want it to work", err)
+	}
+	if got := f.cap.recipients(); len(got) != 0 {
+		t.Errorf("the overtaken reschedule emailed %v; want nobody", got)
+	}
+}
+
+// TestReassignSideEffects_unpaidHold (#134): a checkout nobody has paid for gets no event, no
+// invite and no confirmation because its host changed. Once paid, a reassignment does all that.
+func TestReassignSideEffects_unpaidHold(t *testing.T) {
+	for _, tc := range []struct {
+		payment string
+		want    int
+	}{{"pending", 0}, {"paid", 1}} {
+		t.Run(tc.payment, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			subscribe(t, f)
+			mustExec(t, f.h.db, `UPDATE webhooks SET user_id = 'u-nico'`)
+			mustExec(t, f.h.db, `INSERT INTO calendar_connections
+				(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+				VALUES ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+			p := &slowCalendar{}
+			useCalendar(t, f, p)
+			b, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Not the state b was read with: what counts is whether it is paid by now.
+			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+tc.payment+`' WHERE id = 'b-1'`)
+			f.h.reassignSideEffects(b, assignedHost{UserID: "u-hana"}, "Team Intro", "Dana", bookerEmail, "")
+			hooks := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`)
+			if len(p.times) != tc.want || hooks != tc.want || (len(f.cap.recipients()) > 0) != (tc.want > 0) {
+				t.Errorf("events = %d, webhooks = %d, emails to %v; want %d of each", len(p.times), hooks, f.cap.recipients(), tc.want)
+			}
+		})
+	}
 }

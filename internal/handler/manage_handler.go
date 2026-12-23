@@ -352,7 +352,11 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	defer mailDataDone()
 
 	// Rotate the token so the original confirmation-email link is invalidated.
-	if tok, err := h.bookingSvc.RotateManageToken(mailCtx, bCopy.ID); err == nil {
+	tok, err := h.bookingSvc.RotateManageToken(mailCtx, &bCopy)
+	if errors.Is(err, booking.ErrChanged) {
+		return // the newer change sends its own emails, and the booker's link has to keep working
+	}
+	if err == nil {
 		d.ManageURL = h.publicURL() + "/manage/" + tok
 	}
 	h.applyInviteDelivery(mailCtx, &d, bCopy.InviteDelivery, bCopy.HostID)

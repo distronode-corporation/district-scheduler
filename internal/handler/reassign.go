@@ -144,60 +144,75 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, toBookingJSON(updated))
 
 	// Side effects: move the calendar event and notify attendee + new host.
-	bCopy := *updated
-	newHostID := req.HostID
-	go func() { // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
-		h.moveEventToNewHost(&bCopy, assignedHost{UserID: oldHostID, ExternalEventID: extEventID,
-			ExternalCalendarID: extCalendarID, ExternalProvider: extProvider}, etName, orgName, orgEmail, orgLocale)
+	go h.reassignSideEffects(updated, assignedHost{UserID: oldHostID, ExternalEventID: extEventID, // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
+		ExternalCalendarID: extCalendarID, ExternalProvider: extProvider}, etName, orgName, orgEmail, orgLocale)
+}
 
-		// Notify the attendee (their host changed) and the new host, reusing the
-		// confirmation templates. The emails name the NEW host: ReassignHost returns
-		// the booking with HostID already set to newHostID, and loadCancellationData
-		// reads the host from the booking copy it is given.
-		ctx, cancel := localCtx()
-		defer cancel()
-		d, err := h.loadCancellationData(ctx, &bCopy)
-		if err != nil {
-			h.logger.Error("reassign: load email data", "error", err, "booking_id", bCopy.ID)
-			return
-		}
-		// Queued before the emails, so a slow mail server cannot keep it from being queued.
-		if h.webhookSvc != nil {
-			if err := h.webhookSvc.Enqueue(ctx, "booking.rescheduled", webhook.BookingPayload{
-				ID:            bCopy.ID,
-				EventTypeSlug: d.EventTypeSlug,
-				HostID:        newHostID,
-				StartAt:       bCopy.StartAt.UTC().Format(time.RFC3339),
-				EndAt:         bCopy.EndAt.UTC().Format(time.RFC3339),
-				Status:        bCopy.Status,
-				LocationValue: bCopy.LocationValue,
-				CreatedAt:     bCopy.CreatedAt.UTC().Format(time.RFC3339),
-			}); err != nil {
-				h.logger.Error("reassign: enqueue webhook", "error", err, "booking_id", bCopy.ID)
-			}
-		}
+// reassignSideEffects moves the calendar event of b, which has its new host already, from the
+// old host's calendar, queues the booking.rescheduled webhook and emails the attendee and the
+// new host. Intended to run in its own goroutine; every failure is logged, never fatal.
+func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etName, orgName, orgEmail, orgLocale string) {
+	// Nobody has paid for this booking yet, so there is no event to move and nothing to
+	// confirm: the payment does all of it, for the host it finds. Read now, because a payment
+	// from here on sees the new host.
+	payment := b.PaymentStatus
+	readCtx, readDone := localCtx()
+	if now, err := h.bookingSvc.Get(readCtx, b.ID); err == nil {
+		payment = now.PaymentStatus
+	}
+	readDone()
+	if payment == "pending" {
+		return
+	}
+	h.moveEventToNewHost(b, old, etName, orgName, orgEmail, orgLocale)
 
-		d.BaseURL = h.publicURL()
-		h.applyBranding(ctx, &d)
-		// A Calnode-sent invite is re-issued (same UID, newer SEQUENCE) so the booker's
-		// calendar entry follows the change. A calendar-sent one needs nothing here: the
-		// new host's calendar invited the booker when the event was recreated above.
-		if bCopy.InviteDelivery == booking.InviteByCalnode {
-			h.applyInviteDelivery(ctx, &d, bCopy.InviteDelivery, newHostID)
-			d.ICSSequence = int(time.Now().Unix())
+	// Notify the attendee (their host changed) and the new host, reusing the
+	// confirmation templates. The emails name the NEW host: ReassignHost returns
+	// the booking with HostID already set to it, and loadCancellationData
+	// reads the host from the booking copy it is given.
+	ctx, cancel := localCtx()
+	defer cancel()
+	d, err := h.loadCancellationData(ctx, b)
+	if err != nil {
+		h.logger.Error("reassign: load email data", "error", err, "booking_id", b.ID)
+		return
+	}
+	// Queued before the emails, so a slow mail server cannot keep it from being queued.
+	if h.webhookSvc != nil {
+		if err := h.webhookSvc.Enqueue(ctx, "booking.rescheduled", webhook.BookingPayload{
+			ID:            b.ID,
+			EventTypeSlug: d.EventTypeSlug,
+			HostID:        b.HostID,
+			StartAt:       b.StartAt.UTC().Format(time.RFC3339),
+			EndAt:         b.EndAt.UTC().Format(time.RFC3339),
+			Status:        b.Status,
+			LocationValue: b.LocationValue,
+			CreatedAt:     b.CreatedAt.UTC().Format(time.RFC3339),
+		}); err != nil {
+			h.logger.Error("reassign: enqueue webhook", "error", err, "booking_id", b.ID)
 		}
+	}
 
-		prefs := h.hostPrefsOrDefault(ctx, bCopy.ID, newHostID)
-		hd := d
-		h.applyHostInvite(ctx, &hd, bCopy.InviteDelivery, newHostID)
-		hd.ICSSequence = int(time.Now().Unix())
-		if prefs.NotifyConfirmation {
-			h.sendIfStands(&bCopy, "reassign: email attendee", mailer.SendConfirmationToAttendee, d)
-		}
-		if prefs.NotifyHostBooking {
-			h.sendIfStands(&bCopy, "reassign: email new host", mailer.SendConfirmationToHost, hd)
-		}
-	}()
+	d.BaseURL = h.publicURL()
+	h.applyBranding(ctx, &d)
+	// A Calnode-sent invite is re-issued (same UID, newer SEQUENCE) so the booker's
+	// calendar entry follows the change. A calendar-sent one needs nothing here: the
+	// new host's calendar invited the booker when the event was recreated above.
+	if b.InviteDelivery == booking.InviteByCalnode {
+		h.applyInviteDelivery(ctx, &d, b.InviteDelivery, b.HostID)
+		d.ICSSequence = int(time.Now().Unix())
+	}
+
+	prefs := h.hostPrefsOrDefault(ctx, b.ID, b.HostID)
+	hd := d
+	h.applyHostInvite(ctx, &hd, b.InviteDelivery, b.HostID)
+	hd.ICSSequence = int(time.Now().Unix())
+	if prefs.NotifyConfirmation {
+		h.sendIfStands(b, "reassign: email attendee", mailer.SendConfirmationToAttendee, d)
+	}
+	if prefs.NotifyHostBooking {
+		h.sendIfStands(b, "reassign: email new host", mailer.SendConfirmationToHost, hd)
+	}
 }
 
 // moveEventToNewHost removes the calendar event from the old host and creates one for b's

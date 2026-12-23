@@ -530,28 +530,51 @@ refund that succeeded and fails later is only noticed through `refund.failed`.
 **A refund Stripe could not complete** ends as a failed `stripe.refund` job, with the reason in
 `last_error`, and is not tried again by itself. In multi-tenant mode retry it with the platform
 API (docs/MULTI_TENANT.md, "Unfinished refunds"). Otherwise, once you know the money has not
-gone back another way, allow one new refund (put the booking's id in both statements):
+gone back another way, allow one new refund. Put the booking's id in all three places. Run
+again while the new refund is under way, this changes nothing:
 
 ```sql
-UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id WHERE id = 'BOOKING_ID';
+BEGIN;
+UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id WHERE id = 'BOOKING_ID'
+  AND EXISTS (SELECT 1 FROM jobs WHERE id = 'stripe.refund:BOOKING_ID' AND status = 'failed');
 UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL, finished_at = NULL,
   locked_until = NULL
 WHERE id = 'stripe.refund:BOOKING_ID' AND status = 'failed';
+COMMIT;
 ```
 
 ### Rolling back past the refund jobs
 
+In multi-tenant mode, run every statement below as the platform role (`DATABASE_ADMIN_URL`).
+The application role sees no rows and reports no error.
+
 A version from before migration 00080 records a refund that still waits at Stripe as refunded.
-Before you roll back to one, list the refunds that are not finished with `SELECT id,
-stripe_refund_id FROM bookings WHERE status = 'cancelled' AND payment_status IN ('paid',
-'refunding') AND stripe_refund_id <> ''` and check them in Stripe yourself.
+Before you start one, **stop the application**, so that no refund changes meanwhile, and keep
+the jobs of the refunds Stripe already has from running:
+
+```sql
+UPDATE jobs SET status = 'failed', last_error = 'held for a rollback', finished_at = NULL,
+  locked_until = NULL
+WHERE type = 'stripe.refund' AND status IN ('pending', 'running')
+  AND id IN (SELECT 'stripe.refund:' || id FROM bookings
+    WHERE status = 'cancelled' AND payment_status IN ('paid', 'refunding') AND stripe_refund_id <> '');
+
+SELECT id, stripe_refund_id FROM bookings
+WHERE status = 'cancelled' AND payment_status IN ('paid', 'refunding') AND stripe_refund_id <> '';
+```
+
+While the older version runs, look at the listed refunds in Stripe yourself, and do not retry
+them with the platform API. When you come back to this version, let it read them again before
+you start it (after steps 2 and 3 below, if they apply):
+
+```sql
+UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL
+WHERE type = 'stripe.refund' AND status = 'failed' AND last_error = 'held for a rollback';
+```
 
 A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
 with `worker: unknown job type` as the error, and then marks them failed. It also deletes
 finished jobs after 30 days, failed refunds included.
-
-In multi-tenant mode, run every statement below as the platform role (`DATABASE_ADMIN_URL`).
-The application role sees no rows and reports no error.
 
 1. **Before you roll back**, copy the failed refund jobs to a table of their own:
 

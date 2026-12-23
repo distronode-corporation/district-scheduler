@@ -1356,7 +1356,7 @@ func (h *Handler) sendMail(send func(context.Context, mailer.Mailer, mailer.Book
 func (h *Handler) sendConfirmation(b *booking.Booking, who string, send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) {
 	for attempt := 1; ; attempt++ {
 		err := h.bookingStands(b)
-		if errors.Is(err, errBookingChanged) {
+		if errors.Is(err, booking.ErrChanged) {
 			h.logger.Info("booking confirmation email not sent: the booking changed", "who", who, "booking_id", b.ID)
 			return
 		}
@@ -1379,11 +1379,8 @@ func (h *Handler) sendConfirmation(b *booking.Booking, who string, send func(con
 	}
 }
 
-// errBookingChanged is bookingStands' answer for a booking that is not what it was.
-var errBookingChanged = errors.New("the booking changed")
-
 // bookingStands returns nil when b still has the status, time and host it was loaded with,
-// errBookingChanged when it does not, and any other error when that could not be read.
+// booking.ErrChanged when it does not, and any other error when that could not be read.
 func (h *Handler) bookingStands(b *booking.Booking) error {
 	ctx, cancel := localCtx()
 	defer cancel()
@@ -1391,8 +1388,8 @@ func (h *Handler) bookingStands(b *booking.Booking) error {
 	if err != nil {
 		return err
 	}
-	if now.Status != b.Status || now.HostID != b.HostID || !now.StartAt.Equal(b.StartAt) || !now.EndAt.Equal(b.EndAt) {
-		return errBookingChanged
+	if !now.SameMeeting(b) {
+		return booking.ErrChanged
 	}
 	return nil
 }
@@ -2266,12 +2263,9 @@ func (h *Handler) loadHostPrefs(ctx context.Context, hostID string) (hostPrefs, 
 func (h *Handler) enqueueReminder(ctx context.Context, bookingID string, startAt time.Time, hoursBefore int) error {
 	runAt := startAt.UTC().Add(-time.Duration(hoursBefore) * time.Hour)
 	// A reminder due already waits until the meeting link is saved, which takes the provider
-	// calls after this one, but not past the start.
+	// calls after this one, but at most half of what is left before the start.
 	now := time.Now().UTC()
-	soonest := now.Add(hostEventsTimeout + 2*networkCallTimeout)
-	if soonest.After(startAt) {
-		soonest = startAt.UTC()
-	}
+	soonest := now.Add(min(hostEventsTimeout+2*networkCallTimeout, startAt.Sub(now)/2))
 	if runAt.Before(soonest) {
 		runAt = soonest
 	}

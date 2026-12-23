@@ -571,7 +571,8 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   and each network call on its own time limit** (`localCtx`/`networkCtx`): the database
   writes must not wait for, or share a deadline with, a mail server that does not answer.
   A reminder that is due already is queued for a few minutes later, when the meeting link is
-  there.
+  there. If the meeting starts too soon for that, it is queued for halfway to the start, and
+  can go out without a link that is slow to come.
   **Idempotency (opt-in):** an `Idempotency-Key` header reserves the request
   (`idempotency_keys`, migration 00024); a retry with the same key + body replays
   the original 201 verbatim instead of creating a duplicate (agent/retry safety),
