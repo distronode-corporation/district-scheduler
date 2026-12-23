@@ -48,7 +48,7 @@ func (h *Handler) deleteZoomMeeting(ctx context.Context, bookingID string) error
 	if err != nil {
 		return fmt.Errorf("zoom: read meeting: %w", err)
 	}
-	zc, err := h.loadZoom()
+	zc, err := h.loadZoom(ctx)
 	if err != nil {
 		return fmt.Errorf("zoom: read settings: %w", err)
 	}
@@ -63,13 +63,25 @@ func (h *Handler) deleteZoomMeeting(ctx context.Context, bookingID string) error
 	return err
 }
 
-// queueZoomDeletion queues the deletion of a meeting that was made while its booking was
-// being cancelled: the cancellation found no meeting to delete. It does nothing for a
-// booking that stands.
-func (h *Handler) queueZoomDeletion(bookingID string) {
+// saveZoomMeeting stores the meeting Zoom made for a booking. The booking can have been
+// cancelled during that call, and its cancellation then found no meeting to delete: the
+// deletion is queued in the same transaction. It has its own time, because the meeting exists
+// by now.
+func (h *Handler) saveZoomMeeting(bookingID, joinURL, meetingID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := booking.QueueZoomDeletion(ctx, h.db, bookingID); err != nil {
-		h.logger.Error("zoom: queue deletion for a cancelled booking", "error", err, "booking_id", bookingID)
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE bookings SET location_value = ?, zoom_meeting_id = ? WHERE id = ?`,
+		joinURL, meetingID, bookingID); err != nil {
+		return err
+	}
+	if err := booking.QueueZoomDeletion(ctx, tx, bookingID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

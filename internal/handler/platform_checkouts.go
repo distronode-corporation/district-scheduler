@@ -14,6 +14,12 @@ import (
 // the worker releases a hold that was not paid.
 const checkoutSettleWindow = 45 * time.Minute
 
+// checkoutCutoff is what a created_at still inside the window sorts after. It has no "Z": that
+// sorts after the "." of a fraction, which would leave out the whole second it names.
+func checkoutCutoff(now time.Time) string {
+	return now.UTC().Add(-checkoutSettleWindow).Format("2006-01-02T15:04:05")
+}
+
 // openCheckouts returns how many bookings of the workspace may still be paid for, and when
 // the last of them is over. A cancelled one counts: cancelling a booking does not close its
 // page at Stripe. It runs under lockWorkspaceForDelete, like unfinishedRefunds.
@@ -23,7 +29,7 @@ func openCheckouts(ctx context.Context, tx *db.Tx, workspaceID string) (int, tim
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM bookings
 		WHERE workspace_id = ? AND payment_status = 'pending' AND created_at > ?`,
-		workspaceID, time.Now().UTC().Add(-checkoutSettleWindow).Format(time.RFC3339)).Scan(&n, &newest); err != nil {
+		workspaceID, checkoutCutoff(time.Now())).Scan(&n, &newest); err != nil {
 		return 0, time.Time{}, err
 	}
 	if n == 0 {

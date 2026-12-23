@@ -286,7 +286,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	// auto-mint meeting links. DB settings take priority over env vars.
 	zoomClientID := cfg.ZoomClientID
 	zoomClientSecret := cfg.ZoomClientSecret
-	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(db, encKey) }); dbZoomErr != nil {
+	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(ctx, db, encKey) }); dbZoomErr != nil {
 		logger.Warn("zoom settings: could not load from database", "error", dbZoomErr)
 	} else if dbZoom != nil {
 		zoomClientID = dbZoom.ClientID

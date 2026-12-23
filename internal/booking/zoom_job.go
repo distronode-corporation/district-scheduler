@@ -3,6 +3,7 @@ package booking
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -12,8 +13,8 @@ import (
 const ZoomDeleteJob = "zoom.delete"
 
 // zoomDeleteMaxAttempts bounds the retries: with the worker's backoff ten attempts cover
-// about 45 minutes, as for a refund. A job that runs out stays in jobs as failed, with the
-// last error.
+// about 45 minutes, as for a refund. A job that runs out is failed, with the last error, and
+// is purged after 30 days like any other; the booking keeps its zoom_meeting_id.
 const zoomDeleteMaxAttempts = 10
 
 // execer is the handle or a transaction.
@@ -25,14 +26,17 @@ type execer interface {
 // cancelled and has one. It runs a minute out, so that it does not race the attempt made
 // with the cancellation.
 func QueueZoomDeletion(ctx context.Context, ex execer, bookingID string) error {
-	_, err := ex.ExecContext(ctx, `
+	payload, err := json.Marshal(map[string]string{"booking_id": bookingID})
+	if err != nil {
+		return fmt.Errorf("booking: queue zoom deletion: %w", err)
+	}
+	_, err = ex.ExecContext(ctx, `
 		INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
-		SELECT '`+ZoomDeleteJob+`:' || id, workspace_id, '`+ZoomDeleteJob+`',
-		       '{"booking_id":"' || id || '"}', ?, 'pending', 0, ?
+		SELECT '`+ZoomDeleteJob+`:' || id, workspace_id, '`+ZoomDeleteJob+`', ?, ?, 'pending', 0, ?
 		FROM bookings
 		WHERE id = ? AND status = 'cancelled' AND COALESCE(zoom_meeting_id, '') <> ''
 		ON CONFLICT DO NOTHING`,
-		time.Now().UTC().Add(time.Minute).Format(time.RFC3339), zoomDeleteMaxAttempts, bookingID)
+		string(payload), time.Now().UTC().Add(time.Minute).Format(time.RFC3339), zoomDeleteMaxAttempts, bookingID)
 	if err != nil {
 		return fmt.Errorf("booking: queue zoom deletion: %w", err)
 	}

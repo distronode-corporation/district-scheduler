@@ -3,9 +3,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,10 +92,20 @@ func TestStartBookingCheckout_noLinkForABookingThatIsGone(t *testing.T) {
 	}
 	sc.SetAPIBase(srv.URL)
 	url, err := h.startBookingCheckout(context.Background(), sc, "deleted", 2500, "cad", "Call", "et-pay", "a@example.com")
-	if err == nil || url != "" {
-		t.Errorf("checkout = %q, %v; want no link and an error", url, err)
+	if url != "" || err == nil || !strings.Contains(err.Error(), "booking was deleted") {
+		t.Errorf("checkout = %q, %v; want no link and the missing booking", url, err)
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v; want the missing booking", err)
+}
+
+// created_at is compared as text, with or without a fraction of a second.
+func TestCheckoutCutoff_sortsLikeTime(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 45, 0, 100_000_000, time.UTC)
+	for created, open := range map[string]bool{
+		"2026-12-23T12:00:00.9Z": true, "2026-12-23T12:00:00.100000001Z": true, "2026-12-23T12:00:01Z": true,
+		"2026-12-23T11:59:59.999Z": false, "2026-12-23T11:59:59Z": false,
+	} {
+		if got := created > checkoutCutoff(now); got != open {
+			t.Errorf("made %s, at %s: open %v; want %v", created, now.Format(time.RFC3339Nano), got, open)
+		}
 	}
 }

@@ -188,7 +188,7 @@ Fork-authored, not yet offered upstream.
 - **Deleting the Zoom meeting of a cancelled booking is retried.** It was one call, so when
   Zoom refused it, or the process stopped before it, the meeting stayed on the host's
   account and its link kept working. Cancelling now queues a `zoom.delete` worker job in the
-  same transaction. It makes up to ten attempts over about 45 minutes, then stays in `jobs` as
+  same transaction. It makes up to ten attempts over about 45 minutes, then ends as
   failed with the last error, also when Zoom was switched off or the host disconnected it.
   A meeting that Zoom makes while its booking is being cancelled is deleted too. An older
   version does not know the job and fails it, which leaves the meeting as before (#152).

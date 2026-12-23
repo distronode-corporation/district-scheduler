@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -23,9 +24,9 @@ type ZoomOAuthConfig struct {
 
 // LoadZoomSettingsFromDB reads the Zoom OAuth app credentials from server_settings and
 // decrypts the client secret. Returns nil (not an error) when client_id is empty.
-func LoadZoomSettingsFromDB(db *db.DB, encKey [32]byte) (*ZoomOAuthConfig, error) {
+func LoadZoomSettingsFromDB(ctx context.Context, db *db.DB, encKey [32]byte) (*ZoomOAuthConfig, error) {
 	var clientID, secretEnc string
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT zoom_client_id, zoom_client_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&clientID, &secretEnc)

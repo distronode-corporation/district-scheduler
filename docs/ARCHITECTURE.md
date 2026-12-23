@@ -995,7 +995,7 @@ as the desired state:
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3. Atomic claim via
+  (not exponential), `max_attempts` 3 (`stripe.refund` and `zoom.delete`: 10). Atomic claim via
   `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /

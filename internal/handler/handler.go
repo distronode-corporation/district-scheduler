@@ -125,7 +125,7 @@ func (h *Handler) SetZoom(c *zoom.Client) {
 // zoom.New captures the handle it is given, so it gets h.db — the BOUND one —
 // and the per-host tokens it later reads are this workspace's.
 func (h *Handler) getZoom() *zoom.Client {
-	zc, err := h.loadZoom()
+	zc, err := h.loadZoom(context.Background())
 	if err != nil {
 		h.logger.Warn("zoom: could not load settings", "workspace", h.cacheKey(), "error", err)
 	}
@@ -134,9 +134,9 @@ func (h *Handler) getZoom() *zoom.Client {
 
 // loadZoom is getZoom for a caller that has to tell settings that could not be read from no
 // Zoom app. The failure is not cached, so the next call reads them again.
-func (h *Handler) loadZoom() (*zoom.Client, error) {
+func (h *Handler) loadZoom(ctx context.Context) (*zoom.Client, error) {
 	return h.zoomCache.getOrErr(h.cacheKey(), func() (*zoom.Client, error) {
-		cfg, err := LoadZoomSettingsFromDB(h.db, h.encKey)
+		cfg, err := LoadZoomSettingsFromDB(ctx, h.db, h.encKey)
 		if err != nil || cfg == nil || cfg.ClientID == "" || cfg.ClientSecret == "" {
 			return nil, err
 		}

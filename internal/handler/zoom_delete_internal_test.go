@@ -251,7 +251,7 @@ func TestJobDeleteZoomMeeting_edges(t *testing.T) {
 		t.Error("a client from unreadable settings")
 	}
 	mustExec(t, database, `ALTER TABLE server_settings_unavailable RENAME TO server_settings`)
-	if zc, err := h.loadZoom(); zc != nil || err != nil {
+	if zc, err := h.loadZoom(context.Background()); zc != nil || err != nil {
 		t.Errorf("no Zoom app: %v, %v; want nil, nil", zc, err)
 	}
 	mustExec(t, database, `ALTER TABLE bookings RENAME TO bookings_unavailable`)
@@ -281,5 +281,32 @@ func TestZoomMeeting_madeWhileTheBookingIsCancelled(t *testing.T) {
 	poll()
 	if id, _, _ := zoomState(t, database); id != "" || fake.deletes() != 1 {
 		t.Errorf("meeting %q, %d deletes; want none, 1", id, fake.deletes())
+	}
+}
+
+// A meeting is not saved on a cancelled booking without its deletion.
+func TestSaveZoomMeeting_isAtomicWithTheDeletion(t *testing.T) {
+	h, database, _, _ := newZoomFixture(t)
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled', zoom_meeting_id = '' WHERE id = 'b-pay'`)
+	mustExec(t, database, `ALTER TABLE jobs RENAME TO jobs_unavailable`)
+	if err := h.saveZoomMeeting("b-pay", "https://example.zoom.us/j/987", "987"); err == nil {
+		t.Error("saved with no job queued")
+	}
+	mustExec(t, database, `ALTER TABLE jobs_unavailable RENAME TO jobs`)
+	if id, job, _ := zoomState(t, database); id != "" || job != "" {
+		t.Errorf("meeting %q, job %q; want neither", id, job)
+	}
+}
+
+// An imported booking can have any text as its id; the job still finds it.
+func TestQueueZoomDeletion_encodesTheBookingID(t *testing.T) {
+	h, database, fake, poll := newZoomFixture(t)
+	mustExec(t, database, `UPDATE bookings SET id = 'a"b\c' WHERE id = 'b-pay'`)
+	if err := h.bookingSvc.CancelByID(context.Background(), `a"b\c`, ""); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	if fake.deletes() != 1 {
+		t.Errorf("%d deletes; want 1", fake.deletes())
 	}
 }

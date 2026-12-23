@@ -1142,12 +1142,9 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 					meetURL = join
 					b.LocationValue = join
 					bData.LocationValue = join
-					if _, err := h.db.ExecContext(ctx,
-						`UPDATE bookings SET location_value = ?, zoom_meeting_id = ? WHERE id = ?`,
-						join, mid, b.ID); err != nil {
-						h.logger.Error("zoom: save meeting", "error", err, "booking_id", b.ID)
+					if err := h.saveZoomMeeting(b.ID, join, mid); err != nil {
+						h.logger.Error("zoom: save meeting", "error", err, "booking_id", b.ID, "zoom_meeting_id", mid)
 					}
-					h.queueZoomDeletion(b.ID)
 				}
 			}
 		}

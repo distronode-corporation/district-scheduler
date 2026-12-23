@@ -481,6 +481,13 @@ workspace (`PATCH …/{id}` with `{"status": "suspended"}`) or deactivate its pa
 first. A booking paid meanwhile is an ordinary paid booking: cancel it if it will not take
 place.
 
+⚠️ The 45 minutes allow for a webhook that is a few minutes late, not for one Stripe could not
+deliver. After an outage, or with failed deliveries in the Stripe dashboard, resend those first:
+a payment whose event arrives after the delete has to be refunded in Stripe.
+
+A delete also ends the retries of a Zoom meeting that could not be deleted yet (`zoom.delete`
+jobs). It is not refused for that; such a meeting has to be deleted in Zoom.
+
 ### The member API
 
 The identity provider — not this instance's credential routes — owns who is in a workspace
@@ -662,9 +669,14 @@ and the delete then removes it. To move a workspace:
    the queued jobs of that workspace still run, on purpose: a payment is still recorded, and a
    refund still goes through.
 2. **Wait 45 minutes**, until every checkout that was open is over (above).
-3. **Export**, then **delete at once**. Reminders and webhooks sent between the two are still queued
-   in the document, and are sent again after the import.
-4. **Import** into the new instance. A new workspace is `active`; the document does not change that.
+3. **Export, and check the document before you delete.** A `stripe.refund` or `zoom.delete` job
+   that is `pending` or `running`, or a booking still at `refunding`, can finish between the
+   export and the delete, which then goes through while the document says it has not. Wait until
+   it is done, then export again. A `zoom.delete` job that `failed` leaves its meeting at Zoom:
+   delete that one by hand, because nothing will after the move.
+4. **Delete at once.** Reminders and webhooks sent since the export are still queued in the
+   document, and are sent again after the import.
+5. **Import** into the new instance. A new workspace is `active`; the document does not change that.
 
 ⚠️ **Export again if the delete was refused** (`unfinished_refunds` or `open_checkouts`), once what
 blocked it is over. The first document still has the refund as owed, or the payment as missing, and
