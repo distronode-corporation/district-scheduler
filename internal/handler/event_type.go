@@ -584,10 +584,12 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.BufferBeforeMinutes != nil {
+	// A negative buffer is never written. A new one is refused below; one that repeats the
+	// stored value stays as it is, or as a request made meanwhile has corrected it.
+	if req.BufferBeforeMinutes != nil && *req.BufferBeforeMinutes >= 0 {
 		set("buffer_before_minutes", *req.BufferBeforeMinutes)
 	}
-	if req.BufferAfterMinutes != nil {
+	if req.BufferAfterMinutes != nil && *req.BufferAfterMinutes >= 0 {
 		set("buffer_after_minutes", *req.BufferAfterMinutes)
 	}
 	if req.MinNoticeMinutes != nil {

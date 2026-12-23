@@ -588,6 +588,26 @@ func TestDuplicateEventType_isCreatedInactiveWithThePriceIntact(t *testing.T) {
 	}
 }
 
+// A copy is a new event type, so it does not take over a negative buffer stored before they
+// were refused.
+func TestDuplicateEventType_negativeBufferBecomesNone(t *testing.T) {
+	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
+	mustExec(t, database, `
+		INSERT INTO event_types (id, user_id, slug, name, duration_minutes, buffer_before_minutes, buffer_after_minutes)
+		VALUES ('src', ?, 'old-call', 'Old Call', 30, -5, -10)`, ownerID)
+
+	rec := duplicate(t, h, ownerKey, "old-call")
+	mustStatus(t, rec, http.StatusCreated, "duplicate")
+	var before, after int
+	if err := database.QueryRow(
+		`SELECT buffer_before_minutes, buffer_after_minutes FROM event_types WHERE id <> 'src'`).Scan(&before, &after); err != nil {
+		t.Fatalf("read copy: %v", err)
+	}
+	if before != 0 || after != 0 {
+		t.Errorf("buffers on the copy = %d and %d; want 0 and 0", before, after)
+	}
+}
+
 // TestDuplicateEventType_handlesEveryEventTypeColumn is a drift gate, not a behaviour
 // test. DuplicateEventType names its columns explicitly (SQLite has no "copy every
 // column" form), so a migration that adds one would silently leave it out of every

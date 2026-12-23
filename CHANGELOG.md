@@ -103,7 +103,8 @@ Fork-authored.
   answers 409. Existing bookings are not touched ([#123]).
 - **A negative buffer is refused, and one already stored counts as none.** It shrank the
   time checked, so two bookings of one host could overlap. An event type that already has
-  one can still be saved without changing it.
+  one can still be saved without changing it. Saving it never writes the negative value
+  again, and a duplicate or an imported workspace gets no buffer in its place.
 - **Overlaps are compared as times, not as text.** A start or end with a fraction of a
   second could be judged on the wrong side of a neighbouring booking.
 - **The slots page reads external calendars for the host's days, not the UTC days.** A host
