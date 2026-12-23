@@ -1234,6 +1234,14 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 	allCtx, allDone := context.WithTimeout(context.Background(), hostEventsTimeout)
 	defer allDone()
 	for _, host := range hosts {
+		// The host has this meeting already: creating it again would leave the first event
+		// on the calendar with nothing pointing at it, and invite the booker twice.
+		if host.ExternalEventID != "" {
+			if host.IsPrimary && meetURL == "" {
+				meetURL = b.LocationValue // the link that event made, for the other hosts
+			}
+			continue
+		}
 		// Record the per-host event ID so it can be cancelled later. The primary's id
 		// also lives on the booking row for back-compat.
 		ctx, cancel := context.WithTimeout(allCtx, networkCallTimeout)

@@ -128,6 +128,8 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 // confirmPaidBooking flips a held booking to paid, records the charged amount, and fires the
 // deferred confirmation side-effects. Idempotent: the conditional UPDATE (payment_status=
 // 'pending') ensures only the first delivery of a (possibly retried) webhook dispatches.
+// It moves updated_at, which is what holds the calendar reconciler back while the events
+// are created here (reconcileCreations).
 //
 // It returns an error only when the payment was not recorded, which another delivery can
 // repair. Once it is recorded a failure is logged and nil is returned: the same UPDATE
@@ -138,9 +140,9 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?
+		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
 		 WHERE id = ? AND status = 'confirmed' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, bookingID)
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
 		return err

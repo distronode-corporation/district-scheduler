@@ -123,6 +123,11 @@ Fork-authored, not yet offered upstream.
   webhook before any email, and every calendar, meeting and mail call has its own time. A
   confirmation that waited is not sent when the booking was cancelled or moved meanwhile
   (#130).
+- **A checkout nobody has paid for is no longer put on the calendar.** After five minutes
+  the calendar reconciler created the event for it and invited the booker. Paying then
+  created a second event and left the first one behind with nothing pointing at it. The
+  reconciler now waits for the payment, gives a paid booking the same five minutes from
+  that moment, and a host who already has the event does not get another (#134).
 
 ### Paid booking refunds
 
