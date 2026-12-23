@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/mailer"
@@ -203,4 +204,250 @@ func TestRescheduleSideEffects_hungProvidersKeepRemindersWebhookAndNeedsSync(t *
 			t.Errorf("%s = %d; want 1", what, n)
 		}
 	}
+}
+
+// blockDatabase keeps the reminder jobs from being written for longer than one group of
+// statements may take, and lets go soon after.
+func blockDatabase(t *testing.T, f hostMailFixture) {
+	t.Helper()
+	old := localWriteTimeout
+	localWriteTimeout = 600 * time.Millisecond
+	t.Cleanup(func() { localWriteTimeout = old })
+	tx, err := f.h.db.BeginTx(context.Background(), nil) // SQLite's only connection
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.h.db.Dialect() == db.DialectPostgres {
+		if _, err := tx.Exec(`LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.AfterFunc(700*time.Millisecond, func() { _ = tx.Rollback() })
+}
+
+// TestSideEffects_slowReminderWriteLeavesTheRestItsTime: reminders are first, and one that
+// takes all its time must not take the others'.
+func TestSideEffects_slowReminderWriteLeavesTheRestItsTime(t *testing.T) {
+	t.Run("new booking", func(t *testing.T) {
+		f := newHostMailFixture(t)
+		blockDatabase(t, f)
+		f.h.dispatchBookingConfirmation(f.b, confirmationInput())
+		m := f.cap.find(bookerEmail)
+		if m == nil {
+			t.Fatalf("no confirmation; sent to %v", f.cap.recipients())
+		}
+		if !strings.Contains(m.HTML, "/manage/") {
+			t.Error("the confirmation has no manage link")
+		}
+	})
+	t.Run("reschedule", func(t *testing.T) {
+		f := newHostMailFixture(t)
+		subscribe(t, f)
+		mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav' WHERE id = 'bh-1'`)
+		moved := false
+		useCalendar(t, f, &fakeCalendar{update: func(context.Context) error { moved = true; return nil }})
+		blockDatabase(t, f)
+		f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
+		if n := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`); n != 1 || !moved {
+			t.Errorf("booking.rescheduled deliveries = %d, calendar event moved = %v; want 1, true", n, moved)
+		}
+	})
+}
+
+// changingMailer changes the booking while the first email waits.
+type changingMailer struct {
+	captureMailer
+	change func()
+}
+
+func (m *changingMailer) Send(ctx context.Context, msg mailer.Message) error {
+	if m.change != nil {
+		change := m.change
+		m.change = nil
+		change()
+	}
+	return m.captureMailer.Send(ctx, msg)
+}
+
+// TestRescheduleSideEffects_cancelledWhileAnEmailWaits: the host is not told about a new time
+// that no longer holds.
+func TestRescheduleSideEffects_cancelledWhileAnEmailWaits(t *testing.T) {
+	f := newHostMailFixture(t)
+	m := &changingMailer{change: func() {
+		if err := f.h.bookingSvc.CancelByID(context.Background(), f.b.ID, "conflict"); err != nil {
+			t.Error(err)
+		}
+	}}
+	f.h.SetMailer(m, "https://calnode.example.com")
+	f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
+	if got := m.recipients(); len(got) != 1 {
+		t.Errorf("emails sent to %v; want only the one that was under way", got)
+	}
+}
+
+// TestSendConfirmation_unreadableBookingIsNotConfirmed: when it cannot be known whether the
+// booking still stands, no email says that it does, and the operator sees that it is missing.
+func TestSendConfirmation_unreadableBookingIsNotConfirmed(t *testing.T) {
+	shortSideEffects(t)
+	f := newHostMailFixture(t)
+	mustExec(t, f.h.db, `ALTER TABLE bookings RENAME COLUMN cancellation_reason TO cancellation_reason_unavailable`)
+	f.h.sendConfirmation(f.b, "attendee", mailer.SendConfirmationToAttendee, mailer.BookingData{BookingID: f.b.ID, OrganizerEmail: bookerEmail})
+	if got := f.cap.recipients(); len(got) != 0 {
+		t.Errorf("sent to %v; want nobody", got)
+	}
+	if n := queryInt(t, f, `SELECT confirm_failed FROM bookings WHERE id = 'b-1'`); n != 1 {
+		t.Errorf("confirm_failed = %d; want 1", n)
+	}
+}
+
+// meetCalendar makes a meeting link with each event, as Google does.
+type meetCalendar struct{ fakeCalendar }
+
+func (p *meetCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *meetCalendar) Name() string                   { return "google" }
+func (p *meetCalendar) CreateEvent(context.Context, string, calendar.CreateEventParams) (string, string, string, error) {
+	return "ev-1", "https://meet.example.com/abc", "cal-1", nil
+}
+
+// TestDispatchBookingConfirmation_webhookHasTheGeneratedLink: the link the calendar made is in
+// booking.created, not only in the emails.
+func TestDispatchBookingConfirmation_webhookHasTheGeneratedLink(t *testing.T) {
+	f := newHostMailFixture(t)
+	subscribe(t, f)
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-1', 'u-hana', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+	useCalendar(t, f, &meetCalendar{})
+	in := confirmationInput()
+	in.LocationType = "google_meet"
+	f.h.dispatchBookingConfirmation(f.b, in)
+	var payload string
+	if err := f.h.db.QueryRow(`SELECT payload FROM webhook_deliveries WHERE event = 'booking.created'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "https://meet.example.com/abc") {
+		t.Errorf("booking.created has no meeting link: %s", payload)
+	}
+}
+
+// TestEnqueueReminder_dueNowWaitsForTheMeetingLink: a booking inside its reminder window gets
+// the reminder once the meeting link can be there, and before it starts.
+func TestEnqueueReminder_dueNowWaitsForTheMeetingLink(t *testing.T) {
+	f := newHostMailFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		starts   time.Duration
+		min, max time.Duration
+	}{
+		{2 * time.Hour, hostEventsTimeout, 5 * time.Minute},
+		{time.Minute, time.Minute, time.Minute},
+		{48 * time.Hour, 24 * time.Hour, 24 * time.Hour},
+	} {
+		mustExec(t, f.h.db, `DELETE FROM jobs`)
+		if err := f.h.enqueueReminder(context.Background(), "b-1", now.Add(tc.starts), 24); err != nil {
+			t.Fatal(err)
+		}
+		var at string
+		if err := f.h.db.QueryRow(`SELECT run_at FROM jobs`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		runAt, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in := runAt.Sub(now); in < tc.min || in > tc.max {
+			t.Errorf("starts in %v: reminder in %v; want %v to %v", tc.starts, in, tc.min, tc.max)
+		}
+	}
+}
+
+// slowCalendar runs during inside CancelEvent and create inside CreateEvent.
+type slowCalendar struct {
+	fakeCalendar
+	during, create func()
+	times          []time.Time
+	cancelled      []string
+}
+
+func (p *slowCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *slowCalendar) CancelEvent(_ context.Context, _, _, id string) error {
+	p.cancelled = append(p.cancelled, id)
+	if p.during != nil {
+		p.during()
+	}
+	return nil
+}
+func (p *slowCalendar) CreateEvent(ctx context.Context, u string, e calendar.CreateEventParams) (string, string, string, error) {
+	p.times = append(p.times, e.Start)
+	if p.create != nil {
+		p.create()
+	}
+	return p.fakeCalendar.CreateEvent(ctx, u, e)
+}
+
+// TestReassign_bookingChangesWhileTheCalendarIsSlow: the new host's event is made for the
+// booking as it is by then, and one made for an older state is corrected or removed.
+func TestReassign_bookingChangesWhileTheCalendarIsSlow(t *testing.T) {
+	setup := func(t *testing.T) (hostMailFixture, *slowCalendar, *booking.Booking, func()) {
+		f := newHostMailFixture(t)
+		mustExec(t, f.h.db, `INSERT INTO calendar_connections
+			(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+			VALUES ('cc-1', 'u-hana', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z'),
+			       ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+		p := &slowCalendar{}
+		useCalendar(t, f, p)
+		b, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := assignedHost{UserID: "u-hana", ExternalEventID: "ev-0", ExternalCalendarID: "cal-1", ExternalProvider: "caldav"}
+		return f, p, b, func() { f.h.moveEventToNewHost(b, old, "Team Intro", "Dana", bookerEmail, "") }
+	}
+	reschedule := func(t *testing.T, f hostMailFixture, b *booking.Booking) func() {
+		return func() {
+			if _, err := f.h.bookingSvc.Reschedule(context.Background(), b.ID, b.StartAt.Add(2*time.Hour), b.EndAt.Add(2*time.Hour)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	t.Run("moved before the event is made", func(t *testing.T) {
+		f, p, b, run := setup(t)
+		p.during = reschedule(t, f, b)
+		run()
+		if len(p.times) != 1 || !p.times[0].Equal(b.StartAt.Add(2*time.Hour)) {
+			t.Errorf("events made for %v; want one for %v", p.times, b.StartAt.Add(2*time.Hour))
+		}
+	})
+	t.Run("moved while the event is made", func(t *testing.T) {
+		f, p, b, run := setup(t)
+		p.create = reschedule(t, f, b)
+		run()
+		if n := queryInt(t, f, `SELECT needs_sync FROM booking_hosts WHERE booking_id = 'b-1' AND external_event_id = 'ev-1'`); n != 1 {
+			t.Errorf("needs_sync = %d; want 1, the event has the old time", n)
+		}
+	})
+	t.Run("cancelled before the event is made", func(t *testing.T) {
+		f, p, b, run := setup(t)
+		p.during = func() { _ = f.h.bookingSvc.CancelByID(context.Background(), b.ID, "conflict") }
+		run()
+		if len(p.times) != 0 {
+			t.Errorf("events made for a cancelled booking = %d; want 0", len(p.times))
+		}
+	})
+	t.Run("reassigned again while the event is made", func(t *testing.T) {
+		f, p, b, run := setup(t)
+		p.create = func() {
+			if _, err := f.h.bookingSvc.ReassignHost(context.Background(), b.ID, "u-hana"); err != nil {
+				t.Error(err)
+			}
+		}
+		run()
+		if len(p.cancelled) != 2 || p.cancelled[1] != "ev-1" {
+			t.Errorf("events cancelled = %v; want ev-0 and the obsolete ev-1", p.cancelled)
+		}
+		if n := queryInt(t, f, `SELECT COUNT(*) FROM booking_hosts WHERE external_event_id = 'ev-1'`); n != 0 {
+			t.Error("the obsolete event was saved for the next host")
+		}
+	})
 }

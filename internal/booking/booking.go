@@ -106,6 +106,9 @@ type CreateParams struct {
 	// creation transaction, next to the active cap, so concurrent submissions
 	// can't both slip past a read-then-write check.
 	MaxBookingsPerHour int
+	// AwaitsPayment makes the booking a hold at payment_status 'pending' from the start. Until
+	// it is paid nobody is invited, and the worker releases it if payment never comes.
+	AwaitsPayment bool
 	// InviteDelivery records who sends the booker's calendar invite for this booking:
 	// InviteByCalendar (the hosts' connected calendars; the default when empty) or
 	// InviteByCalnode (Calnode's own .ics, with the hosts' events created guestless).

@@ -147,49 +147,8 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 	bCopy := *updated
 	newHostID := req.HostID
 	go func() { // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
-		// Move the Google Calendar event: remove from the old host, recreate on
-		// the new host, and persist the new event ID (clearing it if recreation
-		// produced nothing, e.g. the new host has no destination calendar).
-		inviteMode := bCopy.InviteDelivery
-		if gc := h.getCal(); gc != nil {
-			if extEventID != "" {
-				// Reassignment cancels on the OLD host's calendar. Their stamped provider
-				// routes it ("" falls back to id recognition, then their destination).
-				calCtx, calDone := networkCtx()
-				err := gc.CancelEvent(calCtx, oldHostID, extCalendarID, extEventID, extProvider)
-				calDone()
-				if err != nil {
-					h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", bCopy.ID)
-				}
-			}
-			loc := i18n.Get(orgLocale) // nil (→ English) if empty/unrecognized; i18n.Locale.T handles nil safely
-			calCtx, calDone := networkCtx()
-			newEventID, _, newCalID, newProvider, err := gc.CreateEvent(calCtx, newHostID, calendar.CreateEventParams{
-				Summary:        loc.Tf("calendar_event_summary", etName, orgName),
-				Description:    loc.Tf("calendar_event_booking_id", bCopy.ID),
-				Location:       bCopy.LocationValue, // keep the existing Meet link (don't mint a new one)
-				Start:          bCopy.StartAt,
-				End:            bCopy.EndAt,
-				OrganizerName:  orgName,
-				OrganizerEmail: calendarInvitee(inviteMode, orgEmail),
-			})
-			calDone()
-			if err != nil {
-				h.logger.Error("reassign: create new calendar event", "error", err, "booking_id", bCopy.ID)
-			} else {
-				if err := h.execLocal(
-					`UPDATE bookings SET external_event_id = ? WHERE id = ?`, newEventID, bCopy.ID); err != nil {
-					h.logger.Error("reassign: persist new event id", "error", err, "booking_id", bCopy.ID)
-				}
-				if err := h.execLocal(
-					`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-					 external_provider = ?
-					 WHERE booking_id = ? AND is_primary = 1`,
-					newEventID, newCalID, newProvider, bCopy.ID); err != nil {
-					h.logger.Error("reassign: persist host event id", "error", err, "booking_id", bCopy.ID)
-				}
-			}
-		}
+		h.moveEventToNewHost(&bCopy, assignedHost{UserID: oldHostID, ExternalEventID: extEventID,
+			ExternalCalendarID: extCalendarID, ExternalProvider: extProvider}, etName, orgName, orgEmail, orgLocale)
 
 		// Notify the attendee (their host changed) and the new host, reusing the
 		// confirmation templates. The emails name the NEW host: ReassignHost returns
@@ -223,24 +182,104 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 		// A Calnode-sent invite is re-issued (same UID, newer SEQUENCE) so the booker's
 		// calendar entry follows the change. A calendar-sent one needs nothing here: the
 		// new host's calendar invited the booker when the event was recreated above.
-		if inviteMode == booking.InviteByCalnode {
-			h.applyInviteDelivery(ctx, &d, inviteMode, newHostID)
+		if bCopy.InviteDelivery == booking.InviteByCalnode {
+			h.applyInviteDelivery(ctx, &d, bCopy.InviteDelivery, newHostID)
 			d.ICSSequence = int(time.Now().Unix())
 		}
 
 		prefs := h.hostPrefsOrDefault(ctx, bCopy.ID, newHostID)
 		hd := d
-		h.applyHostInvite(ctx, &hd, inviteMode, newHostID)
+		h.applyHostInvite(ctx, &hd, bCopy.InviteDelivery, newHostID)
 		hd.ICSSequence = int(time.Now().Unix())
 		if prefs.NotifyConfirmation {
-			if err := h.sendMail(mailer.SendConfirmationToAttendee, d); err != nil {
-				h.logger.Error("reassign: email attendee", "error", err, "booking_id", bCopy.ID)
-			}
+			h.sendIfStands(&bCopy, "reassign: email attendee", mailer.SendConfirmationToAttendee, d)
 		}
 		if prefs.NotifyHostBooking {
-			if err := h.sendMail(mailer.SendConfirmationToHost, hd); err != nil {
-				h.logger.Error("reassign: email new host", "error", err, "booking_id", bCopy.ID)
-			}
+			h.sendIfStands(&bCopy, "reassign: email new host", mailer.SendConfirmationToHost, hd)
 		}
 	}()
+}
+
+// moveEventToNewHost removes the calendar event from the old host and creates one for b's
+// host, saving its id (or clearing it when the new host has no destination calendar).
+//
+// Both calls can take a while, and the booking may be moved, cancelled or reassigned again
+// meanwhile. A reschedule skips a host without an event, so what it changed is read before
+// the new event is made, and an event made for an older state is put right afterwards.
+func (h *Handler) moveEventToNewHost(b *booking.Booking, old assignedHost, etName, orgName, orgEmail, orgLocale string) {
+	gc := h.getCal()
+	if gc == nil {
+		return
+	}
+	if old.ExternalEventID != "" {
+		// Reassignment cancels on the OLD host's calendar. Their stamped provider
+		// routes it ("" falls back to id recognition, then their destination).
+		calCtx, calDone := networkCtx()
+		err := gc.CancelEvent(calCtx, old.UserID, old.ExternalCalendarID, old.ExternalEventID, old.ExternalProvider)
+		calDone()
+		if err != nil {
+			h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
+		}
+	}
+	load := func() (*booking.Booking, error) {
+		ctx, cancel := localCtx()
+		defer cancel()
+		return h.bookingSvc.Get(ctx, b.ID)
+	}
+	now, err := load()
+	if err != nil {
+		h.logger.Error("reassign: read the booking for its new event", "error", err, "booking_id", b.ID)
+		h.nudgeCalendarReconcile() // creates the missing event
+		return
+	}
+	if now.Status == "cancelled" || now.HostID != b.HostID {
+		return // it needs no event, or the next reassignment makes it
+	}
+	loc := i18n.Get(orgLocale) // nil (→ English) if empty/unrecognized; i18n.Locale.T handles nil safely
+	calCtx, calDone := networkCtx()
+	newEventID, _, newCalID, newProvider, err := gc.CreateEvent(calCtx, now.HostID, calendar.CreateEventParams{
+		Summary:        loc.Tf("calendar_event_summary", etName, orgName),
+		Description:    loc.Tf("calendar_event_booking_id", now.ID),
+		Location:       now.LocationValue, // keep the existing Meet link (don't mint a new one)
+		Start:          now.StartAt,
+		End:            now.EndAt,
+		OrganizerName:  orgName,
+		OrganizerEmail: calendarInvitee(now.InviteDelivery, orgEmail),
+	})
+	calDone()
+	if err != nil {
+		h.logger.Error("reassign: create new calendar event", "error", err, "booking_id", now.ID)
+		return
+	}
+	if err := h.execLocal(
+		`UPDATE bookings SET external_event_id = ? WHERE id = ? AND host_id = ?`, newEventID, now.ID, now.HostID); err != nil {
+		h.logger.Error("reassign: persist new event id", "error", err, "booking_id", now.ID)
+	}
+	if err := h.execLocal(
+		`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
+		 external_provider = ?
+		 WHERE booking_id = ? AND is_primary = 1 AND user_id = ?`,
+		newEventID, newCalID, newProvider, now.ID, now.HostID); err != nil {
+		h.logger.Error("reassign: persist host event id", "error", err, "booking_id", now.ID)
+	}
+	// Read after the id is saved: a change from here on finds the event by itself.
+	after, err := load()
+	if err != nil {
+		h.logger.Error("reassign: read the booking after its new event", "error", err, "booking_id", now.ID)
+		return
+	}
+	switch {
+	case newEventID == "":
+	case after.HostID != now.HostID: // its id was not saved, so nothing else can remove it
+		calCtx, calDone := networkCtx()
+		defer calDone()
+		if err := gc.CancelEvent(calCtx, now.HostID, newCalID, newEventID, newProvider); err != nil {
+			h.logger.Error("reassign: delete an obsolete calendar event", "error", err, "booking_id", now.ID)
+		}
+	case after.Status == "cancelled":
+		h.nudgeCalendarReconcile() // removes the events of cancelled bookings
+	case !after.StartAt.Equal(now.StartAt) || !after.EndAt.Equal(now.EndAt):
+		h.setNeedsSync(now.ID, now.HostID, true)
+		h.nudgeCalendarReconcile()
+	}
 }

@@ -566,10 +566,12 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   (`is_primary` flag) + attendee + answers. Double-book is guarded by both the
   app-level check (serialized) and a partial unique index on (host_id, start_at).
   HTTP 201 returns immediately; **side effects run in a background goroutine**:
-  reminders, per-host Google Calendar event creation (store `external_event_id` per host),
+  reminders, per-host calendar event creation (store `external_event_id` per host),
   webhook, per-host confirmation emails (by prefs), attendee confirmation. **In that order,
   and each network call on its own time limit** (`localCtx`/`networkCtx`): the database
   writes must not wait for, or share a deadline with, a mail server that does not answer.
+  A reminder that is due already is queued for a few minutes later, when the meeting link is
+  there.
   **Idempotency (opt-in):** an `Idempotency-Key` header reserves the request
   (`idempotency_keys`, migration 00024); a retry with the same key + body replays
   the original 201 verbatim instead of creating a duplicate (agent/retry safety),
@@ -1337,7 +1339,7 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
 - **Price** is per event type (`price_cents` + `currency`; 0 = free → today's flow untouched).
   A price can't be saved unless Stripe is configured.
 - **Pay-then-book with a held slot.** The booking is created as a normal `confirmed` row so the
-  existing double-booking guard reserves the slot, but with `payment_status='pending'` and all
+  existing double-booking guard reserves the slot, but with `payment_status='pending'` from the insert on and all
   confirmation side-effects **deferred**. (A separate `payment_status` column avoids a SQLite
   rebuild of the `bookings.status` CHECK.) The booker is redirected to Stripe Checkout.
 - **Webhook confirms.** `POST /v1/stripe/webhook` (public, signature-authenticated) handles
@@ -1350,7 +1352,9 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the
   `stripe.refund` job reads it again every hour, or at once when Stripe sends
   `refund.updated` or `refund.failed` (the event is a reason to look, the answer comes from
-  Stripe). One that `failed` or was `canceled` puts the booking back to `paid` with a failed
+  Stripe). The cancellation records its own `succeeded` only while nothing has touched that job
+  since, so an older answer never closes a refund that failed meanwhile, and a refund whose
+  state cannot be read, or whose id cannot be saved, stays `refunding`. One that `failed` or was `canceled` puts the booking back to `paid` with a failed
   job, also when it had succeeded first; a new refund then needs an operator's retry.
 - **Surfaced everywhere:** `payment_status`/`amount_paid_cents`/`amount_paid_currency` ride on
   `booking.Booking` → REST (`GET` single + list), MCP (`get_booking`/`list_bookings`), and the

@@ -291,14 +291,16 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 // logged, never fatal. Shared by the manage-link RescheduleByToken handler and the
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
-	ctx, cancel := localCtx()
-	defer cancel()
-
 	// Reminders first, and the webhook before any provider is called: both are only database
-	// writes, and a slow calendar or mail server must not keep them from happening.
-	if err := h.replaceReminderJobs(ctx, bCopy.ID, capturedEtID, bCopy.StartAt); err != nil {
+	// writes, and a slow calendar or mail server must not keep them from happening. Each has
+	// its own time, so a slow one does not take the next one's.
+	remindCtx, remindDone := localCtx()
+	if err := h.replaceReminderJobs(remindCtx, bCopy.ID, capturedEtID, bCopy.StartAt); err != nil {
 		h.logger.Error("reschedule: replace reminder jobs", "error", err, "booking_id", bCopy.ID)
 	}
+	remindDone()
+	ctx, cancel := localCtx()
+	defer cancel()
 
 	// LiveKit join URLs expire with the original meeting: re-mint them first so the
 	// email data loaded below, the manage page, and the stored record all carry
@@ -321,7 +323,9 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	// question nobody asked.
 	metrics.BookingEvent(metrics.BookingRescheduled)
 	if h.webhookSvc != nil {
-		if err := h.webhookSvc.Enqueue(ctx, "booking.rescheduled", webhook.BookingPayload{
+		queueCtx, queueDone := localCtx()
+		defer queueDone()
+		if err := h.webhookSvc.Enqueue(queueCtx, "booking.rescheduled", webhook.BookingPayload{
 			ID:              bCopy.ID,
 			EventTypeSlug:   d.EventTypeSlug,
 			HostID:          bCopy.HostID,
@@ -338,7 +342,7 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	}
 
 	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
-	h.moveCalendarEvents(ctx, bCopy.ID, bCopy.StartAt, bCopy.EndAt)
+	h.moveCalendarEvents(bCopy.ID, bCopy.StartAt, bCopy.EndAt)
 	// Update the Zoom meeting time too (the join URL is unchanged).
 	zoomCtx, zoomDone := networkCtx()
 	h.rescheduleZoomMeeting(zoomCtx, &bCopy)
@@ -367,14 +371,10 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	hd := d
 	h.applyHostInvite(mailCtx, &hd, bCopy.InviteDelivery, bCopy.HostID)
 	if prefs.NotifyReschedule {
-		if err := h.sendMail(mailer.SendRescheduleToAttendee, d); err != nil {
-			h.logger.Error("reschedule email (attendee)", "error", err, "booking_id", bCopy.ID)
-		}
+		h.sendIfStands(&bCopy, "reschedule email (attendee)", mailer.SendRescheduleToAttendee, d)
 	}
 	if prefs.NotifyHostReschedule {
-		if err := h.sendMail(mailer.SendRescheduleToHost, hd); err != nil {
-			h.logger.Error("reschedule email (host)", "error", err, "booking_id", bCopy.ID)
-		}
+		h.sendIfStands(&bCopy, "reschedule email (host)", mailer.SendRescheduleToHost, hd)
 	}
 }
 

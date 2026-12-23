@@ -244,7 +244,8 @@ func TestVendorWebhook_livekitBadSignatureWritesNothing(t *testing.T) {
 
 // The Stripe half of the same property: B's checkout session resolves to B.
 func TestVendorWebhook_stripeResolvesTheOwningWorkspace(t *testing.T) {
-	h, _ := newVendorWebhookHandler(t)
+	h, platform := newVendorWebhookHandler(t)
+	mustExec(t, platform, `UPDATE bookings SET stripe_refund_id = 're_vendor-a' WHERE workspace_id = 'vendor-a'`)
 
 	for _, c := range []struct {
 		name, session, metaBooking, want string
@@ -255,6 +256,9 @@ func TestVendorWebhook_stripeResolvesTheOwningWorkspace(t *testing.T) {
 		// The metadata fallback still takes the workspace from the ROW the booking id finds.
 		{"by metadata booking id", "", "vendor-b-booking", "vendor-b", true},
 		{"session wins over metadata", "cs_vendor-a", "vendor-b-booking", "vendor-a", true},
+		// A refund's id is one we saved too, so it also wins over metadata.
+		{"by refund id", "re_vendor-a", "", "vendor-a", true},
+		{"refund wins over metadata", "re_vendor-a", "vendor-b-booking", "vendor-a", true},
 		{"unknown session", "cs_nobody", "", "", false},
 		{"unknown booking", "", "nobody", "", false},
 	} {

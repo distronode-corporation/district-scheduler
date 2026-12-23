@@ -953,6 +953,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
+		AwaitsPayment:       et.PriceCents > 0,
 	})
 	if err != nil {
 		if errors.Is(err, booking.ErrDoubleBooked) {
@@ -1101,7 +1102,9 @@ func (h *Handler) hostBookingData(ctx context.Context, base mailer.BookingData, 
 // LiveKit resolve here and mutate b/bData in place; a Meet/Teams link is instead captured
 // later from the calendar event Google/Microsoft actually creates (see
 // createHostEventsAndNotify), since only the calendar API call itself produces it.
-func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost) (meetURL string, autoGenMeet bool, livekitHostURL string) {
+func (h *Handler) mintMeetingLink(b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost) (meetURL string, autoGenMeet bool, livekitHostURL string) {
+	ctx, cancel := localCtx() // both provider lookups are database reads
+	defer cancel()
 	gc := h.getCal()
 	if in.LocationType == "phone" {
 		meetURL = b.LocationValue
@@ -1129,12 +1132,14 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 			if connected, cerr := zc.Connected(ctx, primaryHostID); cerr != nil {
 				h.logger.Error("zoom: connection lookup", "error", cerr, "booking_id", b.ID)
 			} else if connected {
-				join, mid, zerr := zc.CreateMeeting(ctx, primaryHostID, zoom.MeetingParams{
+				callCtx, callDone := networkCtx()
+				join, mid, zerr := zc.CreateMeeting(callCtx, primaryHostID, zoom.MeetingParams{
 					Topic:           in.EventTypeName + " with " + in.OrganizerName,
 					Start:           b.StartAt,
 					DurationMinutes: int(b.EndAt.Sub(b.StartAt).Minutes()),
 					Timezone:        in.OrganizerTimezone,
 				})
+				callDone()
 				if zerr != nil {
 					h.logger.Error("zoom: create meeting", "error", zerr, "booking_id", b.ID)
 				} else {
@@ -1165,7 +1170,7 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 			livekitHostURL = meetURL
 			b.LocationValue = attendeeURL
 			bData.LocationValue = attendeeURL
-			if _, err := h.db.ExecContext(ctx,
+			if err := h.execLocal(
 				`UPDATE bookings SET location_value = ?, livekit_room = ? WHERE id = ?`,
 				attendeeURL, room, b.ID); err != nil {
 				h.logger.Error("livekit: save room", "error", err, "booking_id", b.ID)
@@ -1346,14 +1351,18 @@ func (h *Handler) sendMail(send func(context.Context, mailer.Mailer, mailer.Book
 // JSON), so a lost confirmation stays visible to the operator.
 //
 // A booking that was cancelled or moved while an earlier email was waiting is not
-// confirmed any more: its own emails say what is true now.
+// confirmed any more: its own emails say what is true now. When that cannot be read, the
+// attempt has failed like one the mail server refused.
 func (h *Handler) sendConfirmation(b *booking.Booking, who string, send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) {
 	for attempt := 1; ; attempt++ {
-		if h.bookingChanged(b) {
+		err := h.bookingStands(b)
+		if errors.Is(err, errBookingChanged) {
 			h.logger.Info("booking confirmation email not sent: the booking changed", "who", who, "booking_id", b.ID)
 			return
 		}
-		err := h.sendMail(send, d)
+		if err == nil {
+			err = h.sendMail(send, d)
+		}
 		if err == nil {
 			return
 		}
@@ -1370,16 +1379,34 @@ func (h *Handler) sendConfirmation(b *booking.Booking, who string, send func(con
 	}
 }
 
-// bookingChanged reports whether b was cancelled or moved to another time since it was
-// loaded. A failed read is not a change.
-func (h *Handler) bookingChanged(b *booking.Booking) bool {
+// errBookingChanged is bookingStands' answer for a booking that is not what it was.
+var errBookingChanged = errors.New("the booking changed")
+
+// bookingStands returns nil when b still has the status, time and host it was loaded with,
+// errBookingChanged when it does not, and any other error when that could not be read.
+func (h *Handler) bookingStands(b *booking.Booking) error {
 	ctx, cancel := localCtx()
 	defer cancel()
 	now, err := h.bookingSvc.Get(ctx, b.ID)
 	if err != nil {
-		return false
+		return err
 	}
-	return now.Status != b.Status || !now.StartAt.Equal(b.StartAt)
+	if now.Status != b.Status || now.HostID != b.HostID || !now.StartAt.Equal(b.StartAt) || !now.EndAt.Equal(b.EndAt) {
+		return errBookingChanged
+	}
+	return nil
+}
+
+// sendIfStands sends one email about b as it was loaded, unless an email before it took so
+// long that b is something else by now. what names the email in the log.
+func (h *Handler) sendIfStands(b *booking.Booking, what string, send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) {
+	err := h.bookingStands(b)
+	if err == nil {
+		err = h.sendMail(send, d)
+	}
+	if err != nil {
+		h.logger.Error(what, "error", err, "booking_id", b.ID)
+	}
 }
 
 // dispatchBookingConfirmation runs the post-create side effects for a booking:
@@ -1394,11 +1421,13 @@ func (h *Handler) bookingChanged(b *booking.Booking) bool {
 // once the calendar and the meeting provider have answered or run out of time. Email, which
 // can take longest, is last, and every step has its own time.
 func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConfirmationInput) {
-	ctx, cancel := localCtx()
-	defer cancel()
-	if err := h.enqueueBookingReminders(ctx, b.EventTypeID, b.ID, b.StartAt); err != nil {
+	remindCtx, remindDone := localCtx()
+	if err := h.enqueueBookingReminders(remindCtx, b.EventTypeID, b.ID, b.StartAt); err != nil {
 		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
 	}
+	remindDone()
+	ctx, cancel := localCtx()
+	defer cancel()
 	bData := mailer.BookingData{
 		BookingID:         b.ID,
 		EventTypeName:     in.EventTypeName,
@@ -1438,9 +1467,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 		bData.SubjectOverride = subjNote.String
 	}
 
-	mintCtx, mintDone := networkCtx()
-	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(mintCtx, b, in, &bData, hosts)
-	mintDone()
+	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(b, in, &bData, hosts)
 	h.createHostEvents(b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
 
 	// Counted where the lifecycle event is dispatched, not where the webhook is enqueued:
@@ -1457,7 +1484,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 			StartAt:            b.StartAt.UTC().Format(time.RFC3339),
 			EndAt:              b.EndAt.UTC().Format(time.RFC3339),
 			Status:             b.Status,
-			LocationValue:      b.LocationValue,
+			LocationValue:      bData.LocationValue, // the calendar may have made the link
 			CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
 			PaymentStatus:      paymentStatusForWebhook(b.PaymentStatus),
 			AmountPaidCents:    b.AmountPaidCents,
@@ -2036,11 +2063,13 @@ func (h *Handler) cancelZoomMeeting(ctx context.Context, b *booking.Booking) {
 // moveCalendarEvents moves every assigned host's calendar event to a new
 // start/end after a reschedule. Best-effort; a failure leaves that host's event
 // at the old time (logged). Group bookings move all hosts' events.
-func (h *Handler) moveCalendarEvents(ctx context.Context, bookingID string, start, end time.Time) {
+func (h *Handler) moveCalendarEvents(bookingID string, start, end time.Time) {
 	gc := h.getCal()
 	if gc == nil {
 		return
 	}
+	ctx, cancel := localCtx()
+	defer cancel()
 	hosts, err := h.assignedHosts(ctx, bookingID)
 	if err != nil {
 		h.logger.Error("reschedule: load hosts for calendar move", "error", err, "booking_id", bookingID)
@@ -2236,7 +2265,16 @@ func (h *Handler) loadHostPrefs(ctx context.Context, hostID string) (hostPrefs, 
 // If the computed run_at has already passed, the job fires on the next poll cycle.
 func (h *Handler) enqueueReminder(ctx context.Context, bookingID string, startAt time.Time, hoursBefore int) error {
 	runAt := startAt.UTC().Add(-time.Duration(hoursBefore) * time.Hour)
+	// A reminder due already waits until the meeting link is saved, which takes the provider
+	// calls after this one, but not past the start.
 	now := time.Now().UTC()
+	soonest := now.Add(hostEventsTimeout + 2*networkCallTimeout)
+	if soonest.After(startAt) {
+		soonest = startAt.UTC()
+	}
+	if runAt.Before(soonest) {
+		runAt = soonest
+	}
 	if runAt.Before(now) {
 		runAt = now
 	}

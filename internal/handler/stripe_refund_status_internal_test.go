@@ -263,3 +263,93 @@ func TestRefund_retryReplacesOnlyTheRefundItWasAllowedFor(t *testing.T) {
 		t.Fatalf("job = %v, payment_status = %q; want nil, refunded", err, paymentStatusOf(t, database))
 	}
 }
+
+// onRefundID makes the database run body whenever a booking's refund id is saved. body is
+// the same on both engines.
+func onRefundID(t *testing.T, database *db.DB, sqliteBody, postgresBody string) {
+	t.Helper()
+	if database.Dialect() == db.DialectPostgres {
+		mustExec(t, database, `CREATE FUNCTION on_refund_id() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN `+postgresBody+`; RETURN NEW; END $$`)
+		mustExec(t, database, `CREATE TRIGGER on_refund_id BEFORE UPDATE OF stripe_refund_id ON bookings FOR EACH ROW EXECUTE FUNCTION on_refund_id()`)
+		return
+	}
+	mustExec(t, database, `CREATE TRIGGER on_refund_id BEFORE UPDATE OF stripe_refund_id ON bookings BEGIN `+sqliteBody+`; END`)
+}
+
+// TestRefund_idThatCannotBeSavedIsNotDone: without its id a later refund.failed could not find
+// the booking, so the refund stays owed until the id is saved, and no second one is made.
+func TestRefund_idThatCannotBeSavedIsNotDone(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	f := useFakeRefunds(t, h, "succeeded")
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
+	onRefundID(t, database, `SELECT RAISE(ABORT, 'disk full')`, `RAISE EXCEPTION 'disk full'`)
+
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if got := paymentStatusOf(t, database); got != "refunding" {
+		t.Errorf("payment_status after the cancellation = %q; want refunding", got)
+	}
+	poll, due := refundWorker(t, h, database)
+	due()
+	poll()
+	if got := paymentStatusOf(t, database); got != "refunding" {
+		t.Errorf("payment_status after a job that could not save the id = %q; want refunding", got)
+	}
+	if job, _, _, _ := refundJob(t, database); job != "pending" {
+		t.Errorf("job = %q; want pending", job)
+	}
+
+	mustExec(t, database, database.Dialect().SQL(`DROP TRIGGER on_refund_id`, `DROP TRIGGER on_refund_id ON bookings`))
+	due()
+	poll()
+	var id string
+	if err := database.QueryRow(`SELECT stripe_refund_id FROM bookings WHERE id = 'b-pay'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if got := paymentStatusOf(t, database); got != "refunded" || id != "re_1" || f.count() != 1 {
+		t.Errorf("payment_status = %q, refund id %q, refunds created %d; want refunded, re_1, 1", got, id, f.count())
+	}
+}
+
+// TestRefund_unreadableRefundStaysBeingChecked: Stripe has the refund, but it cannot be read.
+func TestRefund_unreadableRefundStaysBeingChecked(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	f := useFakeRefunds(t, h, "pending")
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
+	h.refundBookingPayment(context.Background(), "b-pay")
+	refundTestClient(t, h, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err == nil {
+		t.Fatal("job = nil; want an error, so that it runs again")
+	}
+	if got := paymentStatusOf(t, database); got != "refunding" {
+		t.Errorf("payment_status = %q; want refunding", got)
+	}
+	if f.count() != 1 {
+		t.Errorf("refunds created = %d; want 1", f.count())
+	}
+}
+
+// TestRefund_eventDuringTheCancellationWins: Stripe answers "succeeded" and the refund fails
+// before that answer is recorded. The event finds the job and makes it due (refundChanged),
+// so the older answer must not close the refund.
+func TestRefund_eventDuringTheCancellationWins(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	f := useFakeRefunds(t, h, "succeeded")
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled' WHERE id = 'b-pay'`)
+	// What the event writes for a booking at 'refunding'.
+	const event = `UPDATE jobs SET run_at = '2020-01-01T00:00:00Z' WHERE id = 'stripe.refund:b-pay'`
+	onRefundID(t, database, event, event)
+
+	h.refundBookingPayment(context.Background(), "b-pay")
+	if got := paymentStatusOf(t, database); got != "refunding" {
+		t.Errorf("payment_status = %q; want refunding until the job has read the refund", got)
+	}
+	f.set("re_1", "failed")
+	poll, _ := refundWorker(t, h, database)
+	poll()
+	if got := paymentStatusOf(t, database); got != "paid" {
+		t.Errorf("payment_status = %q; want paid, the money is owed", got)
+	}
+	if job, _, _, _ := refundJob(t, database); job != "failed" || f.count() != 1 {
+		t.Errorf("job = %q, refunds created %d; want failed, 1", job, f.count())
+	}
+}

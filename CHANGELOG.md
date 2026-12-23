@@ -120,9 +120,11 @@ Fork-authored, not yet offered upstream.
   everything on one 30-second limit, email first and the database writes last, so a mail
   server that did not answer used it all up: no reminder was ever queued, `booking.created`
   was never sent, and `confirm_failed` stayed off. Reminders are now queued first, the
-  webhook before any email, and every calendar, meeting and mail call has its own time. A
-  confirmation that waited is not sent when the booking was cancelled or moved meanwhile
-  (#130).
+  webhook before any email, and every calendar, meeting and mail call has its own time. An
+  email that waited is not sent when the booking was cancelled or moved meanwhile, and a
+  reassigned booking that moves meanwhile gets its event at the new time (#130).
+- **`booking.created` carries the meeting link the calendar made.** It left out a generated
+  Google Meet or Teams link.
 - **A checkout nobody has paid for is no longer put on the calendar.** After five minutes
   the calendar reconciler created the event for it and invited the booker. Paying then
   created a second event and left the first one behind with nothing pointing at it. The
@@ -182,7 +184,7 @@ Fork-authored, not yet offered upstream.
   at once, and a refund that failed later went unnoticed. The booking now stays `refunding`
   and the refund is read again every hour until it ends. One that fails, even after it had
   succeeded, puts the booking back to `paid`, and shows in the unfinished refunds with
-  Stripe's reason. **Add `refund.updated` and `refund.failed` to your Stripe webhook
+  Stripe's reason. A refund whose state cannot be read stays `refunding`. **Add `refund.updated` and `refund.failed` to your Stripe webhook
   endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
   Refunds recorded before this version are not looked at again (#154).
 
