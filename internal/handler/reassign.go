@@ -96,18 +96,15 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Capture the old host + calendar event + summary fields before the move.
-	var oldHostID, extEventID, extCalendarID, extProvider, etName, orgName, orgEmail, orgLocale string
+	// What the side effects need besides the booking.
+	var etName, orgName, orgEmail, orgLocale string
 	err = h.db.QueryRowContext(r.Context(), `
-		SELECT b.host_id, COALESCE(b.external_event_id,''), COALESCE(bh.external_calendar_id,''),
-		       COALESCE(bh.external_provider,''),
-		       et.name, COALESCE(a.name,''), COALESCE(a.email,''), COALESCE(a.locale,'')
+		SELECT et.name, COALESCE(a.name,''), COALESCE(a.email,''), COALESCE(a.locale,'')
 		FROM bookings b
 		JOIN event_types et ON et.id = b.event_type_id
 		LEFT JOIN booking_attendees a ON a.booking_id = b.id AND a.is_organizer = 1
-		LEFT JOIN booking_hosts bh ON bh.booking_id = b.id AND bh.user_id = b.host_id
 		WHERE b.id = ?`, id).
-		Scan(&oldHostID, &extEventID, &extCalendarID, &extProvider, &etName, &orgName, &orgEmail, &orgLocale)
+		Scan(&etName, &orgName, &orgEmail, &orgLocale)
 	if errors.Is(err, sql.ErrNoRows) {
 		h.writeError(w, http.StatusNotFound, "booking not found")
 		return
@@ -118,7 +115,7 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.bookingSvc.ReassignHost(r.Context(), id, req.HostID)
+	updated, oldEvent, err := h.bookingSvc.ReassignHost(r.Context(), id, req.HostID)
 	if errors.Is(err, booking.ErrDoubleBooked) {
 		h.writeError(w, http.StatusConflict, "the chosen host already has a booking at that time, or one too close to it")
 		return
@@ -129,6 +126,10 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, booking.ErrHostAlreadyAssigned) {
 		h.writeError(w, http.StatusConflict, "the chosen host already attends this booking")
+		return
+	}
+	if errors.Is(err, booking.ErrChanged) {
+		h.writeError(w, http.StatusConflict, "this booking was reassigned meanwhile; reload and try again")
 		return
 	}
 	if errors.Is(err, booking.ErrNotFound) {
@@ -143,18 +144,17 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 
 	h.writeJSON(w, http.StatusOK, toBookingJSON(updated))
 
-	if updated.HostID == oldHostID {
+	if oldEvent == nil {
 		return // it has this host already, whose calendar event stays
 	}
 	// Side effects: move the calendar event and notify attendee + new host.
-	go h.reassignSideEffects(updated, assignedHost{UserID: oldHostID, ExternalEventID: extEventID, // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
-		ExternalCalendarID: extCalendarID, ExternalProvider: extProvider}, etName, orgName, orgEmail, orgLocale)
+	go h.reassignSideEffects(updated, *oldEvent, etName, orgName, orgEmail, orgLocale) // #nosec G118 -- deliberately its own context.Background(); the request context is cancelled the moment this handler returns
 }
 
 // reassignSideEffects moves the calendar event of b, which has its new host already, from the
 // old host's calendar, queues the booking.rescheduled webhook and emails the attendee and the
 // new host. Intended to run in its own goroutine; every failure is logged, never fatal.
-func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etName, orgName, orgEmail, orgLocale string) {
+func (h *Handler) reassignSideEffects(b *booking.Booking, old booking.EventRef, etName, orgName, orgEmail, orgLocale string) {
 	// Nobody has paid for this booking yet, so it gets no new event and there is nothing to
 	// confirm: the payment does all of it, for the host it finds. Read now, because a payment
 	// from here on sees the new host.
@@ -168,9 +168,9 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etNa
 	if payment == "pending" {
 		// Only an older version made an event for an unpaid checkout. Forget it: the new
 		// host never had it.
-		if old.ExternalEventID != "" {
+		if old.EventID != "" {
 			if err := h.execLocal(`UPDATE bookings SET external_event_id = NULL
-				 WHERE id = ? AND external_event_id = ?`, b.ID, old.ExternalEventID); err != nil {
+				 WHERE id = ? AND external_event_id = ?`, b.ID, old.EventID); err != nil {
 				h.logger.Error("reassign: clear old event id", "error", err, "booking_id", b.ID)
 			}
 		}
@@ -228,16 +228,16 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etNa
 }
 
 // cancelOldHostEvent removes the calendar event of b from the host it was reassigned from.
-func (h *Handler) cancelOldHostEvent(b *booking.Booking, old assignedHost) {
+func (h *Handler) cancelOldHostEvent(b *booking.Booking, old booking.EventRef) {
 	gc := h.getCal()
-	if gc == nil || old.ExternalEventID == "" {
+	if gc == nil || old.EventID == "" {
 		return
 	}
 	// Reassignment cancels on the OLD host's calendar. Their stamped provider
 	// routes it ("" falls back to id recognition, then their destination).
 	ctx, cancel := networkCtx()
 	defer cancel()
-	if err := gc.CancelEvent(ctx, old.UserID, old.ExternalCalendarID, old.ExternalEventID, old.ExternalProvider); err != nil {
+	if err := gc.CancelEvent(ctx, old.UserID, old.CalendarID, old.EventID, old.Provider); err != nil {
 		h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
 	}
 }

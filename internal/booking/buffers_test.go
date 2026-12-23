@@ -157,11 +157,11 @@ func TestRescheduleAndReassign_enforceBuffers(t *testing.T) {
 	}
 
 	near := must(create(svc, etID, []string{other}, 10, 30, "c@example.com"))
-	if _, err := svc.ReassignHost(ctx, near.ID, host); !errors.Is(err, booking.ErrDoubleBooked) {
+	if _, _, err := svc.ReassignHost(ctx, near.ID, host); !errors.Is(err, booking.ErrDoubleBooked) {
 		t.Errorf("reassign to a host inside the buffer: %v; want ErrDoubleBooked", err)
 	}
 	far := must(create(svc, etID, []string{other}, 16, 0, "d@example.com"))
-	if _, err := svc.ReassignHost(ctx, far.ID, host); err != nil {
+	if _, _, err := svc.ReassignHost(ctx, far.ID, host); err != nil {
 		t.Errorf("reassign to a host clear of the buffer: %v", err)
 	}
 }
@@ -262,7 +262,7 @@ func TestOverlap_comparesInstantsNotText(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.ReassignHost(ctx, elsewhere.ID, host); !errors.Is(err, tc.wantErr) {
+			if _, _, err := svc.ReassignHost(ctx, elsewhere.ID, host); !errors.Is(err, tc.wantErr) {
 				t.Errorf("reassign: %v; want %v", err, tc.wantErr)
 			}
 			if err := svc.CancelByID(ctx, elsewhere.ID, ""); err != nil {

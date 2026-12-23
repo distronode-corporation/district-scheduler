@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/dbtest"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/webhook"
 )
@@ -398,11 +400,11 @@ func TestReassign_bookingChangesWhileTheCalendarIsSlow(t *testing.T) {
 			       ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
 		p := &slowCalendar{}
 		useCalendar(t, f, p)
-		b, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
+		b, _, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
 		if err != nil {
 			t.Fatal(err)
 		}
-		old := assignedHost{UserID: "u-hana", ExternalEventID: "ev-0", ExternalCalendarID: "cal-1", ExternalProvider: "caldav"}
+		old := booking.EventRef{UserID: "u-hana", EventID: "ev-0", CalendarID: "cal-1", Provider: "caldav"}
 		return f, p, b, func() { f.h.reassignSideEffects(b, old, "Team Intro", "Dana", bookerEmail, "") }
 	}
 	reschedule := func(t *testing.T, f hostMailFixture, b *booking.Booking) func() {
@@ -440,7 +442,7 @@ func TestReassign_bookingChangesWhileTheCalendarIsSlow(t *testing.T) {
 	t.Run("reassigned again while the event is made", func(t *testing.T) {
 		f, p, b, run := setup(t)
 		p.create = func() {
-			if _, err := f.h.bookingSvc.ReassignHost(context.Background(), b.ID, "u-hana"); err != nil {
+			if _, _, err := f.h.bookingSvc.ReassignHost(context.Background(), b.ID, "u-hana"); err != nil {
 				t.Error(err)
 			}
 		}
@@ -498,13 +500,13 @@ func TestReassignSideEffects_unpaidHold(t *testing.T) {
 			mustExec(t, f.h.db, `UPDATE bookings SET external_event_id = 'ev-0' WHERE id = 'b-1'`)
 			p := &slowCalendar{}
 			useCalendar(t, f, p)
-			b, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
+			b, _, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
 			if err != nil {
 				t.Fatal(err)
 			}
 			// Not the state b was read with: what counts is whether it is paid by now.
 			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+tc.payment+`' WHERE id = 'b-1'`)
-			f.h.reassignSideEffects(b, assignedHost{UserID: "u-hana", ExternalEventID: "ev-0", ExternalCalendarID: "cal-1", ExternalProvider: "caldav"}, "Team Intro", "Dana", bookerEmail, "")
+			f.h.reassignSideEffects(b, booking.EventRef{UserID: "u-hana", EventID: "ev-0", CalendarID: "cal-1", Provider: "caldav"}, "Team Intro", "Dana", bookerEmail, "")
 			hooks := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`)
 			if len(p.times) != tc.want || hooks != tc.want || (len(f.cap.recipients()) > 0) != (tc.want > 0) {
 				t.Errorf("events = %d, webhooks = %d, emails to %v; want %d of each", len(p.times), hooks, f.cap.recipients(), tc.want)
@@ -554,6 +556,179 @@ func TestReassignBooking_sameHostKeepsTheEvent(t *testing.T) {
 			}
 			if to := f.cap.recipients(); len(to) > 0 {
 				t.Errorf("emails to %v; want none", to)
+			}
+		})
+	}
+}
+
+// reassignFixture is a paid booking of u-hana, with an event on her calendar, that u-nico could
+// take too. reassign sends the admin's request and returns its answer once it is there.
+func reassignFixture(t *testing.T) (f hostMailFixture, p *slowCalendar, reassign func(hostID string) (*httptest.ResponseRecorder, <-chan struct{})) {
+	if dbtest.PostgresDSN() == "" {
+		t.Skipf("%s is not set; this interleaving needs PostgreSQL", dbtest.DSNEnv)
+	}
+	f = newHostMailFixture(t)
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-1', 'u-hana', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z'),
+		       ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'paid', external_event_id = 'ev-hana' WHERE id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-hana', external_provider = 'caldav' WHERE booking_id = 'b-1'`)
+	p = &slowCalendar{}
+	useCalendar(t, f, p)
+	return f, p, func(hostID string) (*httptest.ResponseRecorder, <-chan struct{}) {
+		rec, done := httptest.NewRecorder(), make(chan struct{})
+		go func() {
+			defer close(done)
+			req := httptest.NewRequest(http.MethodPost, "/v1/bookings/b-1/reassign", strings.NewReader(`{"host_id":"`+hostID+`"}`))
+			req.Header.Set("X-API-Key", f.apiKey)
+			req.SetPathValue("id", "b-1")
+			f.h.RequireAuth(f.h.ReassignBooking)(rec, req)
+		}()
+		return rec, done
+	}
+}
+
+// TestReassignBooking_backToAHostItLeftMeanwhile (#134): the booking leaves u-hana after the
+// request to give it to her was read, and before that is done. She was its host all along by
+// what the handler had read, but it did move: the host in between loses the event and she gets
+// a new one.
+func TestReassignBooking_backToAHostItLeftMeanwhile(t *testing.T) {
+	f, p, reassign := reassignFixture(t)
+	made := make(chan struct{}, 1)
+	p.create = func() { made <- struct{}{} }
+
+	// The service gets one connection of its own, which is taken: the request waits there, with
+	// everything read that the handler reads itself.
+	var schema string
+	if err := f.h.db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := url.Parse(dbtest.PostgresDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := dsn.Query()
+	q.Set("search_path", schema)
+	dsn.RawQuery = q.Encode()
+	own, err := db.OpenDB(dsn.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	own.SetMaxOpenConns(1)
+	taken, err := own.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.h.bookingSvc
+	f.h.bookingSvc = booking.New(own)
+	rec, done := reassign("u-hana")
+	for deadline := time.Now().Add(10 * time.Second); own.Stats().WaitCount == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the request never came to the booking service")
+		}
+	}
+
+	if _, _, err := before.ReassignHost(context.Background(), "b-1", "u-nico"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.h.db, `UPDATE bookings SET external_event_id = 'ev-nico' WHERE id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-nico', external_provider = 'caldav' WHERE booking_id = 'b-1'`)
+	if err := taken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reassign: %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-made:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event was made for the host the booking came back to")
+	}
+	if len(p.cancelled) != 1 || p.cancelled[0] != "ev-nico" {
+		t.Errorf("events cancelled = %v; want that of the host in between", p.cancelled)
+	}
+}
+
+// waitForBlockedBy returns the backend that waits for a lock of the backend holder, once there is
+// one, and fails if done closes first. It names the holder because other packages' tests use the
+// same server at the same time.
+func waitForBlockedBy(t *testing.T, database *db.DB, done <-chan struct{}, holder int) int {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		select {
+		case <-done:
+			t.Fatal("finished without waiting for the lock")
+		default:
+		}
+		var pid int
+		err := database.QueryRow(`SELECT COALESCE(MIN(pid), 0) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))`, holder).Scan(&pid)
+		if err != nil {
+			t.Fatalf("pg_stat_activity: %v", err)
+		}
+		if pid != 0 {
+			return pid
+		}
+	}
+	t.Fatal("nothing waited for the lock within 30s")
+	return 0
+}
+
+// TestReassignBooking_anotherReassignmentCameFirst (#134): two requests give the booking to two
+// hosts at once. The one that waited is refused: what it was asked to change is not so any more,
+// and the event it would delete is the first one's.
+func TestReassignBooking_anotherReassignmentCameFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, second string
+		want         int
+	}{{"for a third host", "u-olga", http.StatusConflict}, {"for the same host", "u-nico", http.StatusOK}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, p, reassign := reassignFixture(t)
+			mustExec(t, f.h.db, `INSERT INTO users (id, email, name, iana_timezone, is_admin) VALUES ('u-olga', 'olga@example.com', 'Olga', 'UTC', 0)`)
+			made := make(chan struct{}, 2)
+			p.create = func() { made <- struct{}{} }
+
+			// The first holds the locks of both its hosts, and waits for the booking's row.
+			tx, err := f.h.db.BeginTx(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck
+			var holder int
+			if err := tx.QueryRow(`SELECT pg_backend_pid() FROM bookings WHERE id = 'b-1' FOR UPDATE`).Scan(&holder); err != nil {
+				t.Fatal(err)
+			}
+			first, firstDone := reassign("u-nico")
+			waiting := waitForBlockedBy(t, f.h.db, firstDone, holder)
+			second, secondDone := reassign(tc.second)
+			waitForBlockedBy(t, f.h.db, secondDone, waiting)
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			<-firstDone
+			<-secondDone
+			if first.Code != http.StatusOK || second.Code != tc.want {
+				t.Fatalf("answers %d and %d; want 200 and %d: %s", first.Code, second.Code, tc.want, second.Body.String())
+			}
+			select {
+			case <-made:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no event was made for the new host")
+			}
+			// The second would have its own go after the answer, so give it a moment to be wrong.
+			select {
+			case <-made:
+				t.Error("the second request made an event too")
+			case <-time.After(300 * time.Millisecond):
+			}
+			if len(p.cancelled) != 1 || p.cancelled[0] != "ev-hana" {
+				t.Errorf("events cancelled = %v; want only that of the first host", p.cancelled)
+			}
+			if n := queryInt(t, f, `SELECT COUNT(*) FROM bookings WHERE id = 'b-1' AND host_id = 'u-nico'`); n != 1 {
+				t.Error("the booking did not stay with the host of the first request")
 			}
 		})
 	}

@@ -176,6 +176,10 @@ Fork-authored, not yet offered upstream.
   unpaid checkout still removes such an event from the old host's calendar (#134).
 - **Reassigning a booking to the host it already has changes nothing.** It deleted that
   host's calendar event, made another, and told the booker again (#134).
+- **Two reassignments of one booking at the same moment no longer mix up its calendar events.**
+  The later one could delete the wrong host's event, or leave one behind. It now works with
+  the host it really replaces, and is refused with a 409 when another host got the booking
+  first (#134).
 
 ### Paid booking refunds
 
