@@ -521,7 +521,28 @@ Kubernetes, the cluster's pod CIDR) and those requests are served with no bearer
 ⛔ It matches the TCP peer, so the endpoint must not be reachable through a proxy
 inside the allowed range, or every request arrives wearing that proxy's address.
 
-## 12. Rolling back past the refund jobs
+## 12. Refunds: Stripe events, retries and rolling back
+
+**Stripe events.** Add `refund.updated` and `refund.failed` to the events your Stripe webhook
+endpoint sends. A refund that waits at Stripe is read again every hour without them, but a
+refund that succeeded and fails later is only noticed through `refund.failed`.
+
+**A refund Stripe could not complete** ends as a failed `stripe.refund` job, with the reason in
+`last_error`, and is not tried again by itself. In multi-tenant mode retry it with the platform
+API (docs/MULTI_TENANT.md, "Unfinished refunds"). Otherwise, once you know the money has not
+gone back another way, allow one new refund (put the booking's id in both statements):
+
+```sql
+UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id WHERE id = 'BOOKING_ID';
+UPDATE jobs SET status = 'pending', attempts = 0, finished_at = NULL, locked_until = NULL
+WHERE id = 'stripe.refund:BOOKING_ID' AND status = 'failed';
+```
+
+### Rolling back past the refund jobs
+
+A version from before migration 00080 records a refund that still waits at Stripe as refunded.
+Before you roll back to one, list them with `SELECT id, stripe_refund_id FROM bookings WHERE
+payment_status = 'refunding' AND stripe_refund_id <> ''` and check them in Stripe yourself.
 
 A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
 with `worker: unknown job type` as the error, and then marks them failed. It also deletes

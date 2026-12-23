@@ -360,6 +360,18 @@ func (w *Worker) Poll(ctx context.Context) {
 		}
 
 		if err := w.processJob(ctx, j.workspaceID, j.typ, j.payload); err != nil {
+			if d, ok := waits(err); ok {
+				// Nothing failed: the job goes back with all its attempts. Conditional on this
+				// claim, as below.
+				w.logger.Info("worker: job waits", "reason", err, "job_id", j.id, "type", j.typ, "workspace", j.workspaceID)
+				if _, uerr := w.db.ExecContext(ctx,
+					`UPDATE jobs SET status = 'pending', attempts = 0, last_error = ?, run_at = ?
+					 WHERE id = ? AND status = 'running' AND locked_until = ?`,
+					err.Error(), time.Now().UTC().Add(d).Format(time.RFC3339), j.id, lockedUntil); uerr != nil {
+					w.logger.Error("worker: put waiting job back", "error", uerr, "job_id", j.id)
+				}
+				continue
+			}
 			w.logger.Error("worker: process job", "error", err, "job_id", j.id, "type", j.typ, "workspace", j.workspaceID)
 			finishedAt := time.Now().UTC().Format(time.RFC3339Nano)
 			// Both updates name the claim (still running, same locked_until): if the lock
@@ -367,7 +379,7 @@ func (w *Worker) Poll(ctx context.Context) {
 			// worker's, and this late failure is not that attempt's. locked_until is the claim's
 			// name because only an expired claim is ever taken over, so the next one's is later;
 			// the attempt number can repeat, since a retry by hand starts it again.
-			if j.attempts >= j.maxAttempts {
+			if j.attempts >= j.maxAttempts || permanent(err) {
 				if _, uerr := w.db.ExecContext(ctx,
 					`UPDATE jobs SET status = 'failed', last_error = ?, finished_at = ?
 					 WHERE id = ? AND status = 'running' AND locked_until = ?`,
@@ -468,6 +480,24 @@ func (w *Worker) sweepRefunds(ctx context.Context) {
 	// A booking that left the due set (refunded, queued, or older than 7 days) is
 	// dropped here, and logged again if it is ever due again.
 	w.refundReported = due
+}
+
+// waits reports whether a handler's error says "not yet": the job did its part and has to
+// look again after the returned time, however often that takes. A handler says so with an
+// error that has a RetryIn method.
+func waits(err error) (time.Duration, bool) {
+	var w interface{ RetryIn() time.Duration }
+	if errors.As(err, &w) {
+		return w.RetryIn(), true
+	}
+	return 0, false
+}
+
+// permanent reports whether a handler's error says that no further attempt can help, with
+// an error that has a Permanent method. The job is failed at once.
+func permanent(err error) bool {
+	var p interface{ Permanent() bool }
+	return errors.As(err, &p) && p.Permanent()
 }
 
 func backoff(attempt int) time.Duration {

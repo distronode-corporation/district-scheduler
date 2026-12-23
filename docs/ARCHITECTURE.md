@@ -1346,7 +1346,12 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired`
   (+ a 45-min worker backstop) releases unpaid holds, freeing the slot.
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,
-  manage-link, and MCP cancels all refund.
+  manage-link, and MCP cancels all refund. Only Stripe's `succeeded` makes a booking
+  `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the
+  `stripe.refund` job reads it again every hour, or at once when Stripe sends
+  `refund.updated` or `refund.failed` (the event is a reason to look, the answer comes from
+  Stripe). One that `failed` or was `canceled` puts the booking back to `paid` with a failed
+  job, also when it had succeeded first; a new refund then needs an operator's retry.
 - **Surfaced everywhere:** `payment_status`/`amount_paid_cents`/`amount_paid_currency` ride on
   `booking.Booking` → REST (`GET` single + list), MCP (`get_booking`/`list_bookings`), and the
   webhook payload (default fields, omitempty so free bookings are unchanged); a `$` chip in the

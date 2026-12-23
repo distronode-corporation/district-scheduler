@@ -125,25 +125,75 @@ func (c *Client) GetCheckoutSession(ctx context.Context, id string) (*CheckoutSe
 	return &sess, nil
 }
 
-// Refund issues a full refund for a PaymentIntent. A blank id is a no-op.
+// Refund is the subset of a Stripe Refund we use. Status is pending, requires_action,
+// succeeded, failed or canceled. A refund can wait in the first two for days.
+type Refund struct {
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	FailureReason string `json:"failure_reason"`
+}
+
+// Succeeded reports whether the money has gone back. It is the only finished state.
+func (r *Refund) Succeeded() bool { return r.Status == "succeeded" }
+
+// Ended reports whether Stripe gave up on the refund. The money stays with the workspace.
+func (r *Refund) Ended() bool { return r.Status == "failed" || r.Status == "canceled" }
+
+// Refund asks for a full refund of a PaymentIntent and returns it as Stripe has it.
 // idempotencyKey (e.g. "refund:<booking_id>") makes retries safe: Stripe returns
 // the original refund instead of creating a second one. Stripe forgets a key after about
-// a day; a retry later than that is refused with charge_already_refunded when the money
-// has gone back, and that is success here, not a failure to retry.
-func (c *Client) Refund(ctx context.Context, paymentIntentID, idempotencyKey string) error {
-	if paymentIntentID == "" {
-		return nil
-	}
+// a day; a retry later than that is refused with charge_already_refunded, and then the
+// refund that is already there is returned.
+func (c *Client) Refund(ctx context.Context, paymentIntentID, idempotencyKey string) (*Refund, error) {
 	form := url.Values{}
 	form.Set("payment_intent", paymentIntentID)
-	var out struct {
-		ID string `json:"id"`
-	}
+	var out Refund
 	err := c.doWithKey(ctx, http.MethodPost, "/v1/refunds", form, idempotencyKey, &out)
 	if errors.Is(err, errAlreadyRefunded) {
-		return nil
+		existing, lerr := c.existingRefund(ctx, paymentIntentID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if existing != nil {
+			return existing, nil
+		}
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetRefund reads a refund again.
+func (c *Client) GetRefund(ctx context.Context, id string) (*Refund, error) {
+	var out Refund
+	if err := c.do(ctx, http.MethodGet, "/v1/refunds/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// existingRefund returns the refund that stands for a payment refunded in full: one that is
+// still waiting, since the payment is not refunded before that one is, else one that
+// succeeded. It returns nil when there is neither.
+func (c *Client) existingRefund(ctx context.Context, paymentIntentID string) (*Refund, error) {
+	var list struct {
+		Data []Refund `json:"data"`
+	}
+	q := url.Values{"payment_intent": {paymentIntentID}, "limit": {"100"}}
+	if err := c.do(ctx, http.MethodGet, "/v1/refunds?"+q.Encode(), nil, &list); err != nil {
+		return nil, err
+	}
+	var done *Refund
+	for i := range list.Data {
+		r := &list.Data[i]
+		if r.Succeeded() {
+			done = r
+		} else if !r.Ended() {
+			return r, nil
+		}
+	}
+	return done, nil
 }
 
 // errAlreadyRefunded is Stripe's charge_already_refunded: the whole charge is refunded.
@@ -219,6 +269,15 @@ func (e *Event) Session() (*CheckoutSession, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// Refund parses the event's data.object as a Refund (valid for refund.* event types).
+func (e *Event) Refund() (*Refund, error) {
+	var r Refund
+	if err := json.Unmarshal(e.Data.Object, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 // webhookTolerance is the max allowed clock skew between the signature timestamp and now.

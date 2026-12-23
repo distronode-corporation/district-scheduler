@@ -85,7 +85,8 @@ func (h *Handler) livekitEventWorkspace(ctx context.Context, egressID, room stri
 }
 
 // stripeEventWorkspace resolves the workspace of a Stripe event from the booking the checkout
-// session belongs to. It reports false when no row owns it.
+// session or the refund belongs to. It reports false when no row owns it. sessionID is the
+// id of the event's object, which for a refund event is the refund's.
 //
 // The session id is preferred over the payload's metadata: `bookings.stripe_session_id` is a
 // column we wrote when we created the session, whereas metadata is a field that travels in the
@@ -100,6 +101,8 @@ func (h *Handler) stripeEventWorkspace(ctx context.Context, sessionID, metadataB
 	for _, by := range []struct{ query, id string }{
 		{`SELECT workspace_id FROM bookings WHERE stripe_session_id = ?`, sessionID},
 		{`SELECT workspace_id FROM bookings WHERE id = ?`, metadataBookingID},
+		// A refund event: its object id is the refund's, which we stored when we made it.
+		{`SELECT workspace_id FROM bookings WHERE stripe_refund_id = ? AND stripe_refund_id <> ''`, sessionID},
 	} {
 		if by.id == "" {
 			continue

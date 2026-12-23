@@ -530,7 +530,7 @@ func TestRetryRefund_unblocksTheDelete(t *testing.T) {
 	var calls atomic.Int32
 	refundTestClient(t, p.h.workspaceForJob("acme"), func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_, _ = w.Write([]byte(`{"id":"re_1"}`))
+		_, _ = w.Write([]byte(`{"id":"re_1","status":"succeeded"}`))
 	})
 	if rec := p.do(http.MethodDelete, "acme", ""); rec.Code != http.StatusConflict {
 		t.Fatalf("delete before = %d; want 409", rec.Code)
@@ -625,7 +625,7 @@ func TestJobStripeRefund_refundedSinceItReadTheBooking(t *testing.T) {
 	var calls atomic.Int32
 	refundTestClient(t, p.h.workspaceForJob("acme"), func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_, _ = w.Write([]byte(`{"id":"re_1"}`))
+		_, _ = w.Write([]byte(`{"id":"re_1","status":"succeeded"}`))
 	})
 	tx := p.begin(t)
 	txExec(t, tx, `UPDATE bookings SET payment_status = 'refunded' WHERE id = 'bk'`)
@@ -653,6 +653,10 @@ func TestJobStripeRefund_alreadyRefundedIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":[{"id":"re_1","status":"succeeded"}]}`))
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"code":"charge_already_refunded","message":"Charge ch_1 has already been refunded."}}`))
 	})
@@ -661,5 +665,36 @@ func TestJobStripeRefund_alreadyRefundedIsDone(t *testing.T) {
 	}
 	if got := paymentStatusOf(t, database); got != "refunded" {
 		t.Fatalf("payment_status = %q; want refunded", got)
+	}
+}
+
+// A refund that failed at Stripe is replaced after a retry, and Stripe's event for the new
+// one finds the workspace by the refund's id.
+func TestRetryRefund_replacesAFailedRefund(t *testing.T) {
+	p := newRefundPlatform(t)
+	p.booking(t, "bk", "cancelled", "paid", "pi_1")
+	ws := p.h.workspaceForJob("acme")
+	f := useFakeRefunds(t, ws, "failed")
+	job := func() error { return p.h.JobStripeRefund(context.Background(), "acme", `{"booking_id":"bk"}`) }
+	if err := job(); err == nil {
+		t.Fatal("job: nil; want the failed refund")
+	}
+	p.job(t, "bk", "failed", 1, "stripe refund: re_1 ended at Stripe (declined)")
+	rec := p.do(http.MethodDelete, "acme", "")
+	if !strings.Contains(rec.Body.String(), `"last_error":"Stripe could not complete the refund (declined)"`) {
+		t.Errorf("refusal = %s; want the reason", rec.Body.String())
+	}
+	if rec := p.do(http.MethodPost, "acme/refunds/bk/retry", refundWho); rec.Code != http.StatusOK {
+		t.Fatalf("retry = %d — %s", rec.Code, rec.Body.String())
+	}
+	f.next = "succeeded"
+	if err := job(); err != nil || p.paymentStatus(t, "bk") != "refunded" {
+		t.Fatalf("job = %v, payment %q; want nil, refunded", err, p.paymentStatus(t, "bk"))
+	}
+	if code := sendRefundEvent(t, p.h, "refund.failed", "re_2", "failed"); code != http.StatusOK {
+		t.Fatalf("event = %d; want 200", code)
+	}
+	if got := p.paymentStatus(t, "bk"); got != "refunding" {
+		t.Errorf("payment_status after the event = %q; want refunding", got)
 	}
 }

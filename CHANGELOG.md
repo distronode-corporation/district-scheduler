@@ -177,6 +177,14 @@ Fork-authored, not yet offered upstream.
 - **A payment Stripe has already refunded in full counts as refunded.** Refunding it in the
   Stripe dashboard first, or retrying after Stripe forgot the first request, used to end as
   a failed refund.
+- **A refund counts as done only when Stripe says it succeeded.** Some payment methods take
+  days, and Stripe answers such a refund with `pending`; the booking was marked `refunded`
+  at once, and a refund that failed later went unnoticed. The booking now stays `refunding`
+  and the refund is read again every hour until it ends. One that fails, even after it had
+  succeeded, puts the booking back to `paid`, and shows in the unfinished refunds with
+  Stripe's reason. **Add `refund.updated` and `refund.failed` to your Stripe webhook
+  endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
+  Refunds recorded before this version are not looked at again (#154).
 
 ### Admin app on SvelteKit 3
 
