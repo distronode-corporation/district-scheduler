@@ -172,7 +172,8 @@ Fork-authored, not yet offered upstream.
   the calendar reconciler created the event for it and invited the booker. Paying then
   created a second event and left the first one behind with nothing pointing at it. The
   reconciler now waits for the payment, gives a paid booking the same five minutes from
-  that moment, and a host who already has the event does not get another (#134).
+  that moment, and a host who already has the event does not get another. Reassigning an
+  unpaid checkout still removes such an event from the old host's calendar (#134).
 
 ### Paid booking refunds
 

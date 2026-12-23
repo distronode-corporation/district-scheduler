@@ -401,7 +401,7 @@ func TestReassign_bookingChangesWhileTheCalendarIsSlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		old := assignedHost{UserID: "u-hana", ExternalEventID: "ev-0", ExternalCalendarID: "cal-1", ExternalProvider: "caldav"}
-		return f, p, b, func() { f.h.moveEventToNewHost(b, old, "Team Intro", "Dana", bookerEmail, "") }
+		return f, p, b, func() { f.h.reassignSideEffects(b, old, "Team Intro", "Dana", bookerEmail, "") }
 	}
 	reschedule := func(t *testing.T, f hostMailFixture, b *booking.Booking) func() {
 		return func() {
@@ -479,6 +479,7 @@ func TestRescheduleSideEffects_overtakenKeepsTheNewestManageLink(t *testing.T) {
 
 // TestReassignSideEffects_unpaidHold (#134): a checkout nobody has paid for gets no event, no
 // invite and no confirmation because its host changed. Once paid, a reassignment does all that.
+// Either way the old host loses the event, which an older version also made for unpaid ones.
 func TestReassignSideEffects_unpaidHold(t *testing.T) {
 	for _, tc := range []struct {
 		payment string
@@ -490,7 +491,9 @@ func TestReassignSideEffects_unpaidHold(t *testing.T) {
 			mustExec(t, f.h.db, `UPDATE webhooks SET user_id = 'u-nico'`)
 			mustExec(t, f.h.db, `INSERT INTO calendar_connections
 				(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
-				VALUES ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+				VALUES ('cc-1', 'u-hana', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z'),
+				       ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+			mustExec(t, f.h.db, `UPDATE bookings SET external_event_id = 'ev-0' WHERE id = 'b-1'`)
 			p := &slowCalendar{}
 			useCalendar(t, f, p)
 			b, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
@@ -499,10 +502,16 @@ func TestReassignSideEffects_unpaidHold(t *testing.T) {
 			}
 			// Not the state b was read with: what counts is whether it is paid by now.
 			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+tc.payment+`' WHERE id = 'b-1'`)
-			f.h.reassignSideEffects(b, assignedHost{UserID: "u-hana"}, "Team Intro", "Dana", bookerEmail, "")
+			f.h.reassignSideEffects(b, assignedHost{UserID: "u-hana", ExternalEventID: "ev-0", ExternalCalendarID: "cal-1", ExternalProvider: "caldav"}, "Team Intro", "Dana", bookerEmail, "")
 			hooks := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`)
 			if len(p.times) != tc.want || hooks != tc.want || (len(f.cap.recipients()) > 0) != (tc.want > 0) {
 				t.Errorf("events = %d, webhooks = %d, emails to %v; want %d of each", len(p.times), hooks, f.cap.recipients(), tc.want)
+			}
+			if len(p.cancelled) != 1 || p.cancelled[0] != "ev-0" {
+				t.Errorf("events cancelled = %v; want the old host's ev-0", p.cancelled)
+			}
+			if n := queryInt(t, f, `SELECT COUNT(*) FROM bookings WHERE external_event_id = 'ev-0'`); n != 0 {
+				t.Error("the booking still points at the deleted event")
 			}
 		})
 	}

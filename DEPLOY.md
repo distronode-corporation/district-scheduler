@@ -572,6 +572,34 @@ UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL
 WHERE type = 'stripe.refund' AND status = 'failed' AND last_error = 'held for a rollback';
 ```
 
+**Refunds the older version made.** It recorded each as refunded without waiting for Stripe and
+without its id, so this version would not notice one that is still waiting or fails later. Also
+before you start this version, list them. Put the time you stopped this version for the
+rollback in both places, in UTC:
+
+```sql
+SELECT id, stripe_payment_intent_id FROM bookings
+WHERE status = 'cancelled' AND payment_status = 'refunded' AND stripe_refund_id = ''
+  AND (updated_at >= '2026-01-31T09:00:00Z' OR EXISTS (SELECT 1 FROM jobs
+    WHERE jobs.id = 'stripe.refund:' || bookings.id AND jobs.finished_at >= '2026-01-31T09:00:00Z'));
+```
+
+Find the refund of each payment in Stripe (`re_...`) and run this with it. This version then
+reads the refund and records how it ended, or waits for it. It does not make a second one:
+
+```sql
+BEGIN;
+UPDATE bookings SET payment_status = 'refunding', stripe_refund_id = 'REFUND_ID'
+WHERE id = 'BOOKING_ID' AND status = 'cancelled' AND payment_status = 'refunded' AND stripe_refund_id = '';
+INSERT INTO jobs (id, workspace_id, type, payload, run_at, status, attempts, max_attempts)
+SELECT 'stripe.refund:' || id, workspace_id, 'stripe.refund', '{"booking_id":"' || id || '"}',
+  '2026-01-01T00:00:00Z', 'pending', 0, 10
+FROM bookings WHERE id = 'BOOKING_ID' AND payment_status = 'refunding' AND stripe_refund_id = 'REFUND_ID'
+ON CONFLICT (id) DO UPDATE SET status = 'pending', attempts = 0, run_at = excluded.run_at,
+  last_error = NULL, finished_at = NULL, locked_until = NULL;
+COMMIT;
+```
+
 A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
 with `worker: unknown job type` as the error, and then marks them failed. It also deletes
 finished jobs after 30 days, failed refunds included.

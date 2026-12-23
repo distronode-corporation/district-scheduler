@@ -256,6 +256,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
+		PaymentStatus:  paymentStatus,
 		CreatedAt:      nowT,
 		UpdatedAt:      nowT,
 	}, nil

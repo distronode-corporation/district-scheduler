@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -401,5 +402,72 @@ func TestRefundEvent_busyJobNamesTheBooking(t *testing.T) {
 	err := h.refundChanged(context.Background(), &stripe.Refund{ID: "re_1", Status: "failed"})
 	if !errors.Is(err, errRefundBusy) || !strings.Contains(err.Error(), "b-pay") {
 		t.Errorf("err = %v; want errRefundBusy with the booking's id", err)
+	}
+}
+
+// deploySQL returns the n-th SQL block after a text in DEPLOY.md, so that what an operator is
+// told to run is what the test runs.
+func deploySQL(t *testing.T, after string, n int) string {
+	t.Helper()
+	doc, err := os.ReadFile("../../DEPLOY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(doc), after)
+	blocks := strings.Split(rest, "```sql\n")
+	if !ok || len(blocks) <= n {
+		t.Fatalf("DEPLOY.md has no SQL block %d after %q", n, after)
+	}
+	sql, _, _ := strings.Cut(blocks[n], "```")
+	return sql
+}
+
+// TestRollback_refundsTheOlderVersionMade: a version from before migration 00080 records a
+// refund as refunded at once and without its id. After the statements in DEPLOY.md this
+// version reads that refund, records how it ended or waits for it, and makes no second one.
+func TestRollback_refundsTheOlderVersionMade(t *testing.T) {
+	const section = "**Refunds the older version made.**"
+	for status, want := range map[string]string{"succeeded": "refunded", "pending": "refunding", "failed": "paid"} {
+		for _, job := range []string{"", "done"} { // a version without refund jobs, and one with
+			t.Run(status+"/job "+job, func(t *testing.T) {
+				h, database, _ := newRefundTestSetup(t)
+				f := useFakeRefunds(t, h, "pending")
+				f.set("re_old", status)
+				listed := func() (n int) {
+					t.Helper()
+					if err := database.QueryRow(`SELECT COUNT(*) FROM (` + strings.TrimSuffix(strings.TrimSpace(deploySQL(t, section, 1)), ";") + `) AS found`).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				mustExec(t, database, `UPDATE bookings SET status = 'cancelled', payment_status = 'refunded', updated_at = '2026-01-30T09:00:00Z' WHERE id = 'b-pay'`)
+				if n := listed(); n != 0 {
+					t.Fatalf("a refund from before the rollback is listed")
+				}
+				if job == "" {
+					mustExec(t, database, `UPDATE bookings SET updated_at = '2026-02-01T09:00:00Z' WHERE id = 'b-pay'`)
+				} else { // only its job ran during the rollback
+					mustExec(t, database, `INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts, finished_at)
+						VALUES ('stripe.refund:b-pay', 'stripe.refund', '{"booking_id":"b-pay"}', '2026-02-01T09:00:00Z', 'done', 1, 10, '2026-02-01T09:00:00Z')`)
+				}
+				if n := listed(); n != 1 {
+					t.Fatalf("listed = %d; want the refund made during the rollback", n)
+				}
+				fix := strings.NewReplacer("BOOKING_ID", "b-pay", "REFUND_ID", "re_old").Replace(deploySQL(t, section, 2))
+				for _, stmt := range strings.Split(fix, ";\n") {
+					if s := strings.TrimSpace(stmt); s != "" && s != "BEGIN" && s != "COMMIT" {
+						mustExec(t, database, s)
+					}
+				}
+				poll, _ := refundWorker(t, h, database)
+				poll()
+				if got := paymentStatusOf(t, database); got != want {
+					t.Errorf("payment_status = %q; want %q", got, want)
+				}
+				if n := f.count(); n != 0 {
+					t.Errorf("refunds created = %d; want 0", n)
+				}
+			})
+		}
 	}
 }

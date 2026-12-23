@@ -152,7 +152,7 @@ func (h *Handler) ReassignBooking(w http.ResponseWriter, r *http.Request) {
 // old host's calendar, queues the booking.rescheduled webhook and emails the attendee and the
 // new host. Intended to run in its own goroutine; every failure is logged, never fatal.
 func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etName, orgName, orgEmail, orgLocale string) {
-	// Nobody has paid for this booking yet, so there is no event to move and nothing to
+	// Nobody has paid for this booking yet, so it gets no new event and there is nothing to
 	// confirm: the payment does all of it, for the host it finds. Read now, because a payment
 	// from here on sees the new host.
 	payment := b.PaymentStatus
@@ -161,10 +161,19 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etNa
 		payment = now.PaymentStatus
 	}
 	readDone()
+	h.cancelOldHostEvent(b, old)
 	if payment == "pending" {
+		// Only an older version made an event for an unpaid checkout. Forget it: the new
+		// host never had it.
+		if old.ExternalEventID != "" {
+			if err := h.execLocal(`UPDATE bookings SET external_event_id = NULL
+				 WHERE id = ? AND external_event_id = ?`, b.ID, old.ExternalEventID); err != nil {
+				h.logger.Error("reassign: clear old event id", "error", err, "booking_id", b.ID)
+			}
+		}
 		return
 	}
-	h.moveEventToNewHost(b, old, etName, orgName, orgEmail, orgLocale)
+	h.createNewHostEvent(b, etName, orgName, orgEmail, orgLocale)
 
 	// Notify the attendee (their host changed) and the new host, reusing the
 	// confirmation templates. The emails name the NEW host: ReassignHost returns
@@ -215,26 +224,32 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old assignedHost, etNa
 	}
 }
 
-// moveEventToNewHost removes the calendar event from the old host and creates one for b's
-// host, saving its id (or clearing it when the new host has no destination calendar).
+// cancelOldHostEvent removes the calendar event of b from the host it was reassigned from.
+func (h *Handler) cancelOldHostEvent(b *booking.Booking, old assignedHost) {
+	gc := h.getCal()
+	if gc == nil || old.ExternalEventID == "" {
+		return
+	}
+	// Reassignment cancels on the OLD host's calendar. Their stamped provider
+	// routes it ("" falls back to id recognition, then their destination).
+	ctx, cancel := networkCtx()
+	defer cancel()
+	if err := gc.CancelEvent(ctx, old.UserID, old.ExternalCalendarID, old.ExternalEventID, old.ExternalProvider); err != nil {
+		h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
+	}
+}
+
+// createNewHostEvent creates the calendar event for b's new host, saving its id (or clearing
+// it when the new host has no destination calendar).
 //
-// Both calls can take a while, and the booking may be moved, cancelled or reassigned again
-// meanwhile. A reschedule skips a host without an event, so what it changed is read before
-// the new event is made, and an event made for an older state is put right afterwards.
-func (h *Handler) moveEventToNewHost(b *booking.Booking, old assignedHost, etName, orgName, orgEmail, orgLocale string) {
+// This and removing the old event can take a while, and the booking may be moved, cancelled or
+// reassigned again meanwhile. A reschedule skips a host without an event, so what it changed is
+// read before the new event is made, and an event made for an older state is put right
+// afterwards.
+func (h *Handler) createNewHostEvent(b *booking.Booking, etName, orgName, orgEmail, orgLocale string) {
 	gc := h.getCal()
 	if gc == nil {
 		return
-	}
-	if old.ExternalEventID != "" {
-		// Reassignment cancels on the OLD host's calendar. Their stamped provider
-		// routes it ("" falls back to id recognition, then their destination).
-		calCtx, calDone := networkCtx()
-		err := gc.CancelEvent(calCtx, old.UserID, old.ExternalCalendarID, old.ExternalEventID, old.ExternalProvider)
-		calDone()
-		if err != nil {
-			h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
-		}
 	}
 	load := func() (*booking.Booking, error) {
 		ctx, cancel := localCtx()
