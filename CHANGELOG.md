@@ -133,12 +133,18 @@ Fork-authored.
   changing one: both times are `HH:MM`, and the end is after the start. An
   `event_type_id` that matches no event type answers 400 instead of 500. A rule stored
   before this that cannot be read opens no hours and is named in the log ([#129]).
+- **A CalDAV event blocks its whole length in three more cases.** An event that gives its
+  length before its start was read as having no length, or as one day if it was all-day.
+  The pause between two alerts of a repeating reminder was taken for the length of the
+  event. And a start or end inside the hour skipped by the change to summer time could be
+  read an hour early ([#158]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
 [#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 [#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
+[#158]: https://github.com/distronode-corporation/district-scheduler/issues/158
 
 ### Event types and team pages
 
