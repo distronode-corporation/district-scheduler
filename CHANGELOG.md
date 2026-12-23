@@ -224,6 +224,17 @@ Fork-authored, not yet offered upstream.
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
+### Stored email settings
+
+Fork-authored, not yet offered upstream.
+
+- **A stored Resend API key that cannot be read no longer gets SMTP settings saved beside
+  it.** When a single-tenant instance could not read the key at startup (for example after
+  the encryption key changed), it used the `EMAIL_SMTP_*` settings, as it should, but also
+  stored them. Now they serve that run only, and the stored email settings stay as they
+  were. `DEPLOY.md` described the order of stored and environment settings the wrong way
+  round and is corrected.
+
 ### Setup
 
 Fork-authored, not yet offered upstream.
