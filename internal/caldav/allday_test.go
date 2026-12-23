@@ -67,6 +67,16 @@ func TestFreeBusy_allDayAndFloatingEventsAreInTheHostsZone(t *testing.T) {
 			utc(2026, 11, 1, 0), utc(2026, 11, 3, 0), "2026-11-01 00:00", "2026-11-03 00:00"},
 		{"floating time", "America/Los_Angeles", "DTSTART:20260310T160000\nDTEND:20260310T170000",
 			utc(2026, 3, 10, 16), utc(2026, 3, 10, 17), "2026-03-10 16:00", "2026-03-10 17:00"},
+		// The server may read the event in a zone 25 hours away from the host's.
+		{"west host, server furthest east", "Pacific/Pago_Pago", "DTSTART;VALUE=DATE:20260310",
+			utc(2026, 3, 9, 10), utc(2026, 3, 10, 10), "2026-03-10 00:00", "2026-03-11 00:00"},
+		{"east host, server furthest west", "Pacific/Kiritimati", "DTSTART;VALUE=DATE:20260310",
+			utc(2026, 3, 10, 11), utc(2026, 3, 11, 11), "2026-03-10 00:00", "2026-03-11 00:00"},
+		// Midnight does not exist on 2027-09-05 in Santiago: the day starts at 01:00.
+		{"day without a midnight", "America/Santiago", "DTSTART;VALUE=DATE:20270905",
+			utc(2027, 9, 5, 0), utc(2027, 9, 6, 0), "2027-09-05 01:00", "2027-09-06 00:00"},
+		{"day before one without a midnight", "America/Santiago", "DTSTART;VALUE=DATE:20270904",
+			utc(2027, 9, 4, 0), utc(2027, 9, 5, 0), "2027-09-04 00:00", "2027-09-05 01:00"},
 		{"unknown host zone falls back to UTC", "Mars/Olympus", "DTSTART;VALUE=DATE:20260310",
 			utc(2026, 3, 10, 0), utc(2026, 3, 11, 0), "2026-03-10 00:00", "2026-03-11 00:00"},
 	} {
@@ -137,5 +147,36 @@ func seedConnection(t *testing.T, c *Client, userID, calURL string) {
 		VALUES (?, ?, 'caldav', 'u@x.test', ?, ?, 1, 1, '2026-01-01T00:00:00Z')`,
 		"conn-"+userID, userID, enc, calURL); err != nil {
 		t.Fatalf("seed connection: %v", err)
+	}
+}
+
+// In a DURATION, days and weeks are calendar time and keep the wall clock across a DST
+// change; hours, minutes and seconds are exact (RFC 5545 section 3.3.6).
+func TestParseVEvents_durationAcrossDST(t *testing.T) {
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-03-08 has 23 hours in New York and 2026-11-01 has 25.
+	for _, tc := range []struct{ start, duration, want string }{
+		{"DTSTART:20260307T120000", "P1D", "2026-03-08T12:00:00-04:00"},
+		{"DTSTART:20260307T120000", "PT24H", "2026-03-08T13:00:00-04:00"},
+		{"DTSTART:20260307T120000", "P1W", "2026-03-14T12:00:00-04:00"},
+		{"DTSTART:20260307T120000", "P1DT2H", "2026-03-08T14:00:00-04:00"},
+		{"DTSTART:20261031T120000", "P1D", "2026-11-01T12:00:00-05:00"},
+		{"DTSTART:20261031T120000", "PT24H", "2026-11-01T11:00:00-05:00"},
+		{"DTSTART;TZID=America/Los_Angeles:20260307T120000", "P1D", "2026-03-08T12:00:00-07:00"},
+		{"DTSTART;TZID=Asia/Tokyo:20260307T120000", "P1D", "2026-03-08T12:00:00+09:00"},
+		{"DTSTART:20260307T170000Z", "P1D", "2026-03-08T17:00:00Z"},
+		{"DTSTART;VALUE=DATE:20260308", "P1D", "2026-03-09T00:00:00-04:00"},
+	} {
+		want, err := time.Parse(time.RFC3339, tc.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := parseVEvents("BEGIN:VEVENT\n"+tc.start+"\nDURATION:"+tc.duration+"\nEND:VEVENT", newYork)
+		if len(got) != 1 || !got[0].end.Equal(want) {
+			t.Errorf("%s for %s ends %v; want %s", tc.start, tc.duration, got, tc.want)
+		}
 	}
 }

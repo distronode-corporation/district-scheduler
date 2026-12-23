@@ -47,11 +47,11 @@ func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time
 	if err != nil {
 		return nil, err
 	}
-	// A day wider than asked on each side. The server matches all-day and floating events
-	// against the range in a zone of its own choosing (RFC 4791 section 9.9), up to 14 hours
-	// from the host's, so at the edges the exact range would leave out an event that blocks
+	// Wider than asked on each side. The server matches all-day and floating events against
+	// the range in a zone of its own choosing (RFC 4791 section 9.9), up to 26 hours from the
+	// host's (zones run from UTC-12 to UTC+14), so at the edges the exact range would leave out an event that blocks
 	// it. freeBusyForConn drops what turns out not to overlap.
-	body := fmt.Sprintf(calendarQueryTmpl, icsUTC(from.Add(-24*time.Hour)), icsUTC(to.Add(24*time.Hour)))
+	body := fmt.Sprintf(calendarQueryTmpl, icsUTC(from.Add(-26*time.Hour)), icsUTC(to.Add(26*time.Hour)))
 	window := slots.Interval{Start: from, End: to}
 	var out []slots.Interval
 	for _, cn := range conns {

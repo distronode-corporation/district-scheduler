@@ -10,27 +10,30 @@ import (
 func TestParseICSDuration(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
+		days int
 		want time.Duration
 		ok   bool
 	}{
-		{"PT1H30M", 90 * time.Minute, true},
-		{"P1D", 24 * time.Hour, true},
-		{"P2W", 14 * 24 * time.Hour, true},
-		{"P1DT2H3M4S", 26*time.Hour + 3*time.Minute + 4*time.Second, true},
-		{"-PT15M", -15 * time.Minute, true},
-		{"+PT45S", 45 * time.Second, true},
-		{"  PT5M  ", 5 * time.Minute, true},
+		{"PT1H30M", 0, 90 * time.Minute, true},
+		{"P1D", 1, 0, true},
+		{"P2W", 14, 0, true},
+		{"P1DT2H3M4S", 1, 2*time.Hour + 3*time.Minute + 4*time.Second, true},
+		{"PT24H", 0, 24 * time.Hour, true},
+		{"-P1DT1H", -1, -time.Hour, true},
+		{"-PT15M", 0, -15 * time.Minute, true},
+		{"+PT45S", 0, 45 * time.Second, true},
+		{"  PT5M  ", 0, 5 * time.Minute, true},
 		// RFC 5545 durations have no months, so an M before T contributes nothing rather
 		// than being read as minutes.
-		{"P1M", 0, true},
-		{"", 0, false},
-		{"-", 0, false},
-		{"1H", 0, false},
-		{"PT1X", 0, false},
+		{"P1M", 0, 0, true},
+		{"", 0, 0, false},
+		{"-", 0, 0, false},
+		{"1H", 0, 0, false},
+		{"PT1X", 0, 0, false},
 	} {
-		got, ok := parseICSDuration(tc.in)
-		if ok != tc.ok || got != tc.want {
-			t.Errorf("parseICSDuration(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.ok)
+		days, got, ok := parseICSDuration(tc.in)
+		if ok != tc.ok || days != tc.days || got != tc.want {
+			t.Errorf("parseICSDuration(%q) = %d, %v, %v; want %d, %v, %v", tc.in, days, got, ok, tc.days, tc.want, tc.ok)
 		}
 	}
 }
