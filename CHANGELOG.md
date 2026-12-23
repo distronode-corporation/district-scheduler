@@ -130,9 +130,9 @@ Fork-authored.
 - **A weekly rule with a time that cannot be read is refused.** `POST
   /v1/availability-rules` stored any text as a time, and one rule ending at `24:00` made
   every booking page of that host answer 500. Creating a rule now makes the same checks as
-  changing one: both times are `HH:MM`, and the end is after the start. An
-  `event_type_id` that matches no event type answers 400 instead of 500. A rule stored
-  before this that cannot be read opens no hours and is named in the log ([#129]).
+  changing one: both times are `HH:MM`, so `9:00` has to be `09:00`, and the end is after the
+  start. An `event_type_id` that matches no event type answers 400 instead of 500. A rule
+  stored before this that cannot be read opens no hours and is named in the log ([#129]).
 - **A CalDAV event blocks its whole length in three more cases.** An event that gives its
   length before its start was read as having no length, or as one day if it was all-day.
   The pause between two alerts of a repeating reminder was taken for the length of the
