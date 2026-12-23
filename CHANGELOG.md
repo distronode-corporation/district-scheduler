@@ -101,6 +101,11 @@ Fork-authored.
   the buffers of the event type being booked count, not those of the booking already
   there. Reassigning a booking to a host with another booking inside the buffer now
   answers 409. Existing bookings are not touched ([#123]).
+- **A negative buffer is refused, and one already stored counts as none.** It shrank the
+  time checked, so two bookings of one host could overlap. An event type that already has
+  one can still be saved without changing it.
+- **Overlaps are compared as times, not as text.** A start or end with a fraction of a
+  second could be judged on the wrong side of a neighbouring booking.
 - **The slots page reads external calendars for the host's days, not the UTC days.** A host
   east of UTC could be shown as free in the morning of the first day asked for, and one
   west of UTC in the late afternoon of the last, although their calendar was busy; the
@@ -110,12 +115,17 @@ Fork-authored.
   host in California a day off used to block the end of the working day before it and leave
   the last hour of the day off open for booking; hosts east of UTC had the mirror of that.
   Times without a timezone in a CalDAV event are read in the host's timezone too ([#133]).
+  An event given as a start and a length in days or weeks ends at the same time of day when
+  the clocks change in between.
 - **No slot is lost at a month boundary when the booker is far from the host.** `from` and
   `to` in `GET /v1/event-types/{slug}/slots` are now days in the request's `tz`. They were
   read as the host's days, so for a New York host and a Tokyo booker the last afternoon of a
   month appeared in neither month. The response has the same fields; a request with `tz` no
   longer returns slots on days outside the range it asked for, and one without `tz` answers
   as before ([#136]).
+- **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
+  other places the last hour of the day before was counted to the wrong day once a year: it
+  could be missing from its own day, or be offered although it was booked.
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123

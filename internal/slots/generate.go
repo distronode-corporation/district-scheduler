@@ -153,10 +153,11 @@ type params struct {
 
 func newParams(req Request) params {
 	p := params{
-		dur:       time.Duration(req.Event.DurationMinutes) * time.Minute,
-		interval:  time.Duration(req.Event.SlotIntervalMinutes) * time.Minute,
-		bufBefore: time.Duration(req.Event.BufferBeforeMinutes) * time.Minute,
-		bufAfter:  time.Duration(req.Event.BufferAfterMinutes) * time.Minute,
+		dur:      time.Duration(req.Event.DurationMinutes) * time.Minute,
+		interval: time.Duration(req.Event.SlotIntervalMinutes) * time.Minute,
+		// A negative buffer counts as none: it would shrink the busy time.
+		bufBefore: time.Duration(max(req.Event.BufferBeforeMinutes, 0)) * time.Minute,
+		bufAfter:  time.Duration(max(req.Event.BufferAfterMinutes, 0)) * time.Minute,
 		minNotice: req.Now.Add(time.Duration(req.Event.MinNoticeMinutes) * time.Minute),
 		// Truncate to UTC midnight so weekday matching and date arithmetic are
 		// consistent regardless of what time-of-day the caller passes.

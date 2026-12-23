@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/dbtime"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -194,8 +195,8 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 	var within slots.Interval
 	if bookerDays {
 		within = slots.Interval{
-			Start: time.Date(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), 0, 0, 0, 0, bookerTZ).UTC(),
-			End:   time.Date(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, 0, 0, 0, 0, bookerTZ).UTC(),
+			Start: slots.StartOfDay(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), bookerTZ).UTC(),
+			End:   slots.StartOfDay(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, bookerTZ).UTC(),
 		}
 		dateFrom = within.Start.Add(-12 * time.Hour).Truncate(24 * time.Hour)
 		dateTo = within.End.Add(14 * time.Hour).Truncate(24 * time.Hour)
@@ -467,11 +468,11 @@ func (h *Handler) hostAvailability(ctx context.Context, userID string, et *booka
 	// California on the next. A UTC window missed the conflict there, and the slot was
 	// offered only to be refused with a 409. The buffers widen it, because a meeting just
 	// outside these days still blocks the slots its buffer reaches.
-	busyFrom := time.Date(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), 0, 0, 0, 0, hostLoc).
+	busyFrom := slots.StartOfDay(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), hostLoc).
 		Add(-time.Duration(et.BufferAfterMinutes) * time.Minute).UTC()
-	busyTo := time.Date(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, 0, 0, 0, 0, hostLoc).
+	busyTo := slots.StartOfDay(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, hostLoc).
 		Add(time.Duration(et.BufferBeforeMinutes) * time.Minute).UTC()
-	busyFromStr, busyToStr := busyFrom.Format(time.RFC3339Nano), busyTo.Format(time.RFC3339Nano)
+	busyFromStr, busyToStr := dbtime.OverlapBounds(busyFrom, busyTo)
 	// Count every booking this host attends (primary OR a Group/fixed-host seat) as
 	// busy — join booking_hosts rather than matching bookings.host_id, so a host on
 	// a multi-host call isn't offered an overlapping slot on another event.
@@ -510,7 +511,7 @@ func (h *Handler) hostAvailability(ctx context.Context, userID string, et *booka
 	// only while we believe a Google event still exists (it's cleared on a successful
 	// cancel, inline or via the reconciler), so this targets exactly our own events.
 	// Materialise fully before the free/busy call (single-connection pool).
-	ownEvents, err := h.ownCalendarEvents(ctx, userID, busyFromStr, busyToStr)
+	ownEvents, err := h.ownCalendarEvents(ctx, userID, busyFrom, busyTo)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
@@ -532,12 +533,13 @@ func (h *Handler) hostAvailability(ctx context.Context, userID string, et *booka
 	return slots.HostAvailability{HostID: userID, Location: hostLoc, Rules: rules, Overrides: overrides, Busy: busy}, degraded, nil
 }
 
-func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string) ([]slots.Interval, error) {
+func (h *Handler) ownCalendarEvents(ctx context.Context, userID string, from, to time.Time) ([]slots.Interval, error) {
+	fromText, toText := dbtime.OverlapBounds(from, to)
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE bh.user_id = ? AND COALESCE(bh.external_event_id, '') != ''
-		  AND b.start_at < ? AND b.end_at > ?`, userID, to, from)
+		  AND b.start_at < ? AND b.end_at > ?`, userID, toText, fromText)
 	if err != nil {
 		return nil, err
 	}

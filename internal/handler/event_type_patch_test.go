@@ -42,6 +42,8 @@ func TestPatchEventType_rejectsInvalidValuesAndWritesNothing(t *testing.T) {
 		{`{"name":""}`, "name cannot be empty"},
 		{`{"name":"Renamed","duration_minutes":0}`, "duration_minutes must be positive"},
 		{`{"name":"Renamed","slot_interval_minutes":-15}`, "slot_interval_minutes must be positive"},
+		{`{"name":"Renamed","buffer_before_minutes":-15}`, "buffer_before_minutes cannot be negative"},
+		{`{"name":"Renamed","buffer_after_minutes":-1}`, "buffer_after_minutes cannot be negative"},
 		{`{"name":"Renamed","routing_mode":"random"}`, "routing_mode must be"},
 		{`{"name":"Renamed","rr_strategy":"loudest"}`, "rr_strategy must be"},
 		{`{"name":"Renamed","max_active_bookings":-1}`, "max_active_bookings cannot be negative"},
@@ -206,6 +208,8 @@ func TestCreateEventType_rejectsInvalidValues(t *testing.T) {
 		{`{"slug":"x","name":"X","duration_minutes":30,"max_active_bookings":-1}`, "cannot be negative", 400},
 		{`{"slug":"x","name":"X"}`, "duration_minutes must be positive", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"slot_interval_minutes":0}`, "slot_interval_minutes must be positive", 400},
+		{`{"slug":"x","name":"X","duration_minutes":30,"buffer_before_minutes":-1}`, "buffer_before_minutes cannot be negative", 400},
+		{`{"slug":"x","name":"X","duration_minutes":30,"buffer_after_minutes":-30}`, "buffer_after_minutes cannot be negative", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"invite_delivery":"fax"}`, "invite_delivery must be", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"location_type":"teleport"}`, "", 400},
 	} {
@@ -238,4 +242,25 @@ func TestCreateEventType_rejectsInvalidValues(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.RequireAuth(h.CreateEventType)(rec, req)
 	mustStatus(t, rec, http.StatusConflict, "create with a taken slug")
+}
+
+// The editor submits the whole form on every save, so a negative buffer stored before they
+// were refused must not make the event type unsaveable. Only a new one is refused.
+func TestPatchEventType_storedNegativeBufferStaysSaveable(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	slug, etID := seedEventTypeHTTP(t, h, apiKey)
+	calendarCheckExec(t, database, `UPDATE event_types SET buffer_before_minutes = -5, buffer_after_minutes = -10 WHERE id = ?`, etID)
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"name":"Renamed","buffer_before_minutes":-5,"buffer_after_minutes":-10}`, http.StatusOK},
+		{`{"buffer_before_minutes":-6}`, http.StatusBadRequest},
+		{`{"buffer_after_minutes":-9}`, http.StatusBadRequest},
+		{`{"buffer_before_minutes":0,"buffer_after_minutes":15}`, http.StatusOK},
+	} {
+		if code, out := patchET(t, h, apiKey, slug, tc.body); code != tc.want {
+			t.Errorf("PATCH %s: status %d, want %d (%v)", tc.body, code, tc.want, out)
+		}
+	}
 }

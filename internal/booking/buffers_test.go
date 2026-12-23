@@ -210,3 +210,89 @@ func TestCreate_concurrentInsideBuffer_postgres(t *testing.T) {
 		}
 	}
 }
+
+// Times are stored as text without trailing zeros, so within one second "10:30:00Z" sorts
+// after "10:30:00.5Z". The overlap check has to compare instants, not that text, or a start
+// with a fraction of a second is refused, or accepted, against its neighbour wrongly.
+func TestOverlap_comparesInstantsNotText(t *testing.T) {
+	const half = 500 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		before     int
+		after      int
+		start, end time.Time // the booking already there
+		at         time.Time // the start asked for
+		wantErr    error
+	}{
+		{"half a second clear of the after buffer", 0, 30, slot(10, 0), slot(10, 30), slot(11, 0).Add(half), nil},
+		{"half a second inside the after buffer", 0, 30, slot(10, 0), slot(10, 30).Add(half), slot(11, 0), booking.ErrDoubleBooked},
+		{"half a second clear of the before buffer", 30, 0, slot(12, 0).Add(half), slot(12, 30), slot(11, 0), nil},
+		{"half a second inside the before buffer", 30, 0, slot(12, 0), slot(12, 30), slot(11, 0).Add(half), booking.ErrDoubleBooked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := newTestDB(t)
+			svc := booking.New(database)
+			ctx := context.Background()
+			host, other := seedHost(t, database), seedHost(t, database)
+			etID := seedEventType(t, database, host)
+			setBuffers(t, database, etID, tc.before, tc.after)
+			book := func(host string, start, end time.Time) (*booking.Booking, error) {
+				return svc.Create(ctx, booking.CreateParams{
+					EventTypeID: etID, HostIDs: []string{host},
+					StartAt: start, EndAt: end, Organizer: attendee("a@example.com"),
+				})
+			}
+			if _, err := book(host, tc.start, tc.end); err != nil {
+				t.Fatal(err)
+			}
+			end := tc.at.Add(30 * time.Minute)
+
+			moving, err := book(host, slot(18, 0), slot(18, 30))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Reschedule(ctx, moving.ID, tc.at, end); !errors.Is(err, tc.wantErr) {
+				t.Errorf("reschedule: %v; want %v", err, tc.wantErr)
+			}
+			if err := svc.CancelByID(ctx, moving.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			elsewhere, err := book(other, tc.at, end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ReassignHost(ctx, elsewhere.ID, host); !errors.Is(err, tc.wantErr) {
+				t.Errorf("reassign: %v; want %v", err, tc.wantErr)
+			}
+			if err := svc.CancelByID(ctx, elsewhere.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := book(host, tc.at, end); !errors.Is(err, tc.wantErr) {
+				t.Errorf("create: %v; want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A negative buffer stored before the API refused them must not shrink the span checked,
+// which let two bookings of one host overlap.
+func TestCreate_aStoredNegativeBufferCountsAsNone(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	host := seedHost(t, database)
+	etID := seedEventType(t, database, host)
+	setBuffers(t, database, etID, -30, -30)
+	if _, err := create(svc, etID, []string{host}, 10, 0, "a@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []int{0, 15} {
+		if _, err := create(svc, etID, []string{host}, 10, m, "b@example.com"); !errors.Is(err, booking.ErrDoubleBooked) {
+			t.Errorf("overlapping booking at 10:%02d: %v; want ErrDoubleBooked", m, err)
+		}
+	}
+	if _, err := create(svc, etID, []string{host}, 10, 30, "c@example.com"); err != nil {
+		t.Errorf("back to back booking: %v", err)
+	}
+}

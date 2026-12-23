@@ -297,6 +297,10 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	if req.BufferAfterMinutes != nil {
 		bufAfter = *req.BufferAfterMinutes
 	}
+	if msg := negativeBuffer(bufBefore, 0, bufAfter, 0); msg != "" {
+		h.writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if req.MinNoticeMinutes != nil {
 		minNotice = *req.MinNoticeMinutes
 	}
@@ -729,15 +733,29 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	// Look up the event type ID + current location (needed for reminder upsert, to
 	// verify ownership, and to validate the effective online-meeting location below).
 	var etID, curLocType, curLocVal, curInviteDelivery string
+	var curBufBefore, curBufAfter int
 	if err := h.db.QueryRowContext(r.Context(),
-		`SELECT id, location_type, COALESCE(location_value, ''), invite_delivery FROM event_types WHERE slug = ? AND user_id = ?`, slug, user.ID).
-		Scan(&etID, &curLocType, &curLocVal, &curInviteDelivery); err != nil {
+		`SELECT id, location_type, COALESCE(location_value, ''), invite_delivery, buffer_before_minutes, buffer_after_minutes FROM event_types WHERE slug = ? AND user_id = ?`, slug, user.ID).
+		Scan(&etID, &curLocType, &curLocVal, &curInviteDelivery, &curBufBefore, &curBufAfter); err != nil {
 		if err == sql.ErrNoRows {
 			h.writeError(w, http.StatusNotFound, "event type not found")
 			return
 		}
 		h.logger.ErrorContext(r.Context(), "patch event type: lookup id", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// Only a changed buffer is checked, for the reason given for the location below.
+	bufBefore, bufAfter := curBufBefore, curBufAfter
+	if req.BufferBeforeMinutes != nil {
+		bufBefore = *req.BufferBeforeMinutes
+	}
+	if req.BufferAfterMinutes != nil {
+		bufAfter = *req.BufferAfterMinutes
+	}
+	if msg := negativeBuffer(bufBefore, curBufBefore, bufAfter, curBufAfter); msg != "" {
+		h.writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -951,4 +969,16 @@ func (h *Handler) DeleteEventType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// negativeBuffer returns the message for a buffer that is newly negative, or "". A value
+// equal to the stored one passes, and is counted as no buffer wherever it is used.
+func negativeBuffer(before, curBefore, after, curAfter int) string {
+	if before < 0 && before != curBefore {
+		return "buffer_before_minutes cannot be negative"
+	}
+	if after < 0 && after != curAfter {
+		return "buffer_after_minutes cannot be negative"
+	}
+	return ""
 }

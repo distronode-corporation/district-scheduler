@@ -80,3 +80,71 @@ func TestGetSlots_externalBusyOnTheHostsEdgeHours(t *testing.T) {
 		})
 	}
 }
+
+// nextMissingMidnight returns the next date, at least two days ahead, on which loc's clocks
+// skip midnight, or skips the test when none is near enough to be offered.
+func nextMissingMidnight(t *testing.T, loc *time.Location) time.Time {
+	t.Helper()
+	now := time.Now()
+	for i := 2; i < 364; i++ {
+		noon := time.Date(now.Year(), now.Month(), now.Day()+i, 12, 0, 0, 0, loc)
+		if noon.Add(-12*time.Hour).In(loc).Day() != noon.Day() {
+			return time.Date(noon.Year(), noon.Month(), noon.Day(), 0, 0, 0, 0, time.UTC)
+		}
+	}
+	t.Skipf("no missing midnight in %s in the next year", loc)
+	return time.Time{}
+}
+
+// In Santiago the clocks go forward at midnight, so one day a year starts at 01:00. The
+// last hour before it belongs to the day before: a request for that day has to return it,
+// and a booking or calendar event in it has to block it.
+func TestGetSlots_dayWithoutAMidnight(t *testing.T) {
+	const zone = "America/Santiago"
+	h, database, key, owner := setupWorkspaceWithDB(t)
+	slug, etID := seedEventTypeHTTP(t, h, key)
+	loc := setHostZone(t, database, owner, zone)
+	calendarCheckExec(t, database, `UPDATE event_types SET max_future_days = 0 WHERE id = ?`, etID)
+	day := nextMissingMidnight(t, loc)
+	before := day.AddDate(0, 0, -1)
+	last := time.Date(before.Year(), before.Month(), before.Day(), 23, 0, 0, 0, loc)
+	first := last.Add(time.Hour)
+	if first.In(loc).Hour() != 1 {
+		t.Fatalf("the hour after %s is %s, so this proves nothing", last, first.In(loc))
+	}
+	on := func(d time.Time, tz string) slotsBody {
+		ds := d.Format("2006-01-02")
+		return getSlots(t, h, slug, "?from="+ds+"&to="+ds+tz)
+	}
+	for _, tz := range []string{"", "&tz=" + zone} {
+		for _, tc := range []struct {
+			day  time.Time
+			at   time.Time
+			want bool
+		}{
+			{before, last, true}, {before, first, false}, {day, last, false}, {day, first, true},
+		} {
+			if got := offeredAt(t, on(tc.day, tz), tc.at); got != tc.want {
+				t.Errorf("%s%s offers %s = %v; want %v", tc.day.Format("2006-01-02"), tz, tc.at, got, tc.want)
+			}
+		}
+	}
+
+	provider := &conflictCalendar{name: "google", busy: map[string][]slots.Interval{
+		owner: {{Start: last, End: first}},
+	}}
+	svc := calendar.NewService(database)
+	svc.Register(provider)
+	h.SetCalendar(svc)
+	if offeredAt(t, on(before, ""), last) {
+		t.Errorf("%s is offered although a calendar event blocks it", last)
+	}
+	provider.busy = nil
+	calendarCheckExec(t, database, `
+		INSERT INTO bookings (id, event_type_id, host_id, start_at, end_at, status) VALUES ('b-midnight', ?, ?, ?, ?, 'confirmed')`,
+		etID, owner, last.UTC().Format(time.RFC3339Nano), first.UTC().Format(time.RFC3339Nano))
+	calendarCheckExec(t, database, `INSERT INTO booking_hosts (id, booking_id, user_id, is_primary) VALUES ('bh-midnight', 'b-midnight', ?, 1)`, owner)
+	if offeredAt(t, on(before, ""), last) {
+		t.Errorf("%s is offered although a booking holds it", last)
+	}
+}

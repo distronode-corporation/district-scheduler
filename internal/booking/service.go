@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/dbtime"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -341,16 +342,17 @@ const bookingColumns = `id, event_type_id, host_id, start_at, end_at, status,
 // from start and buffer_before forward from end; calendarFreeHosts does the same for
 // external calendars. The buffers are always those of the event type being booked, never
 // those of the booking already there. Read inside the transaction, so no caller can
-// forget to pass them.
-func conflictWindow(ctx context.Context, tx *db.Tx, eventTypeID string, start, end time.Time) (from, to string, err error) {
+// forget to pass them. A negative buffer counts as none: it would shrink the interval and
+// let bookings overlap.
+func conflictWindow(ctx context.Context, tx *db.Tx, eventTypeID string, start, end time.Time) (from, to time.Time, err error) {
 	var before, after int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT buffer_before_minutes, buffer_after_minutes FROM event_types WHERE id = ?`,
 		eventTypeID).Scan(&before, &after); err != nil {
-		return "", "", fmt.Errorf("booking: load buffers: %w", err)
+		return time.Time{}, time.Time{}, fmt.Errorf("booking: load buffers: %w", err)
 	}
-	from = start.UTC().Add(-time.Duration(after) * time.Minute).Format(time.RFC3339Nano)
-	to = end.UTC().Add(time.Duration(before) * time.Minute).Format(time.RFC3339Nano)
+	from = start.Add(-time.Duration(max(after, 0)) * time.Minute)
+	to = end.Add(time.Duration(max(before, 0)) * time.Minute)
 	return from, to, nil
 }
 
@@ -362,10 +364,11 @@ func conflictWindow(ctx context.Context, tx *db.Tx, eventTypeID string, start, e
 // than matching bookings.host_id (which would miss a Group/fixed-host attendee).
 // excludeBookingID excludes the booking being modified from its own overlap check
 // (Reschedule/ReassignHost); pass "" when there's no booking yet to exclude (Create).
-func hostBusy(ctx context.Context, tx *db.Tx, hostID, start, end, excludeBookingID string) (bool, error) {
-	var n int
-	err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM bookings b
+func hostBusy(ctx context.Context, tx *db.Tx, hostID string, start, end time.Time, excludeBookingID string) (bool, error) {
+	// The query narrows by text; the instants decide.
+	fromText, toText := dbtime.OverlapBounds(start, end)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE (bh.user_id = ? OR EXISTS (
             SELECT 1 FROM connection_calendars checked
@@ -377,8 +380,28 @@ func hostBusy(ctx context.Context, tx *db.Tx, hostID, start, end, excludeBooking
               AND destination.user_id = bh.user_id AND destination.is_destination = 1
         )) AND b.status != 'cancelled' AND b.id != ?
 		  AND b.start_at < ? AND b.end_at > ?`,
-		hostID, hostID, excludeBookingID, end, start).Scan(&n)
-	return n > 0, err
+		hostID, hostID, excludeBookingID, toText, fromText)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	busy := false
+	for rows.Next() {
+		var startText, endText string
+		if err := rows.Scan(&startText, &endText); err != nil {
+			return false, err
+		}
+		bStart, err := time.Parse(time.RFC3339Nano, startText)
+		if err != nil {
+			return false, fmt.Errorf("booking: parse start_at: %w", err)
+		}
+		bEnd, err := time.Parse(time.RFC3339Nano, endText)
+		if err != nil {
+			return false, fmt.Errorf("booking: parse end_at: %w", err)
+		}
+		busy = busy || bStart.Before(end) && bEnd.After(start)
+	}
+	return busy, rows.Err()
 }
 
 // Get returns a single booking by ID.
