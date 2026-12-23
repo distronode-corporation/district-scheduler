@@ -206,8 +206,16 @@ func (h *Handler) TeamPage(w http.ResponseWriter, r *http.Request) {
 
 	brand := h.loadBranding(r.Context())
 	loc := h.resolveLocaleWithFallback(r, brand.FallbackLocale)
+	// Creating or editing an event type never writes team_id: a team is a shortcut for
+	// choosing hosts, so the event types its members host are the team's. The demo seed
+	// does write it, and a duplicate copies it.
 	items, err := h.directoryItems(r.Context(), loc,
-		`et.team_id = ? AND et.is_public = 1 AND et.is_active = 1`, teamID)
+		`et.is_public = 1 AND et.is_active = 1 AND (et.team_id = ? OR EXISTS
+		  (SELECT 1 FROM event_type_hosts hh
+		   JOIN team_members tm ON tm.user_id = hh.user_id
+		   JOIN users hu ON hu.id = hh.user_id
+		   WHERE hh.event_type_id = et.id AND tm.team_id = ? AND hu.archived_at IS NULL))`,
+		teamID, teamID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "team page: load event types", "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)

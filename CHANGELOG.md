@@ -140,6 +140,17 @@ Fork-authored.
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 [#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
 
+### Event types and team pages
+
+Fork-authored.
+
+- **A team's public page lists the event types its members host.** It listed only event
+  types carrying the team's id, which nothing but the demo data ever writes, so the page
+  showed the members and nothing to book. Only public, active event types appear, and an
+  archived member does not count ([#131]).
+
+[#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
+
 ### CalDAV event text
 
 Fork-authored.
