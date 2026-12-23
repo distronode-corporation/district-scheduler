@@ -268,9 +268,9 @@ func (h *Handler) mcpGetEventType(ctx context.Context, _ *mcp.CallToolRequest, i
 
 type getSlotsIn struct {
 	EventTypeID string `json:"event_type_id" jsonschema:"the event type slug (from list_event_types)"`
-	DateFrom    string `json:"date_from,omitempty" jsonschema:"start date YYYY-MM-DD; defaults to today"`
-	DateTo      string `json:"date_to,omitempty" jsonschema:"end date YYYY-MM-DD; defaults to the event type's max future window"`
-	Timezone    string `json:"timezone,omitempty" jsonschema:"IANA timezone the returned times are expressed in (e.g. Pacific/Auckland); defaults to UTC"`
+	DateFrom    string `json:"date_from,omitempty" jsonschema:"start date YYYY-MM-DD, a day in timezone, or in each host's local days if timezone is omitted; defaults to today"`
+	DateTo      string `json:"date_to,omitempty" jsonschema:"end date YYYY-MM-DD (inclusive), a day in timezone, or in each host's local days if timezone is omitted; defaults to the event type's max future window"`
+	Timezone    string `json:"timezone,omitempty" jsonschema:"IANA timezone the returned times are expressed in, and date_from and date_to are read in (e.g. Pacific/Auckland); if omitted, times are in UTC and the dates are each host's local days"`
 }
 
 type getSlotsOut struct {

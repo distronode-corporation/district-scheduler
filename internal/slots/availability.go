@@ -125,7 +125,34 @@ func parseWallClock(loc *time.Location, date time.Time, hhmm string) (time.Time,
 	// hour:min in the host's timezone.  This is exactly what §6.3 requires:
 	// per-date UTC resolution.
 	t := time.Date(date.Year(), date.Month(), date.Day(), hour, min, 0, 0, loc)
+	if t.Day() != date.Day() {
+		// The clocks skip this time, and time.Date answered with one on the day before.
+		t = StartOfDay(date.Year(), date.Month(), date.Day(), loc)
+	}
 	return t.UTC(), nil
+}
+
+// StartOfDay returns the first instant of a calendar date in loc. That is midnight, except
+// where the clocks go forward at midnight (America/Santiago, Africa/Cairo, ...) and the day
+// starts at 01:00; time.Date may then answer 23:00 on the day before. An out-of-range day
+// is normalised, as time.Date does.
+func StartOfDay(year int, month time.Month, day int, loc *time.Location) time.Time {
+	wall := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	// Walk the zone's offsets from before the date begins anywhere to the one that has it.
+	t := wall.Add(-26 * time.Hour).In(loc)
+	for {
+		_, offset := t.Zone()
+		midnight := wall.Add(-time.Duration(offset) * time.Second)
+		_, change := t.ZoneBounds()
+		if !change.IsZero() && !midnight.Before(change) {
+			t = change
+			continue
+		}
+		if midnight.Before(t) { // the change that led here skipped it
+			return t
+		}
+		return midnight.In(loc)
+	}
 }
 
 // sameLocalDate reports whether two times fall on the same calendar date

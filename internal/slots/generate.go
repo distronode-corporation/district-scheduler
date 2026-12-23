@@ -51,6 +51,10 @@ type Request struct {
 	DateTo   time.Time      // inclusive; only the UTC date portion is used
 	BookerTZ *time.Location // output timezone for slot Start/End; must not be nil
 	Now      time.Time      // injectable clock; use time.Now().UTC() in production
+	// Within, when not empty, drops every start outside it. DateFrom and DateTo name
+	// host-local days; a caller asked for somebody else's days (the booker's) walks the
+	// host days that cover them and cuts the result to size with this.
+	Within Interval
 }
 
 // Generate runs the slot-generation algorithm (§9) and returns bookable slots
@@ -149,10 +153,11 @@ type params struct {
 
 func newParams(req Request) params {
 	p := params{
-		dur:       time.Duration(req.Event.DurationMinutes) * time.Minute,
-		interval:  time.Duration(req.Event.SlotIntervalMinutes) * time.Minute,
-		bufBefore: time.Duration(req.Event.BufferBeforeMinutes) * time.Minute,
-		bufAfter:  time.Duration(req.Event.BufferAfterMinutes) * time.Minute,
+		dur:      time.Duration(req.Event.DurationMinutes) * time.Minute,
+		interval: time.Duration(req.Event.SlotIntervalMinutes) * time.Minute,
+		// A negative buffer counts as none: it would shrink the busy time.
+		bufBefore: time.Duration(max(req.Event.BufferBeforeMinutes, 0)) * time.Minute,
+		bufAfter:  time.Duration(max(req.Event.BufferAfterMinutes, 0)) * time.Minute,
 		minNotice: req.Now.Add(time.Duration(req.Event.MinNoticeMinutes) * time.Minute),
 		// Truncate to UTC midnight so weekday matching and date arithmetic are
 		// consistent regardless of what time-of-day the caller passes.
@@ -261,6 +266,9 @@ func hostsByStart(req Request, p params, applyBusy bool, belowNotice map[time.Ti
 				// on the shared wall clock, so slots land on :00/:15/:30/:45 etc.
 				t := alignUp(f.Start, p.interval, p.alignLoc)
 				for ; !t.Add(p.dur).After(f.End); t = t.Add(p.interval) {
+					if !req.Within.IsEmpty() && (t.Before(req.Within.Start) || !t.Before(req.Within.End)) {
+						continue
+					}
 					if t.Before(p.minNotice) {
 						// !t.Before(req.Now) is what keeps the attribution honest: a start
 						// in the past would have gone with no notice policy at all, so
