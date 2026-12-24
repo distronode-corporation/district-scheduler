@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/i18n"
 )
@@ -113,15 +114,16 @@ func (h *Handler) reconcileReschedules(ctx context.Context, gc *calendar.Service
 	now := time.Now().UTC().Format(time.RFC3339)
 	type drift struct {
 		bookingID, userID, eventID, calendarID, provider, startStr, endStr string
+		needsSync                                                          int
 	}
 	// Read fully before acting — the single DB connection can't serve the inner
 	// UpdateEvent/UPDATE while a cursor is open (would deadlock). Only upcoming
 	// confirmed bookings matter; past ones need no calendar correction.
 	var items []drift
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT bh.booking_id, bh.user_id, bh.external_event_id, COALESCE(bh.external_calendar_id, ''), COALESCE(bh.external_provider, ''), b.start_at, b.end_at
+		SELECT bh.booking_id, bh.user_id, bh.external_event_id, COALESCE(bh.external_calendar_id, ''), COALESCE(bh.external_provider, ''), b.start_at, b.end_at, bh.needs_sync
 		FROM booking_hosts bh JOIN bookings b ON b.id = bh.booking_id
-		WHERE bh.needs_sync = 1 AND b.status = 'confirmed'
+		WHERE bh.needs_sync != 0 AND b.status = 'confirmed'
 		  AND COALESCE(bh.external_event_id, '') != '' AND b.end_at > ?`, now)
 	if err != nil {
 		h.logger.Error("reconcile: query drifted events", "error", err)
@@ -129,13 +131,16 @@ func (h *Handler) reconcileReschedules(ctx context.Context, gc *calendar.Service
 	}
 	for rows.Next() {
 		var d drift
-		if err := rows.Scan(&d.bookingID, &d.userID, &d.eventID, &d.calendarID, &d.provider, &d.startStr, &d.endStr); err == nil {
+		if err := rows.Scan(&d.bookingID, &d.userID, &d.eventID, &d.calendarID, &d.provider, &d.startStr, &d.endStr, &d.needsSync); err == nil {
 			items = append(items, d)
 		}
 	}
 	rows.Close() // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
 
 	for _, d := range items {
+		if moveUnderWay(d.needsSync, moveNow()) {
+			continue // the next sweep sees whether it ended
+		}
 		start, err1 := time.Parse(time.RFC3339Nano, d.startStr)
 		end, err2 := time.Parse(time.RFC3339Nano, d.endStr)
 		if err1 != nil || err2 != nil {
@@ -152,10 +157,23 @@ func (h *Handler) reconcileReschedules(ctx context.Context, gc *calendar.Service
 			}
 			continue
 		}
-		if err := gc.UpdateEvent(ctx, d.userID, d.calendarID, d.eventID, d.provider, start, end); err != nil {
+		mark := moveMark(moveNow())
+		claimed, err := h.claimDrift(d.bookingID, d.userID, d.needsSync, mark)
+		if err != nil {
+			h.logger.Error("reconcile: mark event move", "error", err, "booking_id", d.bookingID, "host", d.userID)
+			continue
+		}
+		if !claimed {
+			continue // moved, or being moved, since it was read
+		}
+		callCtx, callDone := context.WithTimeout(ctx, networkCallTimeout)
+		err = gc.UpdateEvent(callCtx, d.userID, d.calendarID, d.eventID, d.provider, start, end)
+		callDone()
+		if err != nil {
 			if !errors.Is(err, calendar.ErrEventUnreachable) {
 				h.logger.Error("reconcile: re-apply event time", "error", err, "booking_id", d.bookingID, "host", d.userID)
-				continue // leave the flag set; retry next sweep
+				h.setNeedsSync(d.bookingID, d.userID, 1) // retry next sweep
+				continue
 			}
 			// Nothing was sent, and the next sweep would re-read the same connections and
 			// refuse the same way, so clear the flag rather than log this every sweep until
@@ -163,12 +181,23 @@ func (h *Handler) reconcileReschedules(ctx context.Context, gc *calendar.Service
 			h.logger.Warn("reconcile: not retrying an event no single account holds; it keeps its old time",
 				"error", err, "booking_id", d.bookingID, "host", d.userID)
 		}
-		if _, err := h.db.ExecContext(ctx,
-			`UPDATE booking_hosts SET needs_sync = 0 WHERE booking_id = ? AND user_id = ?`,
-			d.bookingID, d.userID); err != nil {
-			h.logger.Error("reconcile: clear needs_sync", "error", err, "booking_id", d.bookingID)
-		}
+		_ = h.endMove(&booking.Booking{ID: d.bookingID, StartAt: start, EndAt: end}, d.userID, mark) // no sweep at once, see there
 	}
+}
+
+// claimDrift puts mark in the place of the needs_sync value the sweep read, and reports whether
+// that was still there. Another instance's sweep can have read the same row.
+func (h *Handler) claimDrift(bookingID, userID string, read, mark int) (bool, error) {
+	ctx, cancel := localCtx()
+	defer cancel()
+	res, err := h.db.ExecContext(ctx,
+		`UPDATE booking_hosts SET needs_sync = ? WHERE booking_id = ? AND user_id = ? AND needs_sync = ?`,
+		mark, bookingID, userID, read)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // reconcileCancellations deletes calendar events still attached to cancelled
@@ -321,6 +350,6 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 			continue
 		}
 		h.keepHostEvent(gc, hostEvent{bookingID: m.bookingID, hostID: m.userID, isPrimary: m.isPrimary,
-			eventID: eventID, calendarID: calID, provider: provider, link: link})
+			eventID: eventID, calendarID: calID, provider: provider, link: link, start: start, end: end})
 	}
 }

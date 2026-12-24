@@ -218,6 +218,13 @@ Fork-authored, not yet offered upstream.
   written one after the other. When only one of the writes succeeded, or neither, the
   calendar reconciler made a second event and the first stayed for good. The same happened
   when two parts of the server made the event of one host at the same time (#161).
+- **A booking moved while its calendar events are being made or moved has them corrected.**
+  A calendar call that was under way during the change left that host's event at the old
+  time, and the calls for the other hosts used the old time as well. The booking is now read
+  again before each host's call, and an event that turns out to be late is corrected by the
+  reconciler. So is one that two moves changed at the same time, where the calendar may have
+  applied the older one last. An older version does not repeat a move that was under way when
+  this one stopped (#160).
 - **Deleting the old host's calendar event after a reassignment is tried again.** It was one
   call, so when the calendar did not answer, or the process stopped first, the event stayed
   on the old host's calendar and nothing knew of it any more. Reassigning now queues a

@@ -881,7 +881,15 @@ as the desired state:
   to flagged events and clears the flag. So the reconciler covers create, cancel, AND
   time-drift — the last via an explicit flag, since drift can't be inferred from
   booking state without reading Google. Idempotent (re-applying the same time is a
-  no-op).
+  no-op). While a move is under way the column holds a mark with the second it began, and
+  whoever ends a move clears only its own mark: 0 if it was still there and the booking
+  has the time that was applied, 1 otherwise, so two moves at once are followed by
+  another, provided that both end. The reconciler asks for no further sweep after its own
+  moves, or two instances could keep each other busy. It leaves a mark younger than a minute
+  alone, also one up to a minute ahead (the clocks of two instances differ), and treats any
+  other as a move that a stopped process never ended. An event made
+  for a time the booking no longer has is flagged in the transaction that saves its id
+  (`host_event.go`).
 
 ---
 

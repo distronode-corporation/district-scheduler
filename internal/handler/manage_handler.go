@@ -346,7 +346,7 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	}
 
 	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
-	h.moveCalendarEvents(bCopy.ID, bCopy.StartAt, bCopy.EndAt)
+	h.moveCalendarEvents(bCopy.ID)
 	// Update the Zoom meeting time too (the join URL is unchanged).
 	zoomCtx, zoomDone := networkCtx()
 	h.rescheduleZoomMeeting(zoomCtx, &bCopy)

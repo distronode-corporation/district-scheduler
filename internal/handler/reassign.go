@@ -255,12 +255,7 @@ func (h *Handler) createNewHostEvent(b *booking.Booking, etName, orgName, orgEma
 	if gc == nil {
 		return
 	}
-	load := func() (*booking.Booking, error) {
-		ctx, cancel := localCtx()
-		defer cancel()
-		return h.bookingSvc.Get(ctx, b.ID)
-	}
-	now, err := load()
+	now, err := h.currentBooking(b.ID)
 	if err != nil {
 		h.logger.Error("reassign: read the booking for its new event", "error", err, "booking_id", b.ID)
 		h.nudgeCalendarReconcile() // creates the missing event
@@ -286,22 +281,7 @@ func (h *Handler) createNewHostEvent(b *booking.Booking, etName, orgName, orgEma
 		return
 	}
 	if !h.keepHostEvent(gc, hostEvent{bookingID: now.ID, hostID: now.HostID, isPrimary: true,
-		eventID: newEventID, calendarID: newCalID, provider: newProvider}) {
+		eventID: newEventID, calendarID: newCalID, provider: newProvider, start: now.StartAt, end: now.EndAt}) {
 		h.nudgeCalendarReconcile() // makes the event the host is still missing, if any
-		return
-	}
-	// Read after the id is saved: a change from here on finds the event by itself.
-	after, err := load()
-	if err != nil {
-		h.logger.Error("reassign: read the booking after its new event", "error", err, "booking_id", now.ID)
-		return
-	}
-	switch {
-	case newEventID == "":
-	case after.Status == "cancelled":
-		h.nudgeCalendarReconcile() // removes the events of cancelled bookings
-	case !after.StartAt.Equal(now.StartAt) || !after.EndAt.Equal(now.EndAt):
-		h.setNeedsSync(now.ID, now.HostID, true)
-		h.nudgeCalendarReconcile()
 	}
 }
