@@ -6,7 +6,7 @@
 # this file, and pinning a single-arch digest would break the other arch at pull time.
 # Get them with `crane digest <image>`; `docker inspect` on a pulled image gives the
 # single-arch digest instead.
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS frontend-builder
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS frontend-builder
 
 # Pin pnpm to the version in package.json's `packageManager` field (not @latest)
 # so CI builds are reproducible and match the committed lockfile.
