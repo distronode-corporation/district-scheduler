@@ -209,6 +209,10 @@ Fork-authored, not yet offered upstream.
   The later one could delete the wrong host's event, or leave one behind. It now works with
   the host it really replaces, and is refused with a 409 when another host got the booking
   first (#134).
+- **Deleting a workspace with many bookings is faster.** Attendees, answers and webhook
+  deliveries now have an index on their booking; without one, each deleted booking read all
+  three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
+  that is still running can take bookings while they are built.
 
 ### Ownership transfer
 
