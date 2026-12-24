@@ -241,9 +241,11 @@ Fork-authored, not yet offered upstream.
   /v1/platform/workspaces/{id}/refunds/{bookingId}/returned` records that the money went back
   another way, which work role says so and how; nothing is sent to Stripe. The record has no
   free text, stays after the workspace is deleted and is not removed automatically. A payment
-  has one record, and a workspace restored from an older export does not refund it again, except
-  by a refund job that was still queued in that export. Migration 00081 adds the table. See
-  docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
+  has one record. **Never import a document exported before the record: export again after
+  recording.** The record protects only on the instance that holds it, and only a booking that was
+  already cancelled in the export. On another instance, for a booking cancelled after the import,
+  or with a refund job still queued in the document, the money can go back twice. Migration 00081
+  adds the table. See docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
 - **`payment_status` has a new value, `returned_outside_stripe`**, for such a booking. The booking
   API and the MCP tools answer with it. No webhook delivers it today, because the events that
   carry `payment_status` are sent before the change can happen. Accept values you do not know in

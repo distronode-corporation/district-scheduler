@@ -478,14 +478,19 @@ removes it automatically.** It has no name, no email address and no free text, s
 attendee does not touch it; the payment intent id can lead to the payer for someone with access to
 that Stripe account. It is not in the export, and no route reads it: it is there for whoever has
 the platform role's access to the database. If Stripe reports later that a refund of this payment
-did succeed, the server logs a warning with the booking and refund ids and changes nothing.
+did succeed, the server logs a warning with the booking and refund ids and changes nothing. It can
+do so only for a refund this server made and whose id it saved: no warning proves nothing.
 
-**A payment has one record, also when its workspace is restored from an export made before it.**
-The restored booking is `paid` again and blocks the delete. Send the `returned` request again: the
+**A payment has one record.** Export the workspace again after recording, and never import a
+document made before the record: the money can then go back twice (see Import below).
+
+If that did happen, the record still helps in one case: on the instance that holds it, for a
+booking that was already cancelled in the document. The booking is `paid` again and blocks the
+delete. Send the `returned` request again: the
 booking is marked with the first record, whose `actor`, `reason` and time stay as they are, and
 the answer has that record's id and time and `"existing_record": true`. A retry is refused with
-**409** `recorded_as_returned`, so the money does not go back a second time, and the worker's sweep
-(`REFUND_SWEEP_ENABLED`) leaves such a payment alone. When the restored booking's id, amount or
+**409** `recorded_as_returned`, and the worker's sweep (`REFUND_SWEEP_ENABLED`) leaves such a
+payment alone. When the restored booking's id, amount or
 currency is not the recorded one, the answer is **409** `record_differs` and nothing changes.
 
 Both answer **404** for a booking that is not in that workspace, **409**
@@ -674,10 +679,16 @@ Stripe. The delete can be refused until then (above). The first document still s
 owed, and the import would restore it so: take a fresh export once the refund is finished or
 recorded, then delete.
 
-⛔ **A refund job still queued in an old document runs after the import**, and nothing stops it: it
-does not look at the record of a payment returned outside Stripe. The money can then go back twice.
-Do not import a document made before such a record while its `jobs` table has a `pending` or
-`running` `stripe.refund` job for that booking.
+⛔ **Never import a document made before a payment was recorded as returned outside Stripe.** The
+record is not in any export, and it stops a second refund only on the instance that holds it and
+only for a booking that was already cancelled in the document. The money can go back twice when:
+
+- the document is imported into another instance, the usual case: there is no record there, so a
+  retry or the worker's sweep refunds the payment;
+- the document was made before the booking was cancelled: it comes back paid, and cancelling it
+  refunds it at once, without a look at the record;
+- the document has the refund's job still queued: the worker runs it after the import, also without
+  a look at the record.
 
 ⛔ **The DEK fingerprint rule.** `crypto_keystore` holds one wrapped data key per **process**, not
 per workspace, so the key itself does not travel — an export of one tenant containing the key that
