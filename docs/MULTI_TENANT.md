@@ -166,23 +166,32 @@ Three layers, and each catches what the others cannot.
 1. **Row-level security.** Every tenant table has `ENABLE ROW LEVEL SECURITY` and one policy
    comparing `workspace_id` to `current_setting('app.workspace_id', true)`. An unset or empty
    setting matches no row, so an unbound statement is silently empty rather than silently global.
-   ⚠️ `FORCE ROW LEVEL SECURITY` is deliberately **not** used: it would apply the policy to the
-   table owner too, and in single-tenant mode the ordinary DSN *is* the owner — every existing
-   deployment whose DSN is not a superuser would go blind. `ENABLE` alone already isolates a
-   non-owner role, which is what the application role is.
+   ⚠️ Both `ENABLE` and `FORCE ROW LEVEL SECURITY` are set at boot (`db.EnableRLS`), and only
+   with `MULTI_TENANT`, never in the migration. `FORCE` applies the policy to the table owner
+   too, and in single-tenant mode the ordinary DSN *is* the owner: a deployment whose DSN is
+   not a superuser would go blind. `workspaces` and `refunds_returned_outside` are enabled
+   without `FORCE` (item 3).
 2. **Per-statement binding.** A handle from `OpenPair` carries a workspace. Before each statement
    it takes a pooled connection, runs `SELECT set_config('app.workspace_id', $1, false)`, runs the
    statement there, and releases the connection when the statement finishes. Nothing is pinned
    between statements, so a handle is safe to copy into a goroutine that outlives its request.
    ⛔ `Prepare` is refused on a bound handle: a prepared statement is re-prepared on whatever
    connection the pool hands it, which would run unbound — silently empty rather than an error.
-3. **Explicit predicates where there is no policy.** Four tables are exempt because they are not
-   per tenant: `workspaces`, `crypto_keystore`, `goose_db_version`, `oauth_clients`, plus
-   `sso_nonces` (a token id is global — the question "has this token been spent" must not depend on
-   which workspace it names). `refunds_returned_outside` names a workspace and still has no policy:
-   row-level security is on for it, so the application role neither reads nor writes it, and its rows
-   outlive the workspace. Anything reading those, and everything on the platform handle, names
-   its own `workspace_id` in every statement, because there is no policy behind it.
+3. **Explicit predicates where there is no policy.** Four tables have no `workspace_id` and no
+   row-level security, because they hold no tenant data: `crypto_keystore` (one wrapped key per
+   process), `goose_db_version` (migration bookkeeping), `oauth_clients` (a registration belongs
+   to the client application; the grant per tenant is in `oauth_access_tokens`) and `sso_nonces`
+   (a token id is global: the question "has this token been spent" must not depend on which
+   workspace it names). Statements on them use the table's own columns.
+   `workspaces`, the tenant root, has no `workspace_id` either, its `id` is the workspace: every
+   role may read it under a SELECT-only policy, and only the platform handle writes it.
+   `refunds_returned_outside` names a workspace and still has no policy: row-level security is on
+   for it, so the application role neither reads nor writes it, and its rows outlive the
+   workspace. It is looked up by the payment, not by the workspace.
+   The platform handle bypasses the policies, so there the statement itself has to keep to the
+   tenant: the platform API's handlers name `workspace_id`. What works for all tenants at once
+   does not, on purpose: the worker's queue and cleanups, and the lookups that find out the
+   tenant (below).
 
 ### The platform handle, and the one rule about it
 
