@@ -32,7 +32,7 @@ func deliverPaid(t *testing.T, h *Handler) int {
 			t.Fatal(err)
 		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"id":"re_test"}`))
+			_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 		}))
 		t.Cleanup(srv.Close)
 		sc.SetAPIBase(srv.URL)
@@ -65,7 +65,6 @@ func TestStripeWebhook_unrecordedPaymentIsRedelivered(t *testing.T) {
 		{"held booking", "confirmed",
 			`ALTER TABLE bookings RENAME TO bookings_unavailable`,
 			`ALTER TABLE bookings_unavailable RENAME TO bookings`, "paid"},
-		// Only the released-hold UPDATE writes updated_at, so only that one fails.
 		{"released hold", "cancelled",
 			`ALTER TABLE bookings RENAME COLUMN updated_at TO updated_at_unavailable`,
 			`ALTER TABLE bookings RENAME COLUMN updated_at_unavailable TO updated_at`, "refunded"},

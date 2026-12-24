@@ -669,3 +669,27 @@ func TestListByHost_empty(t *testing.T) {
 		t.Errorf("ListByHost empty: got %d bookings; want 0", len(bookings))
 	}
 }
+
+// TestCreate_returnsThePaymentStatus: the booking returned is the one that was saved.
+func TestCreate_returnsThePaymentStatus(t *testing.T) {
+	for awaits, want := range map[bool]string{false: "none", true: "pending"} {
+		database := newTestDB(t)
+		svc := booking.New(database)
+		hostID := seedHost(t, database)
+		b, err := svc.Create(context.Background(), booking.CreateParams{
+			EventTypeID: seedEventType(t, database, hostID), HostIDs: []string{hostID}, StartAt: slot(9, 0), EndAt: slot(9, 30),
+			Organizer:     booking.Attendee{Name: "Dana", Email: "dana@example.com"},
+			AwaitsPayment: awaits,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := svc.Get(context.Background(), b.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.PaymentStatus != want || saved.PaymentStatus != want {
+			t.Errorf("awaits payment %v: returned %q, saved %q; want %q", awaits, b.PaymentStatus, saved.PaymentStatus, want)
+		}
+	}
+}

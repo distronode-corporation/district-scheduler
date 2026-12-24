@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -19,13 +18,12 @@ import (
 func TestMintMeetingLink_eachLocationGetsTheLinkItsAttendeesJoinBy(t *testing.T) {
 	h, lk, _ := newRoomFixture(t)
 	h.SetBaseURL("https://book.example.com")
-	ctx := context.Background()
 	start := time.Now().Add(24 * time.Hour).Truncate(time.Second)
 	hosts := []assignedHost{{UserID: "u1", Name: "Host", IsPrimary: true}}
 	mint := func(locType, value string) (string, bool, string, booking.Booking, mailer.BookingData) {
 		b := booking.Booking{ID: "b1", StartAt: start, EndAt: start.Add(30 * time.Minute), LocationValue: value}
 		data := mailer.BookingData{LocationValue: value}
-		meet, auto, hostURL := h.mintMeetingLink(ctx, &b, bookingConfirmationInput{LocationType: locType, EventTypeName: "Intro", OrganizerName: "Ada"}, &data, hosts)
+		meet, auto, hostURL := h.mintMeetingLink(&b, bookingConfirmationInput{LocationType: locType, EventTypeName: "Intro", OrganizerName: "Ada"}, &data, hosts)
 		return meet, auto, hostURL, b, data
 	}
 

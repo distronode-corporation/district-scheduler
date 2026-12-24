@@ -432,9 +432,9 @@ own message is in the `jobs` row and the server log.
 
 | `state` | meaning |
 |---|---|
-| `waiting` | queued, not tried by the worker yet |
+| `waiting` | queued, not tried by the worker yet; or, with a `last_error`, accepted by Stripe and read again every hour until it ends, which can take days: `Stripe has not finished the refund yet`, or why it could not be read last time |
 | `retrying` | the worker has tried and will try again, or is trying now |
-| `failed` | every attempt failed; nothing will try again |
+| `failed` | every attempt failed, or Stripe could not complete the refund (`last_error` has its reason); nothing will try again |
 | `not_queued` | no job is queued now; with `REFUND_SWEEP_ENABLED` on (DEPLOY.md), the worker may queue one for a booking changed in the last 7 days |
 
 `failed` needs a retry, and so does `not_queued` unless the worker queues the refund itself:
@@ -445,7 +445,8 @@ queues the refund again with ten fresh attempts. The body is `{"actor": "...", "
 person. The change is logged with them, the booking, the amount and the time. Keep booker
 details out of `reason`.
 
-The idempotency key does not change, so within about a day of the first attempt Stripe may
+If the refund itself failed at Stripe, the retry makes a new one, once. Otherwise the
+idempotency key does not change, so within about a day of the first attempt Stripe may
 repeat the answer it stored for it, a refusal included. After that the retry is a new request,
 and a payment already refunded in full is recorded as refunded, never refunded twice. So when
 the money can only go back another way, refund the payment in the Stripe dashboard if Stripe

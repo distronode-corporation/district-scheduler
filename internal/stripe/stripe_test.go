@@ -116,22 +116,44 @@ func TestCreateCheckoutSession(t *testing.T) {
 	}
 }
 
-// Only charge_already_refunded counts as a finished refund; any other refusal is an error,
-// whatever its message says.
+// A payment already refunded in full answers with the refund that is there, and one that is
+// still waiting comes before one that succeeded. Any other refusal is an error, whatever its
+// message says, and so is "already refunded" with no refund to show for it.
 func TestRefund_alreadyRefunded(t *testing.T) {
-	for code, wantErr := range map[string]bool{"charge_already_refunded": false, "charge_disputed": true, "": true} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, `{"error":{"code":%q,"message":"Charge has already been refunded."}}`, code)
-		}))
-		c, err := New("sk_test_x", "", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.SetAPIBase(srv.URL)
-		if err := c.Refund(context.Background(), "pi_1", "refund:bk"); (err != nil) != wantErr {
-			t.Errorf("code %q: err = %v; want an error: %v", code, err, wantErr)
-		}
-		srv.Close()
+	cases := []struct{ name, code, list, want string }{
+		{"succeeded", "charge_already_refunded", `{"data":[{"id":"re_f","status":"failed"},{"id":"re_ok","status":"succeeded"}]}`, "re_ok"},
+		{"one still pending", "charge_already_refunded", `{"data":[{"id":"re_ok","status":"succeeded"},{"id":"re_p","status":"pending"}]}`, "re_p"},
+		{"nothing listed", "charge_already_refunded", `{"data":[]}`, ""},
+		{"the list cannot be read", "charge_already_refunded", `nope`, ""},
+		{"disputed", "charge_disputed", `{"data":[{"id":"re_ok","status":"succeeded"}]}`, ""},
+		{"no code", "", `{"data":[{"id":"re_ok","status":"succeeded"}]}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if r.URL.Path != "/v1/refunds" || r.URL.Query().Get("payment_intent") != "pi_1" {
+						t.Errorf("GET %s", r.URL)
+					}
+					_, _ = io.WriteString(w, tc.list)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"error":{"code":%q,"message":"Charge has already been refunded."}}`, tc.code)
+			}))
+			defer srv.Close()
+			c, err := New("sk_test_x", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.SetAPIBase(srv.URL)
+			got, err := c.Refund(context.Background(), "pi_1", "refund:bk")
+			if (err != nil) != (tc.want == "") {
+				t.Fatalf("err = %v; want refund %q", err, tc.want)
+			}
+			if err == nil && got.ID != tc.want {
+				t.Errorf("refund = %q; want %q", got.ID, tc.want)
+			}
+		})
 	}
 }

@@ -162,7 +162,7 @@ func TestCancel_everyWayQueuesTheZoomDeletion(t *testing.T) {
 		{"the host", func() error { return h.bookingSvc.Cancel(ctx, b.HostID, "b-pay", "") }},
 		{"an admin", func() error { return h.bookingSvc.CancelByID(ctx, "b-pay", "") }},
 		{"the booker", func() error {
-			token, err := h.bookingSvc.RotateManageToken(ctx, "b-pay")
+			token, err := h.bookingSvc.RotateManageToken(ctx, b)
 			if err != nil {
 				return err
 			}
