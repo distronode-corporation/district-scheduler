@@ -391,6 +391,23 @@ Fork-only. Operators: the first item changes a default.
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
 
+### Cancellation reasons and email notices
+
+Fork-authored, not yet offered upstream.
+
+- **The reason a host types when cancelling reaches the booker.** It was dropped, and the
+  email said only who cancelled. It now says "Cancelled by <name>: <reason>", in one line of
+  at most 1,000 characters for the reason, and so do the API and the `booking.cancelled`
+  webhook. The name still comes from the signed-in account. The reasons a booker or an
+  assistant gives are cleaned the same way.
+- **The pages no longer promise an email that is not sent.** The booking page, the embedded
+  widget and the manage page said that a confirmation email had been sent even when no mail
+  server was set up or the host had turned that email off. The answers to booking, moving
+  and cancelling carry the new `will_email_attendee`, and the sentence shows only when it is
+  true.
+- **Cancelling an archived member's bookings sends no reason.** The Members page sent "Host is
+  being archived", which the booker would now have read.
+
 ### Email invite text
 
 Fork-authored, open upstream as [#337]; fork-only until it merges.

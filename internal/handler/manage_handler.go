@@ -51,6 +51,7 @@ type managePageData struct {
 	CurrentStartISO string // RFC3339 for JS
 	OrganizerTZ     string
 	Status          string // "confirmed" or "cancelled"
+	CancelEmail     bool   // the booker gets an email when they cancel
 	TokenInvalid    bool   // token not found or expired
 	// Tracking
 	HeadHTML         template.HTML
@@ -165,6 +166,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		CurrentStartISO:  b.StartAt.UTC().Format(time.RFC3339),
 		OrganizerTZ:      orgTZ,
 		Status:           b.Status,
+		CancelEmail:      *h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref),
 	}
 	h.renderManage(w, r, data, loc)
 }
@@ -280,7 +282,9 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSON(w, http.StatusOK, toBookingJSON(updated))
+	out := toBookingJSON(updated)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), updated.ID, updated.HostID, reschedulePref)
+	h.writeJSON(w, http.StatusOK, out)
 
 	go h.rescheduleSideEffects(*updated, b.EventTypeID, previousStart, previousEnd) // #nosec G118 -- deliberately its own context.Background(); see rescheduleSideEffects' doc comment
 }
@@ -393,7 +397,7 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req) // reason is optional; ignore decode errors
 
-	b, err := h.bookingSvc.CancelByToken(r.Context(), token, req.Reason)
+	b, err := h.bookingSvc.CancelByToken(r.Context(), token, cleanCancelReason(req.Reason))
 	if errors.Is(err, booking.ErrTokenNotFound) {
 		h.writeError(w, http.StatusNotFound, "manage link not found or expired")
 		return
@@ -408,7 +412,9 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
+	out := toBookingJSON(b)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref)
+	h.writeJSON(w, http.StatusOK, out)
 
 	// Same multi-host fan-out as the admin cancel path (Group bookings remove the
 	// event from every assigned host's calendar and notify each).

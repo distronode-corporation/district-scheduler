@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/stripe"
 )
@@ -21,28 +22,32 @@ const checkoutHoldWindow = 31 * time.Minute
 
 // startBookingCheckout creates a Stripe Checkout session for a held (pending) booking, marks
 // the booking pending_payment, and returns the hosted Checkout URL to redirect the booker to.
-func (h *Handler) startBookingCheckout(ctx context.Context, sc *stripe.Client, bookingID string, priceCents int, currency, productName, slug, email string) (string, error) {
+func (h *Handler) startBookingCheckout(ctx context.Context, sc *stripe.Client, b *booking.Booking, priceCents int, currency, productName, slug, email string) (string, error) {
 	if currency == "" {
 		currency = "usd"
 	}
 	base := h.publicURL()
+	paid := "?paid=1"
+	if !*h.willEmailAttendee(ctx, b.ID, b.HostID, confirmationPref) {
+		paid += "&email=0" // the page must not announce a confirmation email
+	}
 	sess, err := sc.CreateCheckoutSession(ctx, stripe.CheckoutParams{
 		AmountCents:   int64(priceCents),
 		Currency:      currency,
 		ProductName:   productName,
 		CustomerEmail: email,
 		// Stripe substitutes {CHECKOUT_SESSION_ID}; the page shows a "payment received" banner.
-		SuccessURL: base + "/book/" + slug + "?paid=1&session_id={CHECKOUT_SESSION_ID}",
+		SuccessURL: base + "/book/" + slug + paid + "&session_id={CHECKOUT_SESSION_ID}",
 		CancelURL:  base + "/book/" + slug,
 		ExpiresAt:  time.Now().Add(checkoutHoldWindow),
-		Metadata:   map[string]string{"booking_id": bookingID},
+		Metadata:   map[string]string{"booking_id": b.ID},
 	})
 	if err != nil {
 		return "", err
 	}
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'pending', stripe_session_id = ? WHERE id = ?`,
-		sess.ID, bookingID)
+		sess.ID, b.ID)
 	if err != nil {
 		return "", err
 	}

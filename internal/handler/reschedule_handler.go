@@ -113,7 +113,9 @@ func (h *Handler) RescheduleBooking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSON(w, http.StatusOK, toBookingJSON(updated))
+	out := toBookingJSON(updated)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), updated.ID, updated.HostID, reschedulePref)
+	h.writeJSON(w, http.StatusOK, out)
 
 	// Side effects (calendar move, Zoom update, emails, webhook, reminders) are shared
 	// with the manage-token reschedule flow — see rescheduleSideEffects in
