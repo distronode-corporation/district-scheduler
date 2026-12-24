@@ -181,6 +181,16 @@ Fork-authored, not yet offered upstream.
   the host it really replaces, and is refused with a 409 when another host got the booking
   first (#134).
 
+### Ownership transfer
+
+Fork-authored, not yet offered upstream.
+
+- **Ownership can no longer be transferred to an archived member.** An archived member cannot
+  sign in, so the workspace was left with an owner nobody could use or restore.
+  `POST /v1/users/{id}/transfer-ownership` now answers 409 and changes nothing; restore the
+  member first. Archiving and transferring to the same member at the same moment can no
+  longer end in an archived owner either (#126).
+
 ### Paid booking refunds
 
 Fork-authored, not yet offered upstream.

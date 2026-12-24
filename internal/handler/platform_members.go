@@ -535,15 +535,16 @@ func (h *Handler) ArchiveWorkspaceUser(w http.ResponseWriter, r *http.Request) {
 		what string
 		sql  string
 	}{
-		{"archive user", `UPDATE users SET archived_at = ? WHERE workspace_id = ? AND id = ?`},
+		{"archive user", `UPDATE users SET archived_at = ? WHERE workspace_id = ? AND id = ? AND is_owner = 0 AND archived_at IS NULL`},
 		{"deactivate event types", `UPDATE event_types SET is_active = 0 WHERE workspace_id = ? AND user_id = ?`},
 		{"revoke managed keys", `DELETE FROM api_keys WHERE workspace_id = ? AND user_id = ? AND managed = 1`},
 		{"revoke sessions", `DELETE FROM sessions WHERE workspace_id = ? AND user_id = ?`},
 		{"revoke oauth tokens", `DELETE FROM oauth_access_tokens WHERE workspace_id = ? AND user_id = ?`},
 	} {
+		var res sql.Result
 		var err error
 		if stmt.what == "archive user" {
-			_, err = tx.ExecContext(r.Context(), stmt.sql, now, workspaceID, userID)
+			res, err = tx.ExecContext(r.Context(), stmt.sql, now, workspaceID, userID)
 		} else {
 			_, err = tx.ExecContext(r.Context(), stmt.sql, workspaceID, userID)
 		}
@@ -551,6 +552,27 @@ func (h *Handler) ArchiveWorkspaceUser(w http.ResponseWriter, r *http.Request) {
 			h.logger.ErrorContext(r.Context(), "platform: archive: "+stmt.what, "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
 			return
+		}
+		// The checks above ran outside this transaction, so the UPDATE repeats them. A member
+		// made owner in the meantime is not archived. One removed or archived in the meantime
+		// is not found, as in platformUserInWorkspace; the row is read again to say which.
+		if res != nil {
+			if n, _ := res.RowsAffected(); n == 0 {
+				var archived sql.NullString
+				err := tx.QueryRowContext(r.Context(),
+					`SELECT archived_at FROM users WHERE workspace_id = ? AND id = ?`, workspaceID, userID).
+					Scan(&archived)
+				switch {
+				case errors.Is(err, sql.ErrNoRows) || (err == nil && archived.Valid):
+					h.writeError(w, http.StatusNotFound, "user not found")
+				case err != nil:
+					h.logger.ErrorContext(r.Context(), "platform: archive reload user", "error", err)
+					h.writeError(w, http.StatusInternalServerError, "internal error")
+				default:
+					h.writeJSON(w, http.StatusConflict, map[string]any{"error": "owner_cannot_be_archived"})
+				}
+				return
+			}
 		}
 	}
 

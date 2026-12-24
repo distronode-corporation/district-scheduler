@@ -71,7 +71,8 @@ func (h *Handler) SetUserRole(w http.ResponseWriter, r *http.Request) {
 //
 // Moves the single owner tier to the target user (who also becomes admin), and
 // demotes the current owner to admin. Exactly one owner exists at all times;
-// the swap runs in one transaction so that invariant never breaks.
+// the swap runs in one transaction so that invariant never breaks. An archived target is
+// refused (409): it cannot sign in, and only an owner could restore it.
 func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
 	actor, ok := userFromContext(r.Context())
 	if !ok || !actor.IsOwner {
@@ -92,14 +93,20 @@ func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var exists int
+	const archivedTarget = "this member is archived; restore them before transferring ownership"
+	var archivedAt sql.NullString
 	if err := tx.QueryRowContext(r.Context(),
-		`SELECT 1 FROM users WHERE id = ?`, targetID).Scan(&exists); err == sql.ErrNoRows {
+		`SELECT archived_at FROM users WHERE id = ?`, targetID).Scan(&archivedAt); err == sql.ErrNoRows {
 		h.writeError(w, http.StatusNotFound, "user not found")
 		return
 	} else if err != nil {
 		h.logger.ErrorContext(r.Context(), "transfer ownership: load target", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	if archivedAt.Valid {
+		h.writeError(w, http.StatusConflict, archivedTarget)
 		return
 	}
 
@@ -111,16 +118,27 @@ func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	promoted, err := tx.ExecContext(r.Context(),
-		`UPDATE users SET is_owner = 1, is_admin = 1 WHERE id = ?`, targetID)
+		`UPDATE users SET is_owner = 1, is_admin = 1 WHERE id = ? AND archived_at IS NULL`, targetID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "transfer ownership: promote", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// The target was read above, but it can be removed before this UPDATE runs. Committing
-	// then would leave the workspace with no owner at all, so roll back instead.
+	// The target was read above, but it can be archived or removed before this UPDATE runs.
+	// Committing then would leave the workspace with no owner at all, so roll back instead,
+	// and read the target again to say which it was.
 	if n, _ := promoted.RowsAffected(); n != 1 {
-		h.writeError(w, http.StatusNotFound, "user not found")
+		err := tx.QueryRowContext(r.Context(),
+			`SELECT archived_at FROM users WHERE id = ?`, targetID).Scan(&archivedAt)
+		switch {
+		case err == sql.ErrNoRows:
+			h.writeError(w, http.StatusNotFound, "user not found")
+		case err != nil:
+			h.logger.ErrorContext(r.Context(), "transfer ownership: reload target", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+		default:
+			h.writeError(w, http.StatusConflict, archivedTarget)
+		}
 		return
 	}
 	if err := tx.Commit(); err != nil {
