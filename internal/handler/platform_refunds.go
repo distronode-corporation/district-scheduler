@@ -25,7 +25,8 @@ import (
 // paid, and not refunded, whatever its stripe.refund job says and however old it is. It is
 // the worker's refundDueWhere without the 7-day window and without the "no job" condition.
 //
-// A cancelled booking still at 'pending' is not in it: no money is held for it yet.
+// A cancelled booking still at 'pending' is not in it: no money is held for it yet. While it
+// can still be paid, openCheckouts keeps the workspace.
 const unfinishedRefundWhere = `b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
 		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''`
 

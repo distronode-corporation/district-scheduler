@@ -196,6 +196,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
 		// Refund retries for cancelled paid bookings (they need the Stripe client).
 		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
+		// Retries of deleting a cancelled booking's Zoom meeting (they need the Zoom client).
+		wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")
@@ -284,7 +286,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	// auto-mint meeting links. DB settings take priority over env vars.
 	zoomClientID := cfg.ZoomClientID
 	zoomClientSecret := cfg.ZoomClientSecret
-	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(db, encKey) }); dbZoomErr != nil {
+	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(ctx, db, encKey) }); dbZoomErr != nil {
 		logger.Warn("zoom settings: could not load from database", "error", dbZoomErr)
 	} else if dbZoom != nil {
 		zoomClientID = dbZoom.ClientID

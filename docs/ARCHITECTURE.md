@@ -636,6 +636,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   primary host), fires the webhook. On a successful delete it **clears
   `external_event_id`** (matching the reconciler) so the freed slot is immediately
   re-offerable and own-event exclusion stops treating it as ours.
+  A **Zoom meeting** is deleted here too, and by the `zoom.delete` worker job if that fails or
+  the process stops first: the job is queued in the transaction that cancels the booking
+  (`booking.QueueZoomDeletion`), up to 10 attempts. `zoom_meeting_id` is cleared once Zoom
+  confirms, so a cancelled booking that still has one still has its meeting. A meeting saved
+  after its booking was cancelled gets the same job.
 - **Reschedule:** `RescheduleBooking` (admin) + `RescheduleByToken` share
   `moveCalendarEvents` — `Service.UpdateEvent` moves **every** assigned host's event to
   the new time. The overlap re-check covers **all** the booking's hosts, not just
@@ -1005,12 +1010,13 @@ as the desired state:
 ## 13. Webhooks & background worker
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
-  `webhook.deliver` and `reminder.send`. Also purges expired manage tokens +
+  `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
+  package: `notetaker.*`, `stripe.refund` (§21) and `zoom.delete` (§9). Also purges expired manage tokens +
   sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3. Atomic claim via
+  (not exponential), `max_attempts` 3 (`stripe.refund` and `zoom.delete`: 10). Atomic claim via
   `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /

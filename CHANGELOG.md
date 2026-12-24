@@ -249,6 +249,29 @@ Fork-authored, not yet offered upstream.
   endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
   Refunds recorded before this version are not looked at again (#154).
 
+### Zoom meetings and workspace moves
+
+Fork-authored, not yet offered upstream.
+
+- **Deleting the Zoom meeting of a cancelled booking is retried.** It was one call, so when
+  Zoom refused it, or the process stopped before it, the meeting stayed on the host's
+  account and its link kept working. Cancelling now queues a `zoom.delete` worker job in the
+  same transaction. It makes up to ten attempts over about 45 minutes, then ends as
+  failed with the last error, also when Zoom was switched off or the host disconnected it.
+  A meeting that Zoom makes while its booking is being cancelled is deleted too. An older
+  version does not know the job and fails it, which leaves the meeting as before (#152).
+- **Zoom settings that could not be read are read again.** A database error at that moment
+  used to turn Zoom off until a restart.
+- **A workspace is not deleted while a booker can still pay.** A payment that completed after
+  the delete found no booking, so nothing recorded that a refund was owed.
+  `DELETE /v1/platform/workspaces/{id}` now answers 409 `open_checkouts` with `retry_at` while
+  a booking that waits for its payment is less than 45 minutes old, and a booking deleted
+  while its checkout page is being made gives no link to pay (#155).
+- **A workspace export is one snapshot.** Each table was read on its own, so a change saved
+  while the export ran could be in one table and not in another, such as a refund job without
+  its payment. docs/MULTI_TENANT.md, "Export, import, erasure", now says when to stop writes
+  before a move (#151).
+
 ### Admin app on SvelteKit 3
 
 - **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,

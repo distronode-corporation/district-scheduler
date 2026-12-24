@@ -93,6 +93,9 @@ func (c *Client) Exchange(ctx context.Context, userID, code string) error {
 	return c.saveToken(ctx, userID, tok)
 }
 
+// SetAPIBase overrides the Zoom API base URL. Intended for testing only.
+func (c *Client) SetAPIBase(url string) { c.apiBase = url }
+
 // Connected reports whether userID has a Zoom connection.
 func (c *Client) Connected(ctx context.Context, userID string) (bool, error) {
 	var n int
