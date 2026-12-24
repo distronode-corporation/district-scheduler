@@ -119,9 +119,9 @@ func TestTeamPage_listsMembersAndEventTypes(t *testing.T) {
 	database.Exec(`INSERT INTO teams (id,name,slug) VALUES ('t1','Design','design')`)                                                       //nolint:errcheck
 	database.Exec(`INSERT INTO team_members (id,team_id,user_id) VALUES ('tm1','t1','u2')`)                                                 //nolint:errcheck
 
-	// Team-owned event type.
+	// An event type the team's member hosts.
 	slug, etID := seedEventTypeHTTP(t, h, key)
-	database.Exec(`UPDATE event_types SET team_id = 't1' WHERE id = ?`, etID) //nolint:errcheck
+	database.Exec(`INSERT INTO event_type_hosts (id,event_type_id,user_id,role) VALUES ('h1',?,'u2','required')`, etID) //nolint:errcheck
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/team/design", nil)
@@ -161,5 +161,61 @@ func TestPersonPage_includesHostedNotOwned(t *testing.T) {
 	}
 	if !strings.Contains(body, "/book/"+slug) {
 		t.Errorf("hosted (not owned) event type missing from /u/miri")
+	}
+}
+
+// An event type belongs on a team's page because a member of the team hosts it, whatever
+// its team_id says.
+func TestTeamPage_listsWhatItsMembersHost(t *testing.T) {
+	h, database, key, _ := setupWorkspaceWithDB(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"member", "gone", "outsider"} {
+		exec(`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES (?, ?, ?, 'UTC', 0)`, id, id+"@example.com", id)
+	}
+	exec(`UPDATE users SET archived_at = '2026-01-01T00:00:00.000Z' WHERE id = 'gone'`)
+	exec(`INSERT INTO teams (id,name,slug) VALUES ('t1','Design','design'), ('t2','Sales','sales')`)
+	exec(`INSERT INTO team_members (id,team_id,user_id) VALUES ('tm1','t1','member'), ('tm2','t1','gone'), ('tm3','t2','outsider')`)
+
+	hosted := func(host string) (slug, id string) {
+		t.Helper()
+		slug, id = seedEventTypeHTTP(t, h, key)
+		exec(`INSERT INTO event_type_hosts (id,event_type_id,user_id,role) VALUES (?, ?, ?, 'required')`, "h-"+id, id, host)
+		return slug, id
+	}
+	shown, _ := hosted("member")
+	otherTeam, _ := hosted("outsider")
+	archivedHost, _ := hosted("gone")
+	private, privateID := hosted("member")
+	exec(`UPDATE event_types SET is_public = 0 WHERE id = ?`, privateID)
+	// A duplicate copies the team's id, and its hosts can be replaced afterwards.
+	copied, copiedID := hosted("outsider")
+	exec(`UPDATE event_types SET team_id = 't1' WHERE id = ?`, copiedID)
+	inactive, inactiveID := hosted("member")
+	exec(`UPDATE event_types SET is_active = 0 WHERE id = ?`, inactiveID)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/team/design", nil)
+	req.SetPathValue("slug", "design")
+	h.TeamPage(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("team page: status = %d - %.200s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if got := strings.Count(body, `<p class="dir-item-name"><a href="/book/`+shown+`">`); got != 1 {
+		t.Errorf("the event type a member hosts is listed %d times; want once", got)
+	}
+	for why, slug := range map[string]string{
+		"with the team's id but none of its members": copied,
+		"hosted by another team":                     otherTeam, "whose only member host is archived": archivedHost,
+		"that is not public": private, "that is not active": inactive,
+	} {
+		if strings.Contains(body, "/book/"+slug) {
+			t.Errorf("the page lists an event type %s", why)
+		}
 	}
 }

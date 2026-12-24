@@ -47,10 +47,7 @@ func TestDirectoryPages_headHTMLAndCSP(t *testing.T) {
 			if _, err := database.Exec(`INSERT INTO team_members (id, team_id, user_id) VALUES ('tm1', 't1', ?)`, userID); err != nil {
 				t.Fatal(err)
 			}
-			slug, etID := seedEventTypeHTTP(t, h, key)
-			if _, err := database.Exec(`UPDATE event_types SET team_id = 't1' WHERE id = ?`, etID); err != nil {
-				t.Fatal(err)
-			}
+			slug, _ := seedEventTypeHTTP(t, h, key)
 
 			bookRec := httptest.NewRecorder()
 			bookReq := httptest.NewRequest(http.MethodGet, "/book/"+slug, nil)

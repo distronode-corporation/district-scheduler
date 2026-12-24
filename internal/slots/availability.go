@@ -15,6 +15,18 @@ type AvailabilityRule struct {
 	EndTime   string // "HH:MM"
 }
 
+// Validate reports whether both times can be read. A rule that fails it makes resolveDay
+// return an error for every date on its weekday.
+func (r AvailabilityRule) Validate() error {
+	if _, _, err := parseHHMM(r.StartTime); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	if _, _, err := parseHHMM(r.EndTime); err != nil {
+		return fmt.Errorf("end: %w", err)
+	}
+	return nil
+}
+
 // AvailabilityOverride replaces weekly rules for a specific local date.
 // When IsAvailable is false the entire day is blocked.
 // When true, StartTime/EndTime define custom hours for that day.
@@ -105,21 +117,30 @@ func wallClockInterval(loc *time.Location, date time.Time, startHHMM, endHHMM st
 	return Interval{Start: start, End: end}, nil
 }
 
+// parseHHMM reads the hour and minute of an "HH:MM" string.
+func parseHHMM(hhmm string) (hour, min int, err error) {
+	parts := strings.SplitN(hhmm, ":", 2)
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid time %q: want HH:MM", hhmm)
+	}
+	hour, err = strconv.Atoi(parts[0])
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, 0, fmt.Errorf("invalid hour in %q", hhmm)
+	}
+	min, err = strconv.Atoi(parts[1])
+	if err != nil || min < 0 || min > 59 {
+		return 0, 0, fmt.Errorf("invalid minute in %q", hhmm)
+	}
+	return hour, min, nil
+}
+
 // parseWallClock converts "HH:MM" on a given calendar date in loc to a UTC
 // time.Time.  Go's time.Date handles the DST transition automatically — it
 // creates the correct UTC instant for that wall-clock moment.
 func parseWallClock(loc *time.Location, date time.Time, hhmm string) (time.Time, error) {
-	parts := strings.SplitN(hhmm, ":", 2)
-	if len(parts) != 2 {
-		return time.Time{}, fmt.Errorf("invalid time %q: want HH:MM", hhmm)
-	}
-	hour, err := strconv.Atoi(parts[0])
-	if err != nil || hour < 0 || hour > 23 {
-		return time.Time{}, fmt.Errorf("invalid hour in %q", hhmm)
-	}
-	min, err := strconv.Atoi(parts[1])
-	if err != nil || min < 0 || min > 59 {
-		return time.Time{}, fmt.Errorf("invalid minute in %q", hhmm)
+	hour, min, err := parseHHMM(hhmm)
+	if err != nil {
+		return time.Time{}, err
 	}
 	// Use the UTC year/month/day of the iteration date, but interpret the
 	// hour:min in the host's timezone.  This is exactly what §6.3 requires:

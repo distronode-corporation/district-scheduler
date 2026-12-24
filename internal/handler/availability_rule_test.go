@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/uid"
 )
 
 // ---------------------------------------------------------------------------
@@ -187,5 +191,95 @@ func TestUpdateAvailabilityRule_conflictWith409(t *testing.T) {
 
 	if rec.Code != http.StatusConflict {
 		t.Errorf("status = %d; want 409", rec.Code)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// CreateAvailabilityRule
+// ---------------------------------------------------------------------------
+
+func TestCreateAvailabilityRule_refusesWhatTheSlotEngineCannotUse(t *testing.T) {
+	h, database, key, _ := setupWorkspaceWithDB(t)
+
+	for name, body := range map[string]string{
+		"hour 24":            `{"day_of_week":1,"start_time":"17:00","end_time":"24:00"}`,
+		"minute 60":          `{"day_of_week":1,"start_time":"12:60","end_time":"17:00"}`,
+		"am and pm":          `{"day_of_week":1,"start_time":"9am","end_time":"5pm"}`,
+		"no leading zero":    `{"day_of_week":1,"start_time":"9:00","end_time":"17:00"}`,
+		"end before start":   `{"day_of_week":1,"start_time":"17:00","end_time":"09:00"}`,
+		"end equal to start": `{"day_of_week":1,"start_time":"09:00","end_time":"09:00"}`,
+		"unknown event type": `{"event_type_id":"does-not-exist","day_of_week":1,"start_time":"09:00","end_time":"17:00"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, resp := createRule(t, h, key, body); code != http.StatusBadRequest {
+				t.Errorf("status = %d; want 400 - %v", code, resp)
+			}
+		})
+	}
+	var stored int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM availability_rules`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Errorf("%d refused rules were stored", stored)
+	}
+}
+
+// Rows written before the times were checked are still there. They must not take the
+// booking page down, and the host's other hours on that day still count.
+func TestStoredRuleWithUnreadableTimes_isSkipped(t *testing.T) {
+	h, database, key, userID := setupWorkspaceWithDB(t)
+	slug := "stored-rule-" + uid.New()[:8]
+	createEventType(t, h, key, `{"slug":"`+slug+`","name":"Stored rule","duration_minutes":60,"max_future_days":0,"min_notice_minutes":0}`)
+	if code, resp := createRule(t, h, key, `{"day_of_week":1,"start_time":"09:00","end_time":"11:00"}`); code != http.StatusCreated {
+		t.Fatalf("create rule: %d - %v", code, resp)
+	}
+	for id, times := range map[string][2]string{"bad-end": {"17:00", "24:00"}, "bad-start": {"9am", "12:00"}} {
+		if _, err := database.Exec(`INSERT INTO availability_rules (id, user_id, day_of_week, start_time, end_time)
+			VALUES (?, ?, 1, ?, ?)`, id, userID, times[0], times[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	monday := nextMonday()
+	got := getSlots(t, h, slug, "?from="+monday+"&to="+monday+"&tz=UTC")
+	if len(got.Slots) == 0 {
+		t.Fatal("no slots; want those of the readable rule")
+	}
+	for _, s := range got.Slots {
+		if s.Start < monday+"T09:00" || s.Start > monday+"T10:00:00Z" {
+			t.Errorf("slot at %s is outside the readable rule 09:00-11:00", s.Start)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/bookings", strings.NewReader(
+		`{"event_type_slug":"`+slug+`","start_at":"`+monday+`T09:00:00Z","name":"Ana","email":"ana@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.CreateBooking(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Errorf("booking: status = %d; want 201 - %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The event type can be deleted between the check for it and the write.
+func TestCreateAvailabilityRule_eventTypeDeletedMeanwhile(t *testing.T) {
+	h, database, key, _ := setupWorkspaceWithDB(t)
+	if database.Dialect() != db.DialectSQLite {
+		t.Skip("the trigger that stands in for the other request is SQLite's")
+	}
+	slug := "deleted-" + uid.New()[:8]
+	createEventType(t, h, key, `{"slug":"`+slug+`","name":"Deleted","duration_minutes":30}`)
+	var id string
+	if err := database.QueryRow(`SELECT id FROM event_types WHERE slug = ?`, slug).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`CREATE TRIGGER deleted_meanwhile BEFORE INSERT ON availability_rules
+		BEGIN DELETE FROM event_types WHERE id = NEW.event_type_id; END`); err != nil {
+		t.Fatal(err)
+	}
+	code, resp := createRule(t, h, key, `{"event_type_id":"`+id+`","day_of_week":1,"start_time":"09:00","end_time":"11:00"}`)
+	if code != http.StatusBadRequest {
+		t.Errorf("status = %d; want 400 - %v", code, resp)
 	}
 }

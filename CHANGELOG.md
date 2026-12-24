@@ -127,11 +127,40 @@ Fork-authored.
 - **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
   other places the last hour of the day before was counted to the wrong day once a year: it
   could be missing from its own day, or be offered although it was booked.
+- **A weekly rule with a time that cannot be read is refused.** `POST
+  /v1/availability-rules` stored any text as a time, and one rule ending at `24:00` made
+  every booking page of that host answer 500. Creating a rule now makes the same checks as
+  changing one: both times are `HH:MM`, so `9:00` has to be `09:00`, and the end is after the
+  start. An `event_type_id` that matches no event type answers 400 instead of 500. A rule
+  stored before this that cannot be read opens no hours and is named in the log ([#129]).
+- **A CalDAV event blocks its whole length in three more cases.** An event that gives its
+  length before its start was read as having no length, or as one day if it was all-day.
+  The pause between two alerts of a repeating reminder was taken for the length of the
+  event. And a start or end inside the hour that the change to summer time skips, or that the
+  change back repeats, could be read an hour off ([#158]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
+[#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 [#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
+[#158]: https://github.com/distronode-corporation/district-scheduler/issues/158
+
+### Event types and team pages
+
+Fork-authored.
+
+- **A team's public page lists the event types its members host.** It listed only event
+  types carrying the team's id, which only the demo data and a copy of such an event type
+  have, so the page showed the members and nothing to book. The id no longer counts. Only
+  public, active event types appear, and an archived member does not count ([#131]).
+- **A paid event type can still be edited after Stripe is disconnected.** The editor sends
+  the price with every save, and any price was refused without Stripe, so such an event
+  type could not be renamed or even switched off. Only a changed price is refused now
+  ([#127]).
+
+[#127]: https://github.com/distronode-corporation/district-scheduler/issues/127
+[#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
 
 ### CalDAV event text
 
