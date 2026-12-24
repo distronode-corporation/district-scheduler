@@ -652,6 +652,88 @@ func TestReassignBooking_sameHostKeepsTheEvent(t *testing.T) {
 	}
 }
 
+// TestRescheduleSideEffects_unpaidHold (#163): a checkout nobody has paid for is moved without a
+// word to the booker or a subscriber, and without a reminder. Once paid, a reschedule does all
+// that. Either way an event an older version made for it moves along.
+func TestRescheduleSideEffects_unpaidHold(t *testing.T) {
+	for _, tc := range []struct {
+		payment string
+		want    int
+	}{{"pending", 0}, {"paid", 1}} {
+		t.Run(tc.payment, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			subscribe(t, f)
+			mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav' WHERE id = 'bh-1'`)
+			moved := 0
+			useCalendar(t, f, &fakeCalendar{update: func(context.Context) error { moved++; return nil }})
+			token, err := f.h.bookingSvc.IssueManageToken(context.Background(), "b-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Not the state the booking was read with: what counts is whether it is paid by now.
+			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+tc.payment+`' WHERE id = 'b-1'`)
+
+			f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
+
+			hooks := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`)
+			reminders := queryInt(t, f, `SELECT COUNT(*) FROM jobs WHERE type = 'reminder.send'`)
+			if hooks != tc.want || reminders != tc.want || (len(f.cap.recipients()) > 0) != (tc.want > 0) {
+				t.Errorf("webhooks = %d, reminders = %d, emails to %v; want %d of each", hooks, reminders, f.cap.recipients(), tc.want)
+			}
+			if moved != 1 {
+				t.Errorf("calendar events moved = %d; want 1", moved)
+			}
+			// No email carries a new manage link, so the old one has to keep working.
+			if _, err := f.h.bookingSvc.ValidateManageToken(context.Background(), token); (err == nil) != (tc.want == 0) {
+				t.Errorf("the earlier manage link: %v", err)
+			}
+		})
+	}
+}
+
+// TestStripeWebhook_paidAfterAMove (#163): a checkout is moved before it is paid, which tells
+// nobody, and then paid. The confirmation has the new time, and the reminder is queued for it.
+func TestStripeWebhook_paidAfterAMove(t *testing.T) {
+	f := newHostMailFixture(t)
+	subscribe(t, f)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending' WHERE id = 'b-1'`)
+	moved := f.b.StartAt.Add(2 * time.Hour)
+	b, err := f.h.bookingSvc.Reschedule(context.Background(), "b-1", moved, moved.Add(30*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.rescheduleSideEffects(*b, b.EventTypeID, f.b.StartAt, f.b.EndAt)
+	if n := queryInt(t, f, `SELECT (SELECT COUNT(*) FROM jobs) + (SELECT COUNT(*) FROM webhook_deliveries)`); n != 0 || len(f.cap.recipients()) != 0 {
+		t.Fatalf("before the payment: %d jobs and webhooks, emails to %v; want none", n, f.cap.recipients())
+	}
+
+	if code := deliverPaidFor(t, f.h, "b-1"); code != http.StatusOK {
+		t.Fatalf("payment answered %d; want 200", code)
+	}
+	for end := time.Now().Add(20 * time.Second); f.cap.find(bookerEmail) == nil && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond) // it is sent last, in the background
+	}
+	if f.cap.find(bookerEmail) == nil {
+		t.Fatalf("no confirmation; emails to %v", f.cap.recipients())
+	}
+	const layout = "20060102T150405Z"
+	if m := f.cap.find(bookerEmail); !strings.Contains(m.HTML, moved.Format(layout)) || strings.Contains(m.HTML, f.b.StartAt.Format(layout)) {
+		t.Errorf("the confirmation is not for %v:\n%s", moved, m.HTML)
+	}
+	var runAt string
+	if err := f.h.db.QueryRow(`SELECT run_at FROM jobs WHERE type = 'reminder.send'`).Scan(&runAt); err != nil {
+		t.Fatal(err)
+	}
+	if want := moved.Add(-24 * time.Hour).Format(time.RFC3339); runAt != want {
+		t.Errorf("reminder at %s; want %s", runAt, want)
+	}
+	for event, want := range map[string]int{"booking.created": 1, "booking.rescheduled": 0} {
+		if n := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = ?`, event); n != want {
+			t.Errorf("%s deliveries = %d; want %d", event, n, want)
+		}
+	}
+}
+
 // reassignFixture is a paid booking of u-hana, with an event on her calendar, that u-nico could
 // take too. reassign sends the admin's request and returns its answer once it is there.
 func reassignFixture(t *testing.T) (f hostMailFixture, p *slowCalendar, reassign func(hostID string) (*httptest.ResponseRecorder, <-chan struct{})) {

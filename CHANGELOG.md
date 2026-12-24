@@ -237,6 +237,10 @@ Fork-authored, not yet offered upstream.
   about 45 minutes, then ends as failed with the last error. It also fails when the
   calendar is disconnected, or when new events now go to a calendar of another provider. An
   older version does not know the job and fails it (#166).
+- **Moving a checkout nobody has paid for yet tells nobody.** The booker got an email about
+  the new time with a manage link, and `booking.rescheduled` was sent, for a booking that
+  had never been confirmed. The confirmation sent after the payment has the new time
+  (#163).
 
 ### Ownership transfer
 

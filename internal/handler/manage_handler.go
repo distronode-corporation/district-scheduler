@@ -295,6 +295,18 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 // logged, never fatal. Shared by the manage-link RescheduleByToken handler and the
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
+	// Nobody has paid for this booking yet, so nothing was confirmed and there is nothing to
+	// announce: the payment sends the confirmation and queues the reminders, for the time it
+	// finds. Read now, because a payment from here on sees the new time. Only an older
+	// version made an event for an unpaid checkout; that one is moved.
+	if now, err := h.currentBooking(bCopy.ID); err == nil {
+		bCopy.PaymentStatus = now.PaymentStatus
+	}
+	if bCopy.PaymentStatus == "pending" {
+		h.moveCalendarEvents(bCopy.ID)
+		return
+	}
+
 	// Reminders first, and the webhook before any provider is called: both are only database
 	// writes, and a slow calendar or mail server must not keep them from happening. Each has
 	// its own time, so a slow one does not take the next one's.
