@@ -533,6 +533,21 @@ func refusesBadRequests(t *testing.T, route string) {
 	}
 }
 
+func TestRetryRefund_logsItsValuesOnOneLine(t *testing.T) {
+	p := newRefundPlatform(t)
+	p.booking(t, "bk", "cancelled", "paid", "pi_1")
+	p.job(t, "bk", "failed", 10, "stripe: request: EOF")
+	rec := p.do(http.MethodPost, "acme/refunds/bk/retry", `{"actor":" ops\nteam ","reason":"card\r\nclosed\rtoday"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry = %d %s; want 200", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{`"actor":"ops team"`, `"reason":"card  closed today"`} {
+		if !strings.Contains(p.log.String(), want) {
+			t.Errorf("log = %s; want %s", p.log.String(), want)
+		}
+	}
+}
+
 // The way out, end to end: a refund fails for good, blocks the delete, and is retried.
 func TestRetryRefund_unblocksTheDelete(t *testing.T) {
 	p := newRefundPlatform(t)

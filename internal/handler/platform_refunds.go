@@ -193,6 +193,11 @@ func (req *refundRetry) validate() string {
 	return ""
 }
 
+// logLine puts a value from a request on one line for the log.
+func logLine(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
+}
+
 // The only values a record of a returned payment takes: a work role, and the way the money
 // went back. Migration 00081 has the same lists. ⛔ No free text: the record is kept when its
 // workspace is deleted, so it must not be able to hold a person's name.
@@ -368,7 +373,7 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	// commit logs its own error after it.
 	h.logger.WarnContext(ctx, "platform: retrying an unfinished refund by hand",
 		"workspace_id", workspaceID, "booking_id", bookingID,
-		"actor", req.Actor, "reason", req.Reason,
+		"actor", logLine(req.Actor), "reason", logLine(req.Reason),
 		"amount_paid_cents", owed.amount, "currency", owed.currency)
 	if err := tx.Commit(); err != nil {
 		fail("commit", err)
