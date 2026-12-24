@@ -214,6 +214,13 @@ Fork-authored, not yet offered upstream.
   three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
   that is still running can take bookings while they are built. Start one new instance at a
   time.
+- **Deleting the old host's calendar event after a reassignment is tried again.** It was one
+  call, so when the calendar did not answer, or the process stopped first, the event stayed
+  on the old host's calendar and nothing knew of it any more. Reassigning now queues a
+  `calendar.delete` worker job in the same transaction. It makes up to ten attempts over
+  about 45 minutes, then ends as failed with the last error. It also fails when the
+  calendar is disconnected, or when new events now go to a calendar of another provider. An
+  older version does not know the job and fails it (#166).
 
 ### Ownership transfer
 

@@ -198,6 +198,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
 		// Retries of deleting a cancelled booking's Zoom meeting (they need the Zoom client).
 		wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
+		// Retries of deleting a reassigned booking's event from the old host's calendar.
+		wrk.RegisterHandler("calendar.delete", h.JobDeleteCalendarEvent)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")

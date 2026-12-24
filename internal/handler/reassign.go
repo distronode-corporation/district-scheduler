@@ -166,14 +166,6 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old booking.EventRef, 
 	readDone()
 	h.cancelOldHostEvent(b, old)
 	if payment == "pending" {
-		// Only an older version made an event for an unpaid checkout. Forget it: the new
-		// host never had it.
-		if old.EventID != "" {
-			if err := h.execLocal(`UPDATE bookings SET external_event_id = NULL
-				 WHERE id = ? AND external_event_id = ?`, b.ID, old.EventID); err != nil {
-				h.logger.Error("reassign: clear old event id", "error", err, "booking_id", b.ID)
-			}
-		}
 		return
 	}
 	h.createNewHostEvent(b, etName, orgName, orgEmail, orgLocale)
@@ -238,7 +230,16 @@ func (h *Handler) cancelOldHostEvent(b *booking.Booking, old booking.EventRef) {
 	ctx, cancel := networkCtx()
 	defer cancel()
 	if err := gc.CancelEvent(ctx, old.UserID, old.CalendarID, old.EventID, old.Provider); err != nil {
-		h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
+		h.logger.Error("reassign: delete old calendar event; the worker will try again", "error", err, "booking_id", b.ID)
+		return
+	}
+	dbCtx, done := localCtx()
+	defer done()
+	if can, err := h.canDeleteEvents(dbCtx, old.UserID, gc.EventProvider(dbCtx, old.UserID, old.EventID, old.Provider)); err != nil || !can {
+		return // does not count as deleted, so the job stays
+	}
+	if err := booking.EventDeleted(dbCtx, h.db, old); err != nil {
+		h.logger.Error("reassign: drop the queued deletion", "error", err, "booking_id", b.ID)
 	}
 }
 

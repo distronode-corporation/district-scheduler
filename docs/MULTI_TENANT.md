@@ -537,7 +537,9 @@ deliver. After an outage, or with failed deliveries in the Stripe dashboard, res
 a payment whose event arrives after the delete has to be refunded in Stripe.
 
 A delete also ends the retries of a Zoom meeting that could not be deleted yet (`zoom.delete`
-jobs). It is not refused for that; such a meeting has to be deleted in Zoom.
+jobs), and of a reassigned booking's event on its former host's calendar (`calendar.delete`
+jobs). It is not refused for that; such a meeting has to be deleted in Zoom, and such an event
+in that calendar.
 
 ### The member API
 
@@ -720,11 +722,13 @@ and the delete then removes it. To move a workspace:
    the queued jobs of that workspace still run, on purpose: a payment is still recorded, and a
    refund still goes through.
 2. **Wait 45 minutes**, until every checkout that was open is over (above).
-3. **Export, and check the document before you delete.** A `stripe.refund` or `zoom.delete` job
-   that is `pending` or `running`, or a booking still at `refunding`, can finish between the
-   export and the delete, which then goes through while the document says it has not. Wait until
-   it is done, then export again. A `zoom.delete` job that `failed` can leave its meeting at Zoom:
-   check there, and delete it by hand if it still exists, because nothing will after the move.
+3. **Export, and check the document before you delete.** A `stripe.refund`, `zoom.delete` or
+   `calendar.delete` job that is `pending` or `running`, or a booking still at `refunding`, can
+   finish between the export and the delete, which then goes through while the document says it
+   has not. Wait until it is done, then export again. A `zoom.delete` job that `failed` can leave
+   its meeting at Zoom: check there, and delete it by hand if it still exists, because nothing
+   will after the move. The same goes for a failed `calendar.delete` job and the event its payload
+   names.
 4. **Delete at once.** Reminders and webhooks sent since the export are still queued in the
    document, and are sent again after the import.
 5. **Import** into the new instance. A new workspace is `active`; the document does not change that.

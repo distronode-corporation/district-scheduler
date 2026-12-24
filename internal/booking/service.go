@@ -729,6 +729,16 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 		WHERE b.id = ?`, b.HostID, bookingID).Scan(&old.UserID, &old.EventID, &old.CalendarID, &old.Provider); err != nil {
 		return nil, nil, fmt.Errorf("booking: reassign read event: %w", err)
 	}
+	if old.EventID != "" {
+		// Covers a caller that fails to delete it, or stops before that.
+		if err := QueueEventDeletion(ctx, tx, old); err != nil {
+			return nil, nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE bookings SET external_event_id = NULL WHERE id = ?`, bookingID); err != nil {
+			return nil, nil, fmt.Errorf("booking: reassign forget event: %w", err)
+		}
+	}
 
 	// Move the primary seat in the same transaction. hostBusy reads booking_hosts, so a
 	// booking whose host_id moved while its seat did not left the new host looking free

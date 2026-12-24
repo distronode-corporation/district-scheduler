@@ -647,7 +647,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   the primary.
 - **Reassign:** `ReassignHost` swaps the primary host (archive/resolve flow), moves
   the calendar event old→new, and keeps `booking_hosts` in sync so later
-  cancel/notify fan-out targets the right person.
+  cancel/notify fan-out targets the right person. The seat forgets the old host's event in
+  that transaction, so its deletion is queued there too, as a `calendar.delete` worker job
+  that names the event completely. The deletion made at once drops the job; otherwise the
+  job makes up to 10 attempts, or one when no single connected CalDAV account holds the
+  event. The job leaves an event alone when the booking uses it.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.
@@ -1011,13 +1015,13 @@ as the desired state:
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
   `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
-  package: `notetaker.*`, `stripe.refund` (§21) and `zoom.delete` (§9). Also purges expired manage tokens +
-  sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
+  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete` and `calendar.delete` (§9).
+  Also purges expired manage tokens + sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3 (`stripe.refund` and `zoom.delete`: 10). Atomic claim via
-  `UPDATE … WHERE status='pending'` + RowsAffected.
+  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete` and
+  `calendar.delete`: 10). Atomic claim via `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /
   `notes.ready`
