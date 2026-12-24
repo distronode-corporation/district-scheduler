@@ -83,7 +83,9 @@ func TestDeleteWorkspace_aCancelledHoldCanStillBePaid(t *testing.T) {
 func TestStartBookingCheckout_noLinkForABookingThatIsGone(t *testing.T) {
 	h, _, _ := newRefundTestSetup(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"cs_1","url":"https://checkout.example/cs_1"}`))
+		if _, err := w.Write([]byte(`{"id":"cs_1","url":"https://checkout.example/cs_1"}`)); err != nil {
+			t.Errorf("answer the checkout request: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	sc, err := stripe.New("sk_test_x", "", "")

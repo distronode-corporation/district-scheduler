@@ -11,9 +11,10 @@ import (
 	"github.com/calnode/calnode/internal/booking"
 )
 
-// zoomDeleteTimeout bounds one attempt of JobDeleteZoomMeeting, below the worker's 30-second
-// job lock, past which the job is taken for crashed.
-const zoomDeleteTimeout = 20 * time.Second
+// zoomDeleteTimeout bounds one attempt of JobDeleteZoomMeeting. Saving a renewed token has 10
+// seconds of its own (oauthstore), and both have to fit in the worker's 30-second job lock,
+// past which the job is taken for crashed.
+const zoomDeleteTimeout = 15 * time.Second
 
 // JobDeleteZoomMeeting (worker job) deletes the Zoom meeting of a cancelled booking. The
 // job is queued with the cancellation (booking.QueueZoomDeletion), which also tries once by
