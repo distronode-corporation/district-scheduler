@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/calnode/calnode/internal/booking"
 )
 
 // maxCancelReasonLen bounds a typed cancellation reason, in characters.
@@ -54,6 +56,16 @@ func hostCancelReason(user AuthUser, typed string) string {
 func (h *Handler) willEmailAttendee(ctx context.Context, bookingID, hostID string, kind func(hostPrefs) bool) *bool {
 	yes := h.isEmailEnabled() && kind(h.hostPrefsOrDefault(ctx, bookingID, hostID))
 	return &yes
+}
+
+// willEmailAboutMove is willEmailAttendee for a reschedule. A checkout nobody has paid for yet
+// moves without a word (rescheduleSideEffects).
+func (h *Handler) willEmailAboutMove(ctx context.Context, b *booking.Booking) *bool {
+	if b.PaymentStatus == "pending" {
+		no := false
+		return &no
+	}
+	return h.willEmailAttendee(ctx, b.ID, b.HostID, reschedulePref)
 }
 
 func confirmationPref(p hostPrefs) bool { return p.NotifyConfirmation }

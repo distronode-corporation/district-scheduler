@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/calnode/calnode/internal/i18n"
@@ -136,5 +139,53 @@ func TestCancelByLink_saysWhichEmailsFollow(t *testing.T) {
 				t.Errorf("will_email_attendee = %v, but the booker's email was sent: %v", *answer.WillEmailAttendee, booker)
 			}
 		})
+	}
+}
+
+// TestReschedule_unpaidHoldPromisesNoEmail: moving a checkout nobody has paid for yet sends no
+// email (#163), so no answer may announce one. Once it is paid, it does.
+func TestReschedule_unpaidHoldPromisesNoEmail(t *testing.T) {
+	for payment, want := range map[string]bool{"pending": false, "paid": true} {
+		f := newHostMailFixture(t)
+		token, err := f.h.bookingSvc.IssueManageToken(t.Context(), f.b.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+payment+`' WHERE id = 'b-1'`)
+		mustExec(t, f.h.db, `UPDATE event_types SET max_future_days = 0`)
+		for day := range 7 {
+			if _, err := f.h.db.Exec(`INSERT INTO availability_rules (id, user_id, day_of_week, start_time, end_time)
+				VALUES (?, 'u-hana', ?, '00:00', '23:59')`, fmt.Sprintf("ar-%d", day), day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(what string, got *bool) {
+			t.Helper()
+			if got == nil || *got != want {
+				t.Errorf("%s, %s: will_email_attendee is not %v", payment, what, want)
+			}
+		}
+		move := func(what string, hours int, call func(w http.ResponseWriter, r *http.Request), key, value string) {
+			t.Helper()
+			start := f.b.StartAt.Add(time.Duration(hours) * time.Hour).UTC().Format(time.RFC3339)
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"start_at":"`+start+`"}`))
+			req = req.WithContext(context.WithValue(req.Context(), ctxKeyUser, AuthUser{ID: "u-hana"}))
+			req.SetPathValue(key, value)
+			rec := httptest.NewRecorder()
+			call(rec, req)
+			var out bookingJSON
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", what, rec.Code, rec.Body)
+			}
+			check(what, out.WillEmailAttendee)
+		}
+		move("move by link", 1, f.h.RescheduleByToken, "token", token)
+		move("move", 2, f.h.RescheduleBooking, "id", f.b.ID)
+		_, out, err := f.h.mcpRescheduleBooking(t.Context(), nil, rescheduleBookingIn{BookingID: f.b.ID,
+			NewSlotStart: f.b.StartAt.Add(3 * time.Hour).UTC().Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("move by assistant", out.WillEmailAttendee)
 	}
 }

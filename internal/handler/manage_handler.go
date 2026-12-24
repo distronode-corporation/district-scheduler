@@ -283,7 +283,7 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := toBookingJSON(updated)
-	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), updated.ID, updated.HostID, reschedulePref)
+	out.WillEmailAttendee = h.willEmailAboutMove(r.Context(), updated)
 	h.writeJSON(w, http.StatusOK, out)
 
 	go h.rescheduleSideEffects(*updated, b.EventTypeID, previousStart, previousEnd) // #nosec G118 -- deliberately its own context.Background(); see rescheduleSideEffects' doc comment

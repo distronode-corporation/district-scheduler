@@ -543,7 +543,7 @@ func (h *Handler) mcpRescheduleBooking(ctx context.Context, _ *mcp.CallToolReque
 		}
 	}
 	out := toBookingJSON(updated)
-	out.WillEmailAttendee = h.willEmailAttendee(ctx, updated.ID, updated.HostID, reschedulePref)
+	out.WillEmailAttendee = h.willEmailAboutMove(ctx, updated)
 	out.EventTypeSlug = h.slugForEventTypeID(ctx, updated.EventTypeID)
 	go h.rescheduleSideEffects(*updated, b.EventTypeID, previousStart, previousEnd) // #nosec G118 -- deliberately its own context.Background(); see rescheduleSideEffects' doc comment
 	return nil, out, nil
