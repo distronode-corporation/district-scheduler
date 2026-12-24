@@ -413,7 +413,7 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := toBookingJSON(b)
-	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancelNoticePref)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref)
 	h.writeJSON(w, http.StatusOK, out)
 
 	// Same multi-host fan-out as the admin cancel path (Group bookings remove the

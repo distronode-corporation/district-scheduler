@@ -2,13 +2,17 @@ package handler_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/calnode/calnode/internal/booking"
+	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/stripe"
@@ -18,6 +22,21 @@ import (
 type discardMailer struct{}
 
 func (discardMailer) Send(context.Context, mailer.Message) error { return nil }
+
+// waitForNewLink waits until the move is finished; tok is a link from before it.
+func waitForNewLink(t *testing.T, database *db.DB, tok string) {
+	t.Helper()
+	svc := booking.New(database)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		_, err := svc.ValidateManageToken(t.Context(), tok)
+		if errors.Is(err, booking.ErrTokenNotFound) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the move has not replaced the link after 30 s (last answer: %v)", err)
+		}
+	}
+}
 
 // TestWillEmailAttendee: the answers to booking, moving and cancelling say whether the
 // booker gets an email, which the pages read before they say that one was sent.
@@ -51,6 +70,7 @@ func TestWillEmailAttendee(t *testing.T) {
 			if i == 0 {
 				tok := issueTestToken(t, database, id)
 				check("move by link", call(h.RescheduleByToken, http.MethodPost, "/manage/x/reschedule", "token", tok, start("30"), http.StatusOK))
+				waitForNewLink(t, database, tok)
 				tok = issueTestToken(t, database, id)
 				check("cancel by link", call(h.CancelByToken, http.MethodPost, "/manage/x/cancel", "token", tok, `{}`, http.StatusOK))
 				continue
