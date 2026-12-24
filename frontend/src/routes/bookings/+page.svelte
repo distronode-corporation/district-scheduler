@@ -645,7 +645,7 @@
 <ConfirmDialog
 	bind:open={confirmOpen}
 	title="Cancel this booking?"
-	description="The attendee will be notified and the slot will free up. This can't be undone."
+	description="The slot will free up, and this can't be undone. The attendee gets an email only if cancellation emails are on."
 	confirmText="Cancel booking"
 	cancelText="Keep booking"
 	destructive
