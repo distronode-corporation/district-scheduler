@@ -247,9 +247,9 @@ Fork-authored, not yet offered upstream.
   or with a refund job still queued in the document, the money can go back twice. Migration 00081
   adds the table. See docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
 - **`payment_status` has a new value, `returned_outside_stripe`**, for such a booking. The booking
-  API and the MCP tools answer with it. No webhook delivers it today, because the events that
-  carry `payment_status` are sent before the change can happen. Accept values you do not know in
-  this field, in webhook receivers too.
+  API and the MCP tools answer with it. No webhook is sent for the change; `booking.cancelled` can
+  carry it only when the return is recorded in the moment between the cancellation and its event.
+  Accept values you do not know in this field, in webhook receivers too.
 - **A payment Stripe has already refunded in full counts as refunded.** Refunding it in the
   Stripe dashboard first, or retrying after Stripe forgot the first request, used to end as
   a failed refund.

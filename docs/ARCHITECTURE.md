@@ -1040,10 +1040,11 @@ as the desired state:
   (`buildData`) at enqueue time, so each subscriber gets its own `data`. New webhooks
   default to all fields ticked (self-hoster unticks what they don't want); a
   delivery-log view (status/HTTP/attempts) is in the admin webhooks page.
-- **`payment_status` in a payload** is `pending`, `paid`, `refunded` or, for a payment returned
-  outside Stripe (docs/MULTI_TENANT.md), `returned_outside_stripe`. No event delivers that last
-  one today: `booking.created` and `booking.cancelled` carry the field, and both are sent before
-  that change can happen. A receiver should accept values it does not know.
+- **`payment_status` in a payload** is `pending`, `paid`, `refunding`, `refunded` or, for a payment
+  returned outside Stripe (docs/MULTI_TENANT.md), `returned_outside_stripe`. `booking.created` and
+  `booking.cancelled` carry the field, and no event is sent when it changes later. So the last value
+  is rare: `booking.cancelled` has it only when the return is recorded in the moment between the
+  cancellation and its event. A receiver should accept values it does not know.
 
 ---
 

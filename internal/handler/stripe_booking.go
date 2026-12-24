@@ -519,9 +519,9 @@ var errRefundBusy = errors.New("stripe: the refund's job is running")
 // recorded as returned another way: the booker may have the money twice, and only a person can
 // tell.
 func (h *Handler) warnReturnedTwice(ctx context.Context, tx *db.Tx, refundID string) error {
-	var bookingID string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM bookings WHERE stripe_refund_id = ? AND payment_status = ?`,
-		refundID, paymentReturnedOutside).Scan(&bookingID)
+	var bookingID, savedID string
+	err := tx.QueryRowContext(ctx, `SELECT id, stripe_refund_id FROM bookings WHERE stripe_refund_id = ? AND payment_status = ?`,
+		refundID, paymentReturnedOutside).Scan(&bookingID, &savedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -529,7 +529,7 @@ func (h *Handler) warnReturnedTwice(ctx context.Context, tx *db.Tx, refundID str
 		return err
 	}
 	h.logger.WarnContext(ctx, "stripe: a refund succeeded for a payment recorded as returned outside Stripe",
-		"booking_id", bookingID, "refund_id", refundID)
+		"booking_id", bookingID, "refund_id", savedID)
 	return nil
 }
 

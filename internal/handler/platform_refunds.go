@@ -253,7 +253,7 @@ func (h *Handler) lockOwedRefund(w http.ResponseWriter, r *http.Request, req int
 	}
 	defer func() {
 		if tx == nil {
-			locked.Rollback() //nolint:errcheck
+			_ = locked.Rollback()
 		}
 	}()
 

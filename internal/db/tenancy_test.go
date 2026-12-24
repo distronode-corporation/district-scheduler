@@ -353,8 +353,8 @@ func TestPostgres_appRoleCannotUseThePlatformTables(t *testing.T) {
 		`UPDATE refunds_returned_outside SET actor = 'other'`, `DELETE FROM refunds_returned_outside`,
 	} {
 		if res, err := tenant.ExecContext(ctx, query); err == nil {
-			if changed, _ := res.RowsAffected(); changed != 0 {
-				t.Errorf("%s changed %d rows; want 0", query, changed)
+			if changed, err := res.RowsAffected(); err != nil || changed != 0 {
+				t.Errorf("%s changed %d rows, error %v; want 0 and none", query, changed, err)
 			}
 		}
 	}

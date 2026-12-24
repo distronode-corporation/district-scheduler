@@ -479,7 +479,8 @@ attendee does not touch it; the payment intent id can lead to the payer for some
 that Stripe account. It is not in the export, and no route reads it: it is there for whoever has
 the platform role's access to the database. If Stripe reports later that a refund of this payment
 did succeed, the server logs a warning with the booking and refund ids and changes nothing. It can
-do so only for a refund this server made and whose id it saved: no warning proves nothing.
+do so only for a refund this server made and whose id it saved, and only while the booking is there,
+not after its workspace is deleted: no warning proves nothing. After a delete, look in Stripe.
 
 **A payment has one record.** Export the workspace again after recording, and never import a
 document made before the record: the money can then go back twice (see Import below).
