@@ -122,6 +122,48 @@ func TestTransferOwnership_swapsOwner(t *testing.T) {
 	}
 }
 
+// An archived member cannot sign in, so ownership must not move to one (#126).
+func TestTransferOwnership_refusesAnArchivedTarget(t *testing.T) {
+	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
+	database.Exec(`INSERT INTO users (id,email,name,iana_timezone,is_admin,archived_at) VALUES ('u2','gone@example.com','Gone','UTC',0,'2026-01-01T00:00:00Z')`)
+
+	req := authReq(http.MethodPost, "/v1/users/u2/transfer-ownership", "", ownerKey)
+	req.SetPathValue("id", "u2")
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.TransferOwnership)(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("got %d; want 409 — %s", rec.Code, rec.Body.String())
+	}
+
+	var isOwner, isAdmin int
+	database.QueryRow(`SELECT is_owner, is_admin FROM users WHERE id=?`, ownerID).Scan(&isOwner, &isAdmin)
+	if isOwner != 1 || isAdmin != 1 {
+		t.Errorf("caller is_owner=%d is_admin=%d; want 1/1 after a refused transfer", isOwner, isAdmin)
+	}
+	var archivedAt string
+	database.QueryRow(`SELECT is_owner, is_admin, COALESCE(archived_at,'') FROM users WHERE id='u2'`).Scan(&isOwner, &isAdmin, &archivedAt)
+	if isOwner != 0 || isAdmin != 0 || archivedAt != "2026-01-01T00:00:00Z" {
+		t.Errorf("target is_owner=%d is_admin=%d archived_at=%q; want it unchanged", isOwner, isAdmin, archivedAt)
+	}
+}
+
+func TestTransferOwnership_unknownTargetIsNotFound(t *testing.T) {
+	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
+
+	req := authReq(http.MethodPost, "/v1/users/nobody/transfer-ownership", "", ownerKey)
+	req.SetPathValue("id", "nobody")
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.TransferOwnership)(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("got %d; want 404", rec.Code)
+	}
+	var isOwner int
+	database.QueryRow(`SELECT is_owner FROM users WHERE id=?`, ownerID).Scan(&isOwner)
+	if isOwner != 1 {
+		t.Error("the caller lost ownership to an unknown user")
+	}
+}
+
 func TestTransferOwnership_requiresOwner(t *testing.T) {
 	h, database, _, _ := setupWorkspaceWithDB(t)
 	adminKey := "admin-xfer-key"
