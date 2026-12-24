@@ -1048,7 +1048,7 @@ as the desired state:
   would deliver it twice for one reminder. Conversely an *enqueue* failure does **not** fail the
   job: the email has already gone and a retry would send a second one, so it is logged and
   dropped. `sendReminder`'s early returns (booking deleted, no longer confirmed, host has
-  reminder emails off) are all "no reminder happened", so none of them fires it either.
+  reminder emails off, meeting already started) are all "no reminder happened", so none of them fires it either.
   ⚠️ The event needs the **booking's** `host_id`, not the event type's owner — a rotation or a
   reassignment moves it, and `Enqueue` selects a subscriber's webhooks by that id.
 - **Per-webhook payload fields:** each webhook chooses which fields land in the `data`
