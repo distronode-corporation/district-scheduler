@@ -186,6 +186,21 @@ func TestArchiveUser_keepsWhoArchivedAMemberMeanwhile(t *testing.T) {
 	}
 }
 
+// Only the owner archives an admin, also when the member became one meanwhile.
+func TestArchiveUser_doesNotArchiveAMemberMadeAdminMeanwhile(t *testing.T) {
+	rec, database, _ := archiveRace(t, func(string) []string {
+		return []string{`UPDATE users SET is_admin = 1 WHERE id = 'u3'`}
+	})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status %d; want 409 for a member made admin meanwhile", rec.Code)
+	}
+	var archived int
+	scanRow(t, database.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u3' AND archived_at IS NOT NULL`), &archived)
+	if archived != 0 {
+		t.Error("an admin who is not the owner archived another admin")
+	}
+}
+
 // archiveRace has the admin u2 archive the member u3 while competing commits underneath.
 func archiveRace(t *testing.T, competing func(ownerID string) []string) (*httptest.ResponseRecorder, *db.DB, string) {
 	t.Helper()
