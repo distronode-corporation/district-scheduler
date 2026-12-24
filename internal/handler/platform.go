@@ -628,6 +628,8 @@ func (h *Handler) PatchWorkspace(w http.ResponseWriter, r *http.Request) {
 // ⛔ Refused with 409 unfinished_refunds while a cancelled booking is still owed its
 // money: the cascade would take the booking, its payment intent and the job that retries
 // the refund, and nothing would be left to say who is owed what. See platform_refunds.go.
+// Refused with 409 open_checkouts too while a booker may still be paying: that payment would
+// find no booking. See platform_checkouts.go.
 func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !h.platformAuthorized(w, r) {
 		return
@@ -680,6 +682,18 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		h.logger.WarnContext(r.Context(), "platform: workspace delete refused: unfinished refunds",
 			"workspace_id", id, "refunds", owed)
 		h.writeUnfinishedRefunds(w, owed, refunds)
+		return
+	}
+	open, retryAt, err := openCheckouts(r.Context(), tx, id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "platform: delete workspace: open checkouts", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if open > 0 {
+		h.logger.WarnContext(r.Context(), "platform: workspace delete refused: open checkouts",
+			"workspace_id", id, "checkouts", open, "retry_at", retryAt)
+		h.writeOpenCheckouts(w, open, retryAt)
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `DELETE FROM workspaces WHERE id = ?`, id); err != nil {
@@ -736,8 +750,15 @@ func (h *Handler) workspaceRecordingKeys(w http.ResponseWriter, r *http.Request,
 
 // readPlatformWorkspace reads one workspace row for the API's responses.
 func (h *Handler) readPlatformWorkspace(ctx context.Context, id string) (map[string]any, error) {
+	return readWorkspaceRow(ctx, h.db, id)
+}
+
+// readWorkspaceRow is readPlatformWorkspace on the handle or in a transaction.
+func readWorkspaceRow(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *db.Row
+}, id string) (map[string]any, error) {
 	var wsID, slug, publicHost, region, status, createdAt, updatedAt string
-	if err := h.db.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT id, slug, public_host, region, status, created_at, updated_at
 		FROM workspaces WHERE id = ?`, id).
 		Scan(&wsID, &slug, &publicHost, &region, &status, &createdAt, &updatedAt); err != nil {

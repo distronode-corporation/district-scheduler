@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -113,11 +114,6 @@ func (h *Handler) ExportWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 
-	ws, err := h.readPlatformWorkspace(r.Context(), id)
-	if err != nil {
-		h.writeError(w, http.StatusNotFound, "workspace not found")
-		return
-	}
 	if err := exportCoversEveryTenantTable(); err != nil {
 		h.logger.ErrorContext(r.Context(), "platform: export table list is stale", "error", err)
 		h.writeError(w, http.StatusInternalServerError, err.Error())
@@ -131,6 +127,20 @@ func (h *Handler) ExportWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := h.beginExport(r.Context())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "platform: export begin tx", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	ws, err := readWorkspaceRow(r.Context(), tx, id)
+	if err != nil {
+		h.writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+
 	out := workspaceExport{
 		FormatVersion:  1,
 		ExportedAt:     time.Now().UTC().Format(time.RFC3339Nano),
@@ -139,7 +149,7 @@ func (h *Handler) ExportWorkspace(w http.ResponseWriter, r *http.Request) {
 		RowCounts:      map[string]int{},
 	}
 	for _, table := range exportTableOrder {
-		rows, err := h.exportTable(r.Context(), table, id)
+		rows, err := exportTable(r.Context(), tx, table, id)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "platform: export table", "table", table, "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -148,9 +158,21 @@ func (h *Handler) ExportWorkspace(w http.ResponseWriter, r *http.Request) {
 		out.Tables = append(out.Tables, exportedTable{Table: table, Rows: rows})
 		out.RowCounts[table] = len(rows)
 	}
+	// Ends the snapshot before the document goes to a client that may read it slowly.
+	tx.Rollback() // #nosec G104 -- a read-only transaction has nothing to lose
 
 	h.logger.InfoContext(r.Context(), "platform: workspace exported", "workspace_id", id)
 	h.writeJSON(w, http.StatusOK, out)
+}
+
+// beginExport opens the transaction an export reads everything in. It sees one moment of the
+// database: a write that commits while the export runs is in none of the tables. Table by
+// table, a payment could be missing while the job that refunds it was there.
+//
+// REPEATABLE READ by name for PostgreSQL, whose default takes a new snapshot for each
+// statement. SQLite's transactions are always like this, and its driver ignores the level.
+func (h *Handler) beginExport(ctx context.Context) (*db.Tx, error) {
+	return h.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }
 
 // exportTable reads one table's rows for a workspace, generically.
@@ -159,10 +181,10 @@ func (h *Handler) ExportWorkspace(w http.ResponseWriter, r *http.Request) {
 // adds a column would silently stop exporting it otherwise, and the failure would only
 // show up as data missing after an import. ORDER BY 1 makes two exports of the same
 // workspace byte-identical, which is what the round-trip test compares.
-func (h *Handler) exportTable(ctx context.Context, table, workspaceID string) ([]map[string]any, error) {
+func exportTable(ctx context.Context, tx *db.Tx, table, workspaceID string) ([]map[string]any, error) {
 	// table comes from exportTableOrder, a package-level literal checked against
 	// db.TenantTables — never from the request.
-	rows, err := h.db.QueryContext(ctx,
+	rows, err := tx.QueryContext(ctx,
 		`SELECT * FROM `+table+` WHERE workspace_id = ? ORDER BY 1`, workspaceID) // #nosec G202
 	if err != nil {
 		return nil, fmt.Errorf("select %s: %w", table, err)

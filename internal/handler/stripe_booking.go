@@ -40,10 +40,15 @@ func (h *Handler) startBookingCheckout(ctx context.Context, sc *stripe.Client, b
 	if err != nil {
 		return "", err
 	}
-	if _, err := h.db.ExecContext(ctx,
+	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'pending', stripe_session_id = ? WHERE id = ?`,
-		sess.ID, bookingID); err != nil {
+		sess.ID, bookingID)
+	if err != nil {
 		return "", err
+	}
+	// The workspace can be deleted during the call to Stripe. Without the link nobody pays.
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return "", errors.Join(errors.New("stripe: the booking was deleted before its checkout was saved"), err)
 	}
 	return sess.URL, nil
 }

@@ -402,7 +402,7 @@ attempt leaves nothing behind.
 |---|---|
 | `GET /v1/platform/workspaces/{id}` | the row: `id, slug, public_host, region, status, created_at, updated_at` |
 | `PATCH …/{id}` | `public_host`, `status` (`active`\|`suspended`), `slug`. Nothing else: the id is referenced by every tenant row and the region is where the data physically is |
-| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, see below. **409** `workspace_busy` when a booking is being changed at that moment: nothing was deleted, send it again |
+| `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, and **409** `open_checkouts` while a booking can still be paid for, see below. **409** `workspace_busy` when a booking is being changed at that moment: nothing was deleted, send it again |
 | `POST …/{id}/refunds/{bookingId}/retry` | queue a refund again that will not finish by itself, see below |
 | `POST …/{id}/refunds/{bookingId}/returned` | record that an unfinished refund's money went back without Stripe, see below |
 | `POST …/{id}/export` | one JSON document, tables in replay order |
@@ -498,12 +498,37 @@ Both answer **404** for a booking that is not in that workspace, **409**
 `{"error": "no_unfinished_refund", "message": "…"}` when nothing is owed, and **409**
 `{"error": "refund_in_progress", "message": "…"}` while an attempt is queued or running.
 
-Two things do **not** block the delete. A booking that is paid and not cancelled is not owed
-back: cancel the ones that will not take place first, which refunds them. A checkout nobody
-has paid yet holds no money, but it can still be paid for up to 31 minutes after it was
-opened, and a payment that lands after the workspace is gone has no booking to be recorded on
-and has to be refunded in Stripe. To avoid that, deactivate the paid event types an hour
-before the delete.
+A booking that is paid and not cancelled does **not** block the delete, because it is not owed
+back: cancel the ones that will not take place first, which refunds them.
+
+### Open checkouts
+
+A booker can pay for up to 31 minutes after the checkout opened, also when the booking was
+cancelled meanwhile, and a payment that arrives after the workspace is gone has no booking to
+be recorded on. With no refund unfinished, `DELETE …/{id}` therefore answers **409** while a
+booking that waits for its payment is less than 45 minutes old (the checkout, and time for
+Stripe's webhook):
+
+```json
+{
+  "error": "open_checkouts",
+  "message": "This workspace has 1 booking that can still be paid for. Nothing was deleted. Try again after 2026-09-24T10:45:01Z.",
+  "count": 1,
+  "retry_at": "2026-09-24T10:45:01Z"
+}
+```
+
+`retry_at` is when the newest of them is over. A new paid booking moves it, so suspend the
+workspace (`PATCH …/{id}` with `{"status": "suspended"}`) or deactivate its paid event types
+first. A booking paid meanwhile is an ordinary paid booking: cancel it if it will not take
+place.
+
+⚠️ The 45 minutes allow for a webhook that is a few minutes late, not for one Stripe could not
+deliver. After an outage, or with failed deliveries in the Stripe dashboard, resend those first:
+a payment whose event arrives after the delete has to be refunded in Stripe.
+
+A delete also ends the retries of a Zoom meeting that could not be deleted yet (`zoom.delete`
+jobs). It is not refused for that; such a meeting has to be deleted in Zoom.
 
 ### The member API
 
@@ -675,10 +700,30 @@ workspace would be a way to write into any other.
 second workspace while the first still holds its rows collides on the primary key. The supported
 sequence is export → delete → import, normally into another instance.
 
-⚠️ **Export again if a refund was settled after the export**, or recorded as returned outside
-Stripe. The delete can be refused until then (above). The first document still says that refund is
-owed, and the import would restore it so: take a fresh export once the refund is finished or
-recorded, then delete.
+The export reads every table from **one snapshot**: a change that commits while it runs is in none
+of them, so a payment and the job that refunds it are both there or both missing.
+
+⛔ **Stop the writes before the export.** What is saved after the snapshot is not in the document,
+and the delete then removes it. To move a workspace:
+
+1. **Suspend it** with `PATCH …/{id}` and `{"status": "suspended"}`. Its public pages, manage links
+   and admin app answer 503, so nobody can book, cancel or change anything. Stripe's webhook and
+   the queued jobs of that workspace still run, on purpose: a payment is still recorded, and a
+   refund still goes through.
+2. **Wait 45 minutes**, until every checkout that was open is over (above).
+3. **Export, and check the document before you delete.** A `stripe.refund` or `zoom.delete` job
+   that is `pending` or `running`, or a booking still at `refunding`, can finish between the
+   export and the delete, which then goes through while the document says it has not. Wait until
+   it is done, then export again. A `zoom.delete` job that `failed` can leave its meeting at Zoom:
+   check there, and delete it by hand if it still exists, because nothing will after the move.
+4. **Delete at once.** Reminders and webhooks sent since the export are still queued in the
+   document, and are sent again after the import.
+5. **Import** into the new instance. A new workspace is `active`; the document does not change that.
+
+⚠️ **Export again if the delete was refused** (`unfinished_refunds` or `open_checkouts`), once what
+blocked it is over, or if a refund was recorded as returned outside Stripe after the export. The
+first document still has the refund as owed, or the payment as missing, and the import would restore
+it so.
 
 ⛔ **Never import a document made before a payment was recorded as returned outside Stripe.** The
 record is not in any export, and it stops a second refund only on the instance that holds it and

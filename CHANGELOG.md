@@ -127,11 +127,40 @@ Fork-authored.
 - **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
   other places the last hour of the day before was counted to the wrong day once a year: it
   could be missing from its own day, or be offered although it was booked.
+- **A weekly rule with a time that cannot be read is refused.** `POST
+  /v1/availability-rules` stored any text as a time, and one rule ending at `24:00` made
+  every booking page of that host answer 500. Creating a rule now makes the same checks as
+  changing one: both times are `HH:MM`, so `9:00` has to be `09:00`, and the end is after the
+  start. An `event_type_id` that matches no event type answers 400 instead of 500. A rule
+  stored before this that cannot be read opens no hours and is named in the log ([#129]).
+- **A CalDAV event blocks its whole length in three more cases.** An event that gives its
+  length before its start was read as having no length, or as one day if it was all-day.
+  The pause between two alerts of a repeating reminder was taken for the length of the
+  event. And a start or end inside the hour that the change to summer time skips, or that the
+  change back repeats, could be read an hour off ([#158]).
 
 [#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
 [#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
+[#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
 [#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
 [#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
+[#158]: https://github.com/distronode-corporation/district-scheduler/issues/158
+
+### Event types and team pages
+
+Fork-authored.
+
+- **A team's public page lists the event types its members host.** It listed only event
+  types carrying the team's id, which only the demo data and a copy of such an event type
+  have, so the page showed the members and nothing to book. The id no longer counts. Only
+  public, active event types appear, and an archived member does not count ([#131]).
+- **A paid event type can still be edited after Stripe is disconnected.** The editor sends
+  the price with every save, and any price was refused without Stripe, so such an event
+  type could not be renamed or even switched off. Only a changed price is refused now
+  ([#127]).
+
+[#127]: https://github.com/distronode-corporation/district-scheduler/issues/127
+[#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
 
 ### CalDAV event text
 
@@ -263,6 +292,29 @@ Fork-authored, not yet offered upstream.
   endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
   Refunds recorded before this version are not looked at again (#154).
 
+### Zoom meetings and workspace moves
+
+Fork-authored, not yet offered upstream.
+
+- **Deleting the Zoom meeting of a cancelled booking is retried.** It was one call, so when
+  Zoom refused it, or the process stopped before it, the meeting stayed on the host's
+  account and its link kept working. Cancelling now queues a `zoom.delete` worker job in the
+  same transaction. It makes up to ten attempts over about 45 minutes, then ends as
+  failed with the last error, also when Zoom was switched off or the host disconnected it.
+  A meeting that Zoom makes while its booking is being cancelled is deleted too. An older
+  version does not know the job and fails it, which leaves the meeting as before (#152).
+- **Zoom settings that could not be read are read again.** A database error at that moment
+  used to turn Zoom off until a restart.
+- **A workspace is not deleted while a booker can still pay.** A payment that completed after
+  the delete found no booking, so nothing recorded that a refund was owed.
+  `DELETE /v1/platform/workspaces/{id}` now answers 409 `open_checkouts` with `retry_at` while
+  a booking that waits for its payment is less than 45 minutes old, and a booking deleted
+  while its checkout page is being made gives no link to pay (#155).
+- **A workspace export is one snapshot.** Each table was read on its own, so a change saved
+  while the export ran could be in one table and not in another, such as a refund job without
+  its payment. docs/MULTI_TENANT.md, "Export, import, erasure", now says when to stop writes
+  before a move (#151).
+
 ### Admin app on SvelteKit 3
 
 - **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
@@ -283,6 +335,17 @@ Fork-authored, not yet offered upstream.
   development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
+
+### Stored email settings
+
+Fork-authored, not yet offered upstream.
+
+- **A stored Resend API key that cannot be read no longer gets SMTP settings saved beside
+  it.** When a single-tenant instance could not read the key at startup (for example after
+  the encryption key changed), it used the `EMAIL_SMTP_*` settings, as it should, but also
+  stored them. Now they serve that run only, and the stored email settings stay as they
+  were. `DEPLOY.md` described the order of stored and environment settings the wrong way
+  round and is corrected.
 
 ### Setup
 

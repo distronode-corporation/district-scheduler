@@ -142,6 +142,10 @@ func TestDirectories_displayOrder(t *testing.T) {
 	mustExec(t, database, `UPDATE event_types SET is_public = 0 WHERE slug = 'hidden'`)
 	mustExec(t, database, `UPDATE event_types SET is_active = 0 WHERE slug = 'inactive'`)
 	mustExec(t, database, `UPDATE event_types SET user_id = 'other-owner', team_id = NULL WHERE slug = 'unrelated'`)
+	// The team page lists what the team's members host, so the owner is a member and hosts
+	// every event type here but the unrelated one. b-beta has its host row already.
+	mustExec(t, database, `INSERT INTO team_members (id,team_id,user_id) VALUES ('order-member','order-team',?)`, ownerID)
+	mustExec(t, database, `INSERT INTO event_type_hosts (id,event_type_id,user_id,role) SELECT 'host-' || id, id, ?, 'required' FROM event_types WHERE slug NOT IN ('b-beta','unrelated')`, ownerID)
 	checkPages := func(want []string) {
 		t.Helper()
 		for _, page := range []string{"person", "team"} {

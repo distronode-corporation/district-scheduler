@@ -313,3 +313,65 @@ func TestPatchEventType_repeatedNegativeBufferIsNotWrittenBack(t *testing.T) {
 			et["name"], et["buffer_before_minutes"], et["buffer_after_minutes"])
 	}
 }
+
+// The editor submits the price on every save. An event type priced while Stripe was
+// connected must stay editable after it is disconnected; only a new price is refused.
+func TestPatchEventType_storedPriceIsSaveableWithoutStripe(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	slug := "priced-" + uid.New()[:8]
+	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Priced","duration_minutes":30}`)
+	if _, err := database.Exec(`UPDATE event_types SET price_cents = 5000, currency = 'cad' WHERE slug = ?`, slug); err != nil {
+		t.Fatal(err)
+	}
+
+	stored := func() (name string, price, active int) {
+		t.Helper()
+		if err := database.QueryRow(`SELECT name, price_cents, is_active FROM event_types WHERE slug = ?`, slug).
+			Scan(&name, &price, &active); err != nil {
+			t.Fatal(err)
+		}
+		return name, price, active
+	}
+
+	code, out := patchET(t, h, apiKey, slug, `{"name":"Renamed","is_active":false,"price_cents":5000,"currency":"cad"}`)
+	if code != http.StatusOK {
+		t.Fatalf("saving with the stored price: status = %d; want 200 - %v", code, out)
+	}
+	if name, price, active := stored(); name != "Renamed" || price != 5000 || active != 0 {
+		t.Errorf("stored name, price, active = %q, %d, %d; want Renamed, 5000, 0", name, price, active)
+	}
+
+	for _, price := range []string{"6000", "4000"} {
+		code, out = patchET(t, h, apiKey, slug, `{"name":"Not saved","price_cents":`+price+`}`)
+		if code != http.StatusBadRequest {
+			t.Errorf("price %s: status = %d; want 400 - %v", price, code, out)
+		}
+	}
+	if name, price, _ := stored(); name != "Renamed" || price != 5000 {
+		t.Errorf("a refused save wrote name %q, price %d", name, price)
+	}
+
+	// The stored price is not written back either: read a moment earlier, it could undo a
+	// change made in between.
+	if database.Dialect() == db.DialectSQLite {
+		if _, err := database.Exec(`CREATE TRIGGER price_written BEFORE UPDATE OF price_cents ON event_types
+			BEGIN SELECT RAISE(ABORT, 'price written'); END`); err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{`{"name":"Again","price_cents":5000}`, `{"price_cents":5000}`} {
+			if code, out = patchET(t, h, apiKey, slug, body); code != http.StatusOK {
+				t.Errorf("%s wrote the unchanged price: status = %d - %v", body, code, out)
+			}
+		}
+		if _, err := database.Exec(`DROP TRIGGER price_written`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, out = patchET(t, h, apiKey, slug, `{"price_cents":0}`); code != http.StatusOK {
+		t.Errorf("making it free: status = %d; want 200 - %v", code, out)
+	}
+	if code, _ = patchET(t, h, apiKey, slug, `{"price_cents":5000}`); code != http.StatusBadRequest {
+		t.Errorf("pricing it again without Stripe: status = %d; want 400", code)
+	}
+}

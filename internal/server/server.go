@@ -196,6 +196,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
 		// Refund retries for cancelled paid bookings (they need the Stripe client).
 		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
+		// Retries of deleting a cancelled booking's Zoom meeting (they need the Zoom client).
+		wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")
@@ -284,7 +286,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	// auto-mint meeting links. DB settings take priority over env vars.
 	zoomClientID := cfg.ZoomClientID
 	zoomClientSecret := cfg.ZoomClientSecret
-	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(db, encKey) }); dbZoomErr != nil {
+	if dbZoom, dbZoomErr := loadIfSingleTenant(primeFromDB, func() (*handler.ZoomOAuthConfig, error) { return handler.LoadZoomSettingsFromDB(ctx, db, encKey) }); dbZoomErr != nil {
 		logger.Warn("zoom settings: could not load from database", "error", dbZoomErr)
 	} else if dbZoom != nil {
 		zoomClientID = dbZoom.ClientID
@@ -887,8 +889,9 @@ func newMCPStreamableHandler(getServer func(*http.Request) *mcp.Server) http.Han
 }
 
 // seedSMTPToDB writes env-var SMTP settings into the DB on first boot so they
-// appear in the UI. Uses WHERE smtp_host = ” to avoid a check-then-act race
-// and to never overwrite settings the user has already saved via the UI.
+// appear in the UI. The WHERE clause avoids a check-then-act race and never overwrites
+// settings the user has already saved: an SMTP host, or a Resend API key alone, also
+// when the key could not be read at this start.
 func seedSMTPToDB(db *db.DB, cfg *config.Config, encKey [32]byte, logger *slog.Logger) {
 	var passEnc string
 	if cfg.SMTPPass != "" {
@@ -912,7 +915,7 @@ func seedSMTPToDB(db *db.DB, cfg *config.Config, encKey [32]byte, logger *slog.L
 		  smtp_tls = ?, smtp_starttls = ?,
 		  email_from = ?, email_from_name = ?,
 		  updated_at = ?
-		WHERE id = 1 AND smtp_host = ''`,
+		WHERE id = 1 AND smtp_host = '' AND resend_api_key_enc = ''`,
 		cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, passEnc,
 		boolToInt(cfg.SMTPTLS), boolToInt(cfg.SMTPStartTLS),
 		cfg.EmailFrom, cfg.EmailFromName, dbtime.Now())

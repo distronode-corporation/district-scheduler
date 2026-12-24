@@ -30,7 +30,7 @@ func (h *Handler) RescheduleBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "start_at must be RFC3339 (e.g. 2026-06-15T09:00:00Z)")
 		return
 	}
-	if newStart.Before(time.Now()) {
+	if newStart.Before(bookingNow()) {
 		h.writeError(w, http.StatusBadRequest, "start_at cannot be in the past")
 		return
 	}

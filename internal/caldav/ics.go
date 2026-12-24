@@ -24,6 +24,12 @@ func parseVEvents(data string, loc *time.Location) []icsEvent {
 	var out []icsEvent
 	var cur *icsEvent
 	var startDate bool
+	// DURATION counts from DTSTART, which may come after it, so it is kept until the end.
+	var days int
+	var exact time.Duration
+	var hasDuration bool
+	// A component inside the event, such as a VALARM, has properties of its own.
+	var nested int
 	for _, ln := range lines {
 		name, params, value := splitLine(ln)
 		upper := strings.ToUpper(name)
@@ -31,23 +37,35 @@ func parseVEvents(data string, loc *time.Location) []icsEvent {
 		case "BEGIN":
 			if strings.EqualFold(value, "VEVENT") {
 				cur = &icsEvent{}
-				startDate = false
+				startDate, hasDuration, nested = false, false, 0
+			} else if cur != nil {
+				nested++
 			}
 		case "END":
 			if strings.EqualFold(value, "VEVENT") && cur != nil {
-				// Default end if none was given: all-day → the next midnight, timed → same as start.
 				if cur.end.IsZero() && !cur.start.IsZero() {
-					if startDate {
+					switch {
+					case hasDuration && startDate:
+						// Calendar days in the event's own zone, which are not all 24 hours
+						// long (DST), and then the exact part.
+						cur.end = addDays(cur.start, days).Add(exact)
+					case hasDuration:
+						y, m, d := cur.start.Date()
+						hour, min, sec := cur.start.Clock()
+						cur.end = localTime(y, m, d+days, hour, min, sec, cur.start.Location()).Add(exact)
+					case startDate: // no end given: all-day → the next midnight
 						cur.end = addDays(cur.start, 1)
-					} else {
+					default: // no end given: timed → same as start
 						cur.end = cur.start
 					}
 				}
 				out = append(out, *cur)
 				cur = nil
+			} else if nested > 0 {
+				nested--
 			}
 		default:
-			if cur == nil {
+			if cur == nil || nested > 0 {
 				continue
 			}
 			switch upper {
@@ -61,14 +79,8 @@ func parseVEvents(data string, loc *time.Location) []icsEvent {
 					cur.end = t
 				}
 			case "DURATION":
-				if days, exact, ok := parseICSDuration(value); ok && !cur.start.IsZero() {
-					// Calendar days in the event's own zone, which are not all 24 hours
-					// long (DST), and then the exact part.
-					if startDate {
-						cur.end = addDays(cur.start, days).Add(exact)
-					} else {
-						cur.end = cur.start.AddDate(0, 0, days).Add(exact)
-					}
+				if d, e, ok := parseICSDuration(value); ok {
+					days, exact, hasDuration = d, e, true
 				}
 			case "TRANSP":
 				cur.transparent = strings.EqualFold(strings.TrimSpace(value), "TRANSPARENT")
@@ -84,6 +96,29 @@ func parseVEvents(data string, loc *time.Location) []icsEvent {
 func addDays(date time.Time, n int) time.Time {
 	y, m, d := date.Date()
 	return slots.StartOfDay(y, m, d+n, date.Location())
+}
+
+// localTime is time.Date, except for a clock time that a DST change skips or repeats, where
+// time.Date picks either answer. RFC 5545 section 3.3.5 reads a skipped one with the UTC
+// offset from before the gap, so 02:30 on the day New York skips 02:00 to 03:00 is 03:30, and
+// takes the first of the two when the clock time occurs twice.
+func localTime(year int, month time.Month, day, hour, min, sec int, loc *time.Location) time.Time {
+	t := time.Date(year, month, day, hour, min, sec, 0, loc)
+	wall := time.Date(year, month, day, hour, min, sec, 0, time.UTC)
+	_, offset := t.Zone()
+	// A result that shows an earlier clock time than asked for lies before the gap, so its
+	// offset is the one to use.
+	if before := wall.Add(-time.Duration(offset) * time.Second); before.After(t) {
+		return before.In(loc)
+	}
+	// Read with the offset from before the last change, a repeated clock time lies before it.
+	if change, _ := t.ZoneBounds(); !change.IsZero() {
+		_, offset := change.Add(-time.Second).Zone()
+		if first := wall.Add(-time.Duration(offset) * time.Second); first.Before(change) {
+			return first.In(loc)
+		}
+	}
+	return t
 }
 
 // unfold joins RFC 5545 folded lines (a continuation line starts with a space or tab) and
@@ -150,11 +185,11 @@ func parseICSTime(params map[string]string, value string, loc *time.Location) (t
 			loc = l
 		}
 	}
-	t, err := time.ParseInLocation("20060102T150405", value, loc)
+	t, err := time.Parse("20060102T150405", value)
 	if err != nil {
 		return time.Time{}, false, false
 	}
-	return t, false, true
+	return localTime(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), loc), false, true
 }
 
 // parseICSDuration parses an RFC 5545 duration like "PT1H30M", "P1D", "-PT15M". Weeks and
