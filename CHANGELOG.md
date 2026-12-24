@@ -239,27 +239,6 @@ Fork-authored, not yet offered upstream.
   endpoint's events** (DEPLOY.md section 12). Migration 00080 adds two columns and an index.
   Refunds recorded before this version are not looked at again (#154).
 
-### Admin app on SvelteKit 3
-
-- **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
-  Svelte 5.59 and TypeScript 6). It clears GHSA-3r8g-jcqq-3p5j and GHSA-6cf5-gc4q-fm3x,
-  which are in SvelteKit's server runtime for remote functions; the admin app is a
-  static single-page app and never ran that code, but the version is no longer flagged.
-- What moved: the configuration from `frontend/svelte.config.js` into the `sveltekit()`
-  plugin in `frontend/vite.config.ts` (the commit-based version name comes with it, and
-  SvelteKit 3's new hourly version polling is turned off, as before); `$lib` imports
-  became `#lib` subpath imports declared in `frontend/package.json`; `$app/stores`
-  became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
-  checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
-- Renaming an event type's slug and then saving again now addresses the new slug: the
-  page reads its slug from the route's typed `params`, which follow the rename, and
-  reloads the event type, so its booking link and embed snippet are the new ones.
-- Building the admin app now needs Node 22.17 or newer.
-- **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
-  development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
-  locally and in the image's build stage, and serves it only on a developer's machine,
-  where `pnpm dev` listens on localhost. The published image does not contain Vite.
-
 ### Zoom meetings and workspace moves
 
 Fork-authored, not yet offered upstream.
@@ -282,6 +261,27 @@ Fork-authored, not yet offered upstream.
   while the export ran could be in one table and not in another, such as a refund job without
   its payment. docs/MULTI_TENANT.md, "Export, import, erasure", now says when to stop writes
   before a move (#151).
+
+### Admin app on SvelteKit 3
+
+- **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
+  Svelte 5.59 and TypeScript 6). It clears GHSA-3r8g-jcqq-3p5j and GHSA-6cf5-gc4q-fm3x,
+  which are in SvelteKit's server runtime for remote functions; the admin app is a
+  static single-page app and never ran that code, but the version is no longer flagged.
+- What moved: the configuration from `frontend/svelte.config.js` into the `sveltekit()`
+  plugin in `frontend/vite.config.ts` (the commit-based version name comes with it, and
+  SvelteKit 3's new hourly version polling is turned off, as before); `$lib` imports
+  became `#lib` subpath imports declared in `frontend/package.json`; `$app/stores`
+  became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
+  checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
+- Renaming an event type's slug and then saving again now addresses the new slug: the
+  page reads its slug from the route's typed `params`, which follow the rename, and
+  reloads the event type, so its booking link and embed snippet are the new ones.
+- Building the admin app now needs Node 22.17 or newer.
+- **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
+  development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
+  locally and in the image's build stage, and serves it only on a developer's machine,
+  where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
 ### Setup
 
