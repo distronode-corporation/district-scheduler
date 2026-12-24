@@ -43,7 +43,14 @@ func newRefundTestSetup(t *testing.T) (*Handler, *db.DB, string) {
 
 func refundTestClient(t *testing.T, h *Handler, handler func(w http.ResponseWriter, r *http.Request)) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(handler))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reading a refund that was made. handler gets the requests that make or list them.
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/refunds/"); ok && r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"id":"` + id + `","status":"succeeded"}`))
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	sc, err := stripe.New("sk_test_x", "", "")
 	if err != nil {
@@ -65,7 +72,7 @@ func TestRefundBookingPayment_claimsOnce(t *testing.T) {
 		calls.Add(1)
 		idemKey = r.Header.Get("Idempotency-Key")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 
 	ctx := context.Background()
@@ -145,7 +152,7 @@ func TestRefundBookingPayment_failureIsRetriedByTheJob(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	ctx := context.Background()
 	h.refundBookingPayment(ctx, "b-pay")
@@ -194,7 +201,7 @@ func TestRefundBookingPayment_queuesBeforeCallingStripe(t *testing.T) {
 		_ = database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund'`).Scan(&n)
 		queuedAtCall.Store(n)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	h.refundBookingPayment(context.Background(), "b-pay")
 	if queuedAtCall.Load() != 1 {
@@ -230,7 +237,7 @@ func TestJobStripeRefund_refusesWhatItMayNotRefund(t *testing.T) {
 			refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"id":"re_test"}`))
+				_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 			})
 			if err := h.JobStripeRefund(context.Background(), "", tc.payload); err != nil {
 				t.Fatalf("JobStripeRefund: %v; want nil (nothing to retry)", err)
@@ -257,7 +264,7 @@ func TestJobStripeRefund_finishesAStuckClaim(t *testing.T) {
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
 		key = r.Header.Get("Idempotency-Key")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err != nil {
 		t.Fatalf("JobStripeRefund: %v", err)
@@ -385,7 +392,7 @@ func TestCancelSideEffects_refundsWhenTheMailDataCannotBeLoaded(t *testing.T) {
 	}
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	h.cancelSideEffects(booking.Booking{ID: "b-pay", EventTypeID: "et-pay", HostID: "no-such-user"})
 	if got := paymentStatusOf(t, database); got != "refunded" {
@@ -411,7 +418,7 @@ func TestConfirmPaidBooking_releasedHoldIsRefundedNotConfirmed(t *testing.T) {
 		_ = r.ParseForm()
 		intent = r.PostForm.Get("payment_intent")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	ctx := context.Background()
 	h.confirmPaidBooking(ctx, "b-pay", "pi_late", 5000, "usd")
@@ -454,7 +461,7 @@ func TestRefundBookingPayment_noRetryQueuedNoStripeCall(t *testing.T) {
 	refundTestClient(t, h, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	// The queue is unwritable: every INSERT INTO jobs fails.
 	if _, err := database.Exec(`ALTER TABLE jobs RENAME TO jobs_unavailable`); err != nil {
@@ -499,7 +506,7 @@ func TestRefundBookingPayment_refundedEvenIfTheJobRevertedTheClaim(t *testing.T)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	h.refundBookingPayment(context.Background(), "b-pay")
 	if got := paymentStatusOf(t, database); got != "refunded" {
@@ -552,7 +559,7 @@ func TestJobStripeRefund_refundedEvenIfAnInlineAttemptRevertedTheClaim(t *testin
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"re_test"}`))
+		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	if err := h.JobStripeRefund(context.Background(), "", `{"booking_id":"b-pay"}`); err != nil {
 		t.Fatalf("JobStripeRefund: %v", err)

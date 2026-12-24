@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -538,6 +537,8 @@ func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*book
 		return nil, errEventTypeNotFound
 	}
 	et.ShowTakenSlots = showTaken != 0
+	// A negative buffer counts as none, as it does when the booking is written.
+	et.BufferBeforeMinutes, et.BufferAfterMinutes = max(et.BufferBeforeMinutes, 0), max(et.BufferAfterMinutes, 0)
 	return &et, nil
 }
 
@@ -954,6 +955,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
+		AwaitsPayment:       et.PriceCents > 0,
 	})
 	if err != nil {
 		if errors.Is(err, booking.ErrDoubleBooked) {
@@ -1102,7 +1104,9 @@ func (h *Handler) hostBookingData(ctx context.Context, base mailer.BookingData, 
 // LiveKit resolve here and mutate b/bData in place; a Meet/Teams link is instead captured
 // later from the calendar event Google/Microsoft actually creates (see
 // createHostEventsAndNotify), since only the calendar API call itself produces it.
-func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost) (meetURL string, autoGenMeet bool, livekitHostURL string) {
+func (h *Handler) mintMeetingLink(b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost) (meetURL string, autoGenMeet bool, livekitHostURL string) {
+	ctx, cancel := localCtx() // both provider lookups are database reads
+	defer cancel()
 	gc := h.getCal()
 	if in.LocationType == "phone" {
 		meetURL = b.LocationValue
@@ -1130,19 +1134,21 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 			if connected, cerr := zc.Connected(ctx, primaryHostID); cerr != nil {
 				h.logger.Error("zoom: connection lookup", "error", cerr, "booking_id", b.ID)
 			} else if connected {
-				join, mid, zerr := zc.CreateMeeting(ctx, primaryHostID, zoom.MeetingParams{
+				callCtx, callDone := networkCtx()
+				join, mid, zerr := zc.CreateMeeting(callCtx, primaryHostID, zoom.MeetingParams{
 					Topic:           in.EventTypeName + " with " + in.OrganizerName,
 					Start:           b.StartAt,
 					DurationMinutes: int(b.EndAt.Sub(b.StartAt).Minutes()),
 					Timezone:        in.OrganizerTimezone,
 				})
+				callDone()
 				if zerr != nil {
 					h.logger.Error("zoom: create meeting", "error", zerr, "booking_id", b.ID)
 				} else {
 					meetURL = join
 					b.LocationValue = join
 					bData.LocationValue = join
-					if _, err := h.db.ExecContext(ctx,
+					if err := h.execLocal(
 						`UPDATE bookings SET location_value = ?, zoom_meeting_id = ? WHERE id = ?`,
 						join, mid, b.ID); err != nil {
 						h.logger.Error("zoom: save meeting", "error", err, "booking_id", b.ID)
@@ -1166,7 +1172,7 @@ func (h *Handler) mintMeetingLink(ctx context.Context, b *booking.Booking, in bo
 			livekitHostURL = meetURL
 			b.LocationValue = attendeeURL
 			bData.LocationValue = attendeeURL
-			if _, err := h.db.ExecContext(ctx,
+			if err := h.execLocal(
 				`UPDATE bookings SET location_value = ?, livekit_room = ? WHERE id = ?`,
 				attendeeURL, room, b.ID); err != nil {
 				h.logger.Error("livekit: save room", "error", err, "booking_id", b.ID)
@@ -1219,119 +1225,207 @@ func hostEventLocation(meetURL, livekitHostURL, attendeeLocationValue string) st
 	return meetURL
 }
 
-// createHostEventsAndNotify creates a calendar event on each assigned host's connected
-// calendar (Group bookings put several hosts on the meeting; round-robin/Normal has one) and
-// emails each host that has host-booking notifications on. For the primary host, a
-// successfully-created Google Meet/Teams link is captured into meetURL/bData.LocationValue —
-// the only place such a link becomes available, since minting it is a side effect of the
-// calendar API call itself (see mintMeetingLink's doc comment). Returns the primary host's
-// notification prefs, for the caller's single attendee-confirmation send.
-func (h *Handler) createHostEventsAndNotify(ctx context.Context, b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost, meetURL string, autoGenMeet bool, livekitHostURL string) (hostPrefs, bool) {
+// createHostEvents creates a calendar event on each assigned host's connected
+// calendar (Group bookings put several hosts on the meeting; round-robin/Normal has one).
+// For the primary host, a successfully-created Google Meet/Teams link is captured into
+// bData.LocationValue — the only place such a link becomes available, since minting it is a
+// side effect of the calendar API call itself (see mintMeetingLink's doc comment).
+//
+// Each host's call has its own time, inside a total that ends well before the reconciler's
+// 5-minute grace: a host still missing its event then gets it from the reconciler, once.
+func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInput, bData *mailer.BookingData, hosts []assignedHost, meetURL string, autoGenMeet bool, livekitHostURL string) {
 	gc := h.getCal()
-	primaryPrefs := allOnPrefs
-	confirmFailed := false
+	if gc == nil {
+		return
+	}
+	allCtx, allDone := context.WithTimeout(context.Background(), hostEventsTimeout)
+	defer allDone()
 	for _, host := range hosts {
-		// Create a calendar event on each host's connected calendar and record
-		// the per-host event ID so it can be cancelled later. The primary's id
+		// The host has this meeting already: creating it again would leave the first event
+		// on the calendar with nothing pointing at it, and invite the booker twice.
+		if host.ExternalEventID != "" {
+			if host.IsPrimary && meetURL == "" {
+				meetURL = b.LocationValue // the link that event made, for the other hosts
+			}
+			continue
+		}
+		// Record the per-host event ID so it can be cancelled later. The primary's id
 		// also lives on the booking row for back-compat.
-		if gc != nil {
-			eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
-				// The attendee is added as a calendar invitee below, so this text reaches
-				// them via the provider's own native invite (Google/Outlook/CalDAV) —
-				// follows their locale like the confirmation email, not English/host-fixed.
-				Summary:        bData.Tf("calendar_event_summary", in.EventTypeName, in.OrganizerName),
-				Description:    bData.Tf("calendar_event_booking_id", b.ID),
-				Location:       hostEventLocation(meetURL, livekitHostURL, bData.LocationValue), // empty until the primary creates it; secondary hosts get the link
-				Start:          b.StartAt,
-				End:            b.EndAt,
-				OrganizerName:  in.OrganizerName,
-				OrganizerEmail: calendarInvitee(b.InviteDelivery, in.OrganizerEmail),
-				AddMeet:        autoGenMeet && host.IsPrimary,
-			})
-			if err != nil {
-				h.logger.Error("create gcal event", "error", err, "booking_id", b.ID, "host", host.UserID)
-				h.nudgeCalendarReconcile() // heal this missing event on a later sweep
-			} else if eventID != "" {
-				// Record WHICH calendar too. Reschedule and cancel use it instead of
-				// re-resolving the host's destination, so changing that later cannot orphan
-				// this event (see migration 00055).
-				if _, err := h.db.ExecContext(ctx,
-					`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-					 external_provider = ?
-					 WHERE booking_id = ? AND user_id = ?`,
-					eventID, calID, provider, b.ID, host.UserID); err != nil {
-					h.logger.Error("save host gcal event id", "error", err, "booking_id", b.ID)
-				}
-				if host.IsPrimary {
-					if _, err := h.db.ExecContext(ctx,
-						`UPDATE bookings SET external_event_id = ? WHERE id = ?`, eventID, b.ID); err != nil {
-						h.logger.Error("save gcal event id", "error", err, "booking_id", b.ID)
-					}
-					// Persist the generated Meet link so the confirmation emails (sent
-					// below), the booking record, and the manage page show it. bData
-					// feeds the emails; updating it here reaches every send that follows.
-					if link != "" {
-						meetURL = link
-						bData.LocationValue = link
-						if _, err := h.db.ExecContext(ctx,
-							`UPDATE bookings SET location_value = ? WHERE id = ?`, link, b.ID); err != nil {
-							h.logger.Error("save meet link", "error", err, "booking_id", b.ID)
-						}
-					}
-				}
-			}
+		ctx, cancel := context.WithTimeout(allCtx, networkCallTimeout)
+		eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
+			// The attendee is added as a calendar invitee below, so this text reaches
+			// them via the provider's own native invite (Google/Outlook/CalDAV) —
+			// follows their locale like the confirmation email, not English/host-fixed.
+			Summary:        bData.Tf("calendar_event_summary", in.EventTypeName, in.OrganizerName),
+			Description:    bData.Tf("calendar_event_booking_id", b.ID),
+			Location:       hostEventLocation(meetURL, livekitHostURL, bData.LocationValue), // empty until the primary creates it; secondary hosts get the link
+			Start:          b.StartAt,
+			End:            b.EndAt,
+			OrganizerName:  in.OrganizerName,
+			OrganizerEmail: calendarInvitee(b.InviteDelivery, in.OrganizerEmail),
+			AddMeet:        autoGenMeet && host.IsPrimary,
+		})
+		cancel()
+		if err != nil {
+			h.logger.Error("create gcal event", "error", err, "booking_id", b.ID, "host", host.UserID)
+			h.nudgeCalendarReconcile() // heal this missing event on a later sweep
+			continue
 		}
-
-		prefs := h.hostPrefsOrDefault(ctx, b.ID, host.UserID)
-		if host.IsPrimary {
-			primaryPrefs = prefs
+		if eventID == "" {
+			continue
 		}
-		if prefs.NotifyHostBooking {
-			hd := h.hostBookingData(ctx, *bData, host, b.InviteDelivery, b.UpdatedAt)
-			if livekitHostURL != "" {
-				hd.LocationValue = livekitHostURL // host email gets the controls-enabled link
-			}
-			if err := sendWithRetry(ctx, h.logger, b.ID, "host/"+host.UserID, func() error {
-				return mailer.SendConfirmationToHost(ctx, h.getMailer(), hd)
-			}); err != nil {
-				confirmFailed = true
+		// Record WHICH calendar too. Reschedule and cancel use it instead of
+		// re-resolving the host's destination, so changing that later cannot orphan
+		// this event (see migration 00055).
+		if err := h.execLocal(
+			`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
+			 external_provider = ?
+			 WHERE booking_id = ? AND user_id = ?`,
+			eventID, calID, provider, b.ID, host.UserID); err != nil {
+			h.logger.Error("save host gcal event id", "error", err, "booking_id", b.ID)
+		}
+		if !host.IsPrimary {
+			continue
+		}
+		if err := h.execLocal(
+			`UPDATE bookings SET external_event_id = ? WHERE id = ?`, eventID, b.ID); err != nil {
+			h.logger.Error("save gcal event id", "error", err, "booking_id", b.ID)
+		}
+		// Persist the generated Meet link so the confirmation emails (sent
+		// afterwards), the booking record, and the manage page show it. bData
+		// feeds the emails; updating it here reaches every send that follows.
+		if link != "" {
+			meetURL = link
+			bData.LocationValue = link
+			if err := h.execLocal(
+				`UPDATE bookings SET location_value = ? WHERE id = ?`, link, b.ID); err != nil {
+				h.logger.Error("save meet link", "error", err, "booking_id", b.ID)
 			}
 		}
 	}
-	return primaryPrefs, confirmFailed
 }
 
-// sendWithRetry delivers one confirmation email with a single retry: transient
+// Time limits for the side effects of a booking. They are separate on purpose: one slow
+// calendar or mail server uses up its own time and nobody else's. Variables so that a test
+// can shorten them.
+var (
+	// localWriteTimeout is for one group of database statements.
+	localWriteTimeout = 10 * time.Second
+	// networkCallTimeout is for one call to a calendar, meeting or mail provider.
+	networkCallTimeout = 30 * time.Second
+	// hostEventsTimeout is for all hosts' calendar events together. It has to stay below
+	// the reconciler's 5-minute grace (reconcileCreations), or both could create one.
+	hostEventsTimeout = 2 * time.Minute
+	// confirmationRetryDelay is the wait before a confirmation email is sent again.
+	confirmationRetryDelay = 5 * time.Second
+)
+
+// localCtx returns a fresh context for a group of database statements, whatever the
+// network calls before it used up.
+func localCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), localWriteTimeout)
+}
+
+// networkCtx returns a fresh context for one provider call.
+func networkCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), networkCallTimeout)
+}
+
+// execLocal runs one statement on a context of its own (localCtx).
+func (h *Handler) execLocal(query string, args ...any) error {
+	ctx, cancel := localCtx()
+	defer cancel()
+	_, err := h.db.ExecContext(ctx, query, args...)
+	return err
+}
+
+// sendMail sends one email within its own networkCallTimeout.
+func (h *Handler) sendMail(send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) error {
+	ctx, cancel := networkCtx()
+	defer cancel()
+	return send(ctx, h.getMailer(), d)
+}
+
+// sendConfirmation delivers one confirmation email with a single retry: transient
 // SMTP stalls and 5xx blips are the common loss mode, and dispatch runs in the
-// background where waiting a few seconds costs nothing. Returns the final error;
-// the caller records it on the booking so a lost confirmation stays visible.
-func sendWithRetry(ctx context.Context, logger *slog.Logger, bookingID, who string, send func() error) error {
-	if err := send(); err == nil {
-		return nil
-	} else {
-		firstErr := err
-		logger.Error("booking confirmation email, retrying", "who", who, "error", firstErr, "booking_id", bookingID)
-		select {
-		case <-ctx.Done():
-			return firstErr
-		case <-time.After(5 * time.Second):
+// background where waiting a few seconds costs nothing. Each attempt has its own time. A
+// final failure is recorded on the booking at once (confirm_failed, shown on the booking
+// JSON), so a lost confirmation stays visible to the operator.
+//
+// A booking that was cancelled or moved while an earlier email was waiting is not
+// confirmed any more: its own emails say what is true now. When that cannot be read, the
+// attempt has failed like one the mail server refused.
+func (h *Handler) sendConfirmation(b *booking.Booking, who string, send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) {
+	for attempt := 1; ; attempt++ {
+		err := h.bookingStands(b)
+		if errors.Is(err, booking.ErrChanged) {
+			h.logger.Info("booking confirmation email not sent: the booking changed", "who", who, "booking_id", b.ID)
+			return
 		}
-		if err := send(); err != nil {
-			logger.Error("booking confirmation email (failed)", "who", who, "error", err, "booking_id", bookingID)
-			return err
+		if err == nil {
+			err = h.sendMail(send, d)
 		}
-		return nil
+		if err == nil {
+			return
+		}
+		if attempt == 1 {
+			h.logger.Error("booking confirmation email, retrying", "who", who, "error", err, "booking_id", b.ID)
+			time.Sleep(confirmationRetryDelay)
+			continue
+		}
+		h.logger.Error("booking confirmation email (failed)", "who", who, "error", err, "booking_id", b.ID)
+		if err := h.execLocal(`UPDATE bookings SET confirm_failed = 1 WHERE id = ?`, b.ID); err != nil {
+			h.logger.Error("booking confirmation: flag failure", "error", err, "booking_id", b.ID)
+		}
+		return
+	}
+}
+
+// bookingStands returns nil when b still has the status, time and host it was loaded with,
+// booking.ErrChanged when it does not, and any other error when that could not be read.
+func (h *Handler) bookingStands(b *booking.Booking) error {
+	ctx, cancel := localCtx()
+	defer cancel()
+	now, err := h.bookingSvc.Get(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	if !now.SameMeeting(b) {
+		return booking.ErrChanged
+	}
+	return nil
+}
+
+// sendIfStands sends one email about b as it was loaded, unless an email before it took so
+// long that b is something else by now. what names the email in the log.
+func (h *Handler) sendIfStands(b *booking.Booking, what string, send func(context.Context, mailer.Mailer, mailer.BookingData) error, d mailer.BookingData) {
+	err := h.bookingStands(b)
+	if err == nil {
+		err = h.sendMail(send, d)
+	}
+	if err != nil {
+		h.logger.Error(what, "error", err, "booking_id", b.ID)
 	}
 }
 
 // dispatchBookingConfirmation runs the post-create side effects for a booking:
-// calendar events on each assigned host's connected calendar (auto-generating a
-// Meet/Teams link only when the host's provider natively matches the platform),
-// confirmation emails to attendee and hosts, the booking.created webhook, and
-// reminder scheduling. Intended to run in its own goroutine; every failure is logged,
+// reminder scheduling, calendar events on each assigned host's connected calendar
+// (auto-generating a Meet/Teams link only when the host's provider natively matches the
+// platform), the booking.created webhook, and confirmation emails to hosts and attendee.
+// Intended to run in its own goroutine; every failure is logged,
 // never fatal. Shared by the REST CreateBooking handler and the MCP create_booking tool.
+//
+// ⛔ The order is what keeps a slow provider from losing work. Reminders need nothing from
+// the network and are queued first. The webhook carries the meeting link, so it is queued
+// once the calendar and the meeting provider have answered or run out of time. Email, which
+// can take longest, is last, and every step has its own time.
 func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConfirmationInput) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	remindCtx, remindDone := localCtx()
+	if err := h.enqueueBookingReminders(remindCtx, b.EventTypeID, b.ID, b.StartAt); err != nil {
+		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
+	}
+	remindDone()
+	ctx, cancel := localCtx()
 	defer cancel()
 	bData := mailer.BookingData{
 		BookingID:         b.ID,
@@ -1372,43 +1466,24 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 		bData.SubjectOverride = subjNote.String
 	}
 
-	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(ctx, b, in, &bData, hosts)
-	primaryPrefs, hostFailed := h.createHostEventsAndNotify(ctx, b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
+	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(b, in, &bData, hosts)
+	h.createHostEvents(b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
 
-	// Attendee confirmation, once. "With:" names the primary host; gated on the
-	// primary host's notification preference (matches prior behaviour).
-	bData.HostName, bData.HostEmail = primaryHost(hosts).Name, primaryHost(hosts).Email
-	h.applyInviteDelivery(ctx, &bData, b.InviteDelivery, b.HostID)
-	bData.ICSSequence = int(b.UpdatedAt.Unix())
-	confirmFailed := hostFailed
-	if primaryPrefs.NotifyConfirmation {
-		if err := sendWithRetry(ctx, h.logger, b.ID, "attendee", func() error {
-			return mailer.SendConfirmationToAttendee(ctx, h.getMailer(), bData)
-		}); err != nil {
-			confirmFailed = true
-		}
-	}
-	if confirmFailed {
-		// Operator-visible: the booking happened, but at least one confirmation
-		// never arrived. Surfaced on the booking JSON for follow-up.
-		if _, err := h.db.ExecContext(ctx,
-			`UPDATE bookings SET confirm_failed = 1 WHERE id = ?`, b.ID); err != nil {
-			h.logger.Error("booking confirmation: flag failure", "error", err, "booking_id", b.ID)
-		}
-	}
 	// Counted where the lifecycle event is dispatched, not where the webhook is enqueued:
 	// an instance with no webhooks configured still has bookings worth counting. This runs
 	// on every create path (REST + MCP) because dispatchBookingConfirmation is shared.
 	metrics.BookingEvent(metrics.BookingCreated)
+	queueCtx, queueDone := localCtx()
+	defer queueDone()
 	if h.webhookSvc != nil {
-		if err := h.webhookSvc.Enqueue(ctx, "booking.created", webhook.BookingPayload{
+		if err := h.webhookSvc.Enqueue(queueCtx, "booking.created", webhook.BookingPayload{
 			ID:                 b.ID,
 			EventTypeSlug:      in.EventTypeSlug,
 			HostID:             b.HostID,
 			StartAt:            b.StartAt.UTC().Format(time.RFC3339),
 			EndAt:              b.EndAt.UTC().Format(time.RFC3339),
 			Status:             b.Status,
-			LocationValue:      b.LocationValue,
+			LocationValue:      bData.LocationValue, // the calendar may have made the link
 			CreatedAt:          b.CreatedAt.UTC().Format(time.RFC3339),
 			PaymentStatus:      paymentStatusForWebhook(b.PaymentStatus),
 			AmountPaidCents:    b.AmountPaidCents,
@@ -1417,8 +1492,39 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 			h.logger.Error("enqueue booking.created webhook", "error", err, "booking_id", b.ID)
 		}
 	}
-	if err := h.enqueueBookingReminders(ctx, b.EventTypeID, b.ID, b.StartAt); err != nil {
-		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
+
+	mailCtx, mailDataDone := localCtx()
+	defer mailDataDone()
+	type outgoing struct {
+		who  string
+		send func(context.Context, mailer.Mailer, mailer.BookingData) error
+		data mailer.BookingData
+	}
+	var mails []outgoing // built before the first send, which may take its whole time
+	primaryPrefs := allOnPrefs
+	for _, host := range hosts {
+		prefs := h.hostPrefsOrDefault(mailCtx, b.ID, host.UserID)
+		if host.IsPrimary {
+			primaryPrefs = prefs
+		}
+		if prefs.NotifyHostBooking {
+			hd := h.hostBookingData(mailCtx, bData, host, b.InviteDelivery, b.UpdatedAt)
+			if livekitHostURL != "" {
+				hd.LocationValue = livekitHostURL // host email gets the controls-enabled link
+			}
+			mails = append(mails, outgoing{"host/" + host.UserID, mailer.SendConfirmationToHost, hd})
+		}
+	}
+	// Attendee confirmation, once. "With:" names the primary host; gated on the
+	// primary host's notification preference (matches prior behaviour).
+	if primaryPrefs.NotifyConfirmation {
+		bData.HostName, bData.HostEmail = primaryHost(hosts).Name, primaryHost(hosts).Email
+		h.applyInviteDelivery(mailCtx, &bData, b.InviteDelivery, b.HostID)
+		bData.ICSSequence = int(b.UpdatedAt.Unix())
+		mails = append(mails, outgoing{"attendee", mailer.SendConfirmationToAttendee, bData})
+	}
+	for _, m := range mails {
+		h.sendConfirmation(b, m.who, m.send, m.data)
 	}
 }
 
@@ -1802,7 +1908,7 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 	h.refundBookingPayment(refundCtx, b.ID)
 	refundDone()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := localCtx()
 	defer cancel()
 	d, err := h.loadCancellationData(ctx, &b)
 	if err != nil {
@@ -1821,59 +1927,9 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 		d.SubjectOverride = subjNote.String
 	}
 
-	// Cancel each assigned host's calendar event and notify each host. Group
-	// bookings put the meeting on several calendars; remove them all. Read the
-	// host list fully first — the inner CancelEvent/loadHostPrefs queries can't run
-	// while a cursor holds the single DB connection (would deadlock).
-	gc := h.getCal()
-	// Delete the Zoom meeting this booking minted (if any) — independent of the calendar.
-	h.cancelZoomMeeting(ctx, &b)
-	var primaryPrefs = allOnPrefs
-	hosts, hErr := h.assignedHosts(ctx, b.ID)
-	if hErr != nil {
-		h.logger.Error("booking cancellation: load hosts", "error", hErr, "booking_id", b.ID)
-	}
-	for _, host := range hosts {
-		if gc != nil && host.ExternalEventID != "" {
-			if err := gc.CancelEvent(ctx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider); err != nil {
-				h.logger.Error("cancel gcal event", "error", err, "booking_id", b.ID, "host", host.UserID)
-				h.nudgeCalendarReconcile() // event still on the calendar — heal on a later sweep
-			} else {
-				// Event removed — clear the id (matching the reconciler) so it isn't
-				// re-processed and so own-event exclusion, which keys on a non-empty
-				// external_event_id, stops treating this slot as ours.
-				if _, err := h.db.ExecContext(ctx,
-					`UPDATE booking_hosts SET external_event_id = NULL WHERE booking_id = ? AND user_id = ?`,
-					b.ID, host.UserID); err != nil {
-					h.logger.Error("clear cancelled event id", "error", err, "booking_id", b.ID, "host", host.UserID)
-				}
-				if host.IsPrimary {
-					if _, err := h.db.ExecContext(ctx,
-						`UPDATE bookings SET external_event_id = NULL WHERE id = ?`, b.ID); err != nil {
-						h.logger.Error("clear cancelled booking event id", "error", err, "booking_id", b.ID)
-					}
-				}
-			}
-		}
-		prefs := h.hostPrefsOrDefault(ctx, b.ID, host.UserID)
-		if host.IsPrimary {
-			primaryPrefs = prefs
-			d.HostName, d.HostEmail = host.Name, host.Email // attendee "With:" = primary host, not owner
-		}
-		if prefs.NotifyHostCancel {
-			hd := h.hostBookingData(ctx, d, host, b.InviteDelivery, b.UpdatedAt)
-			if err := mailer.SendCancellationToHost(ctx, h.getMailer(), hd); err != nil {
-				h.logger.Error("booking cancellation email (host)", "error", err, "booking_id", b.ID, "host", host.UserID)
-			}
-		}
-	}
-	h.applyInviteDelivery(ctx, &d, b.InviteDelivery, b.HostID)
-	d.ICSSequence = int(b.UpdatedAt.Unix())
-	if primaryPrefs.NotifyCancellation {
-		if err := mailer.SendCancellationToAttendee(ctx, h.getMailer(), d); err != nil {
-			h.logger.Error("booking cancellation email (attendee)", "error", err, "booking_id", b.ID)
-		}
-	}
+	// The webhook is queued before the calendar and mail servers are called, so that a slow
+	// one cannot keep it from being queued.
+	//
 	// Re-read payment state — refundBookingPayment above may have flipped it to 'refunded'.
 	var payStatus, payCur string
 	var payAmt int
@@ -1897,6 +1953,71 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 			AmountPaidCurrency: payCur,
 		}); err != nil {
 			h.logger.Error("enqueue booking.cancelled webhook", "error", err, "booking_id", b.ID)
+		}
+	}
+
+	// Cancel each assigned host's calendar event and notify each host. Group
+	// bookings put the meeting on several calendars; remove them all. Read the
+	// host list fully first — the inner CancelEvent/loadHostPrefs queries can't run
+	// while a cursor holds the single DB connection (would deadlock).
+	gc := h.getCal()
+	// Delete the Zoom meeting this booking minted (if any) — independent of the calendar.
+	zoomCtx, zoomDone := networkCtx()
+	h.cancelZoomMeeting(zoomCtx, &b)
+	zoomDone()
+	var primaryPrefs = allOnPrefs
+	hostsCtx, hostsDone := localCtx()
+	hosts, hErr := h.assignedHosts(hostsCtx, b.ID)
+	hostsDone()
+	if hErr != nil {
+		h.logger.Error("booking cancellation: load hosts", "error", hErr, "booking_id", b.ID)
+	}
+	for _, host := range hosts {
+		if gc != nil && host.ExternalEventID != "" {
+			calCtx, calDone := networkCtx()
+			err := gc.CancelEvent(calCtx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider)
+			calDone()
+			if err != nil {
+				h.logger.Error("cancel gcal event", "error", err, "booking_id", b.ID, "host", host.UserID)
+				h.nudgeCalendarReconcile() // event still on the calendar — heal on a later sweep
+			} else {
+				// Event removed — clear the id (matching the reconciler) so it isn't
+				// re-processed and so own-event exclusion, which keys on a non-empty
+				// external_event_id, stops treating this slot as ours.
+				if err := h.execLocal(
+					`UPDATE booking_hosts SET external_event_id = NULL WHERE booking_id = ? AND user_id = ?`,
+					b.ID, host.UserID); err != nil {
+					h.logger.Error("clear cancelled event id", "error", err, "booking_id", b.ID, "host", host.UserID)
+				}
+				if host.IsPrimary {
+					if err := h.execLocal(
+						`UPDATE bookings SET external_event_id = NULL WHERE id = ?`, b.ID); err != nil {
+						h.logger.Error("clear cancelled booking event id", "error", err, "booking_id", b.ID)
+					}
+				}
+			}
+		}
+		hostCtx, hostDone := localCtx()
+		prefs := h.hostPrefsOrDefault(hostCtx, b.ID, host.UserID)
+		if host.IsPrimary {
+			primaryPrefs = prefs
+			d.HostName, d.HostEmail = host.Name, host.Email // attendee "With:" = primary host, not owner
+		}
+		if prefs.NotifyHostCancel {
+			hd := h.hostBookingData(hostCtx, d, host, b.InviteDelivery, b.UpdatedAt)
+			if err := h.sendMail(mailer.SendCancellationToHost, hd); err != nil {
+				h.logger.Error("booking cancellation email (host)", "error", err, "booking_id", b.ID, "host", host.UserID)
+			}
+		}
+		hostDone()
+	}
+	mailCtx, mailDataDone := localCtx()
+	defer mailDataDone()
+	h.applyInviteDelivery(mailCtx, &d, b.InviteDelivery, b.HostID)
+	d.ICSSequence = int(b.UpdatedAt.Unix())
+	if primaryPrefs.NotifyCancellation {
+		if err := h.sendMail(mailer.SendCancellationToAttendee, d); err != nil {
+			h.logger.Error("booking cancellation email (attendee)", "error", err, "booking_id", b.ID)
 		}
 	}
 }
@@ -1941,11 +2062,13 @@ func (h *Handler) cancelZoomMeeting(ctx context.Context, b *booking.Booking) {
 // moveCalendarEvents moves every assigned host's calendar event to a new
 // start/end after a reschedule. Best-effort; a failure leaves that host's event
 // at the old time (logged). Group bookings move all hosts' events.
-func (h *Handler) moveCalendarEvents(ctx context.Context, bookingID string, start, end time.Time) {
+func (h *Handler) moveCalendarEvents(bookingID string, start, end time.Time) {
 	gc := h.getCal()
 	if gc == nil {
 		return
 	}
+	ctx, cancel := localCtx()
+	defer cancel()
 	hosts, err := h.assignedHosts(ctx, bookingID)
 	if err != nil {
 		h.logger.Error("reschedule: load hosts for calendar move", "error", err, "booking_id", bookingID)
@@ -1955,27 +2078,30 @@ func (h *Handler) moveCalendarEvents(ctx context.Context, bookingID string, star
 		if host.ExternalEventID == "" {
 			continue
 		}
-		if err := gc.UpdateEvent(ctx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, start, end); err != nil {
+		callCtx, callDone := networkCtx()
+		err := gc.UpdateEvent(callCtx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, start, end)
+		callDone()
+		if err != nil {
 			// The event is now at the wrong time — flag it so the reconciler re-applies
 			// the move on a later sweep (drift can't be inferred from booking state).
 			h.logger.Error("reschedule: move gcal event", "error", err, "booking_id", bookingID, "host", host.UserID)
-			h.setNeedsSync(ctx, bookingID, host.UserID, true)
+			h.setNeedsSync(bookingID, host.UserID, true)
 			h.nudgeCalendarReconcile()
 		} else {
 			// Succeeded — clear any flag a previous failed move may have left.
-			h.setNeedsSync(ctx, bookingID, host.UserID, false)
+			h.setNeedsSync(bookingID, host.UserID, false)
 		}
 	}
 }
 
 // setNeedsSync marks (or clears) a host's calendar event as out-of-sync with the
 // booking's time. Best-effort; a failure here just delays self-healing.
-func (h *Handler) setNeedsSync(ctx context.Context, bookingID, userID string, dirty bool) {
+func (h *Handler) setNeedsSync(bookingID, userID string, dirty bool) {
 	v := 0
 	if dirty {
 		v = 1
 	}
-	if _, err := h.db.ExecContext(ctx,
+	if err := h.execLocal(
 		`UPDATE booking_hosts SET needs_sync = ? WHERE booking_id = ? AND user_id = ?`,
 		v, bookingID, userID); err != nil {
 		h.logger.Error("set needs_sync", "error", err, "booking_id", bookingID, "host", userID)
@@ -2138,7 +2264,13 @@ func (h *Handler) loadHostPrefs(ctx context.Context, hostID string) (hostPrefs, 
 // If the computed run_at has already passed, the job fires on the next poll cycle.
 func (h *Handler) enqueueReminder(ctx context.Context, bookingID string, startAt time.Time, hoursBefore int) error {
 	runAt := startAt.UTC().Add(-time.Duration(hoursBefore) * time.Hour)
+	// A reminder due already waits until the meeting link is saved, which takes the provider
+	// calls after this one, but at most half of what is left before the start.
 	now := time.Now().UTC()
+	soonest := now.Add(min(hostEventsTimeout+2*networkCallTimeout, startAt.Sub(now)/2))
+	if runAt.Before(soonest) {
+		runAt = soonest
+	}
 	if runAt.Before(now) {
 		runAt = now
 	}

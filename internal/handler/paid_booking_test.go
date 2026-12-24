@@ -26,10 +26,14 @@ type fakeCheckout struct {
 	mu    sync.Mutex
 	forms []map[string]string
 	fail  bool
+	asked func() // runs while Stripe is being asked for a session
 }
 
 func (f *fakeCheckout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+	if f.asked != nil {
+		f.asked()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	form := map[string]string{}
@@ -120,11 +124,21 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		return
 	}
 
+	// The hold waits for its payment from the start: the calendar reconciler invites the
+	// booker of any other confirmed booking, however far the checkout got.
+	fake.asked = func() {
+		var payment string
+		if err := database.QueryRow(`SELECT payment_status FROM bookings`).Scan(&payment); err != nil || payment != "pending" {
+			t.Errorf("payment_status while Stripe is asked for a session = %q (%v); want pending", payment, err)
+		}
+	}
+
 	// A paid booking answers with the checkout link, not a confirmation, and replays it.
 	code, out := postPaidBooking(t, h, slug, at("10:00"), "payer@example.com", "idem-paid-1")
 	if code != http.StatusOK || out["payment_required"] != true || out["checkout_url"] != "https://checkout.example/pay/cs_test_1" {
 		t.Fatalf("paid booking: %d %v", code, out)
 	}
+	fake.asked = nil
 	paidID := out["booking_id"].(string)
 	form := fake.forms[0]
 	if form["line_items[0][price_data][unit_amount]"] != "2500" || form["line_items[0][price_data][currency]"] != "cad" ||

@@ -57,6 +57,9 @@ func refundState(jobStatus string, attempts int) string {
 
 var stripeStatusError = regexp.MustCompile(`^stripe: [A-Z]+ \S+ returned (\d{3}):`)
 
+// stripeRefundEnded matches refundEnded's text. The reason is one of Stripe's own codes.
+var stripeRefundEnded = regexp.MustCompile(`^stripe refund: \S+ ended at Stripe \(([a-z_]{1,64})\)$`)
+
 // refundErrorSummary reduces a job's last_error to a fixed sentence. The stored text
 // carries Stripe's own message or response body, which can name a charge, the account or
 // part of a key, so it stays in the jobs table and the server log.
@@ -64,9 +67,14 @@ func refundErrorSummary(raw string) string {
 	if m := stripeStatusError.FindStringSubmatch(raw); m != nil {
 		return "Stripe returned HTTP " + m[1]
 	}
+	if m := stripeRefundEnded.FindStringSubmatch(raw); m != nil {
+		return "Stripe could not complete the refund (" + m[1] + ")"
+	}
 	switch {
 	case raw == "":
 		return ""
+	case strings.HasPrefix(raw, "stripe refund: ") && strings.Contains(raw, " is waiting at Stripe"):
+		return "Stripe has not finished the refund yet"
 	case strings.HasPrefix(raw, "stripe: request:"):
 		return "Stripe could not be reached"
 	case strings.Contains(raw, "payments not configured"):
@@ -182,7 +190,7 @@ func (req *refundRetry) validate() string {
 // one that was never queued. Stripe is not called here. The job keeps the refund's
 // idempotency key, and once Stripe has forgotten that key, a refund it already made is
 // still not made twice: the job asks for a full refund, which Stripe refuses on a charge
-// already refunded, and stripe.Client.Refund takes that refusal as done.
+// already refunded, and stripe.Client.Refund then returns the refund that is there.
 //
 // Refused while an attempt is queued or running. The booking row and then the job row are
 // locked before either is acted on, so a worker claiming the job at the same moment is seen
@@ -248,6 +256,13 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	}
 	if jobStatus == "pending" || jobStatus == "running" {
 		h.writeRefundInProgress(w)
+		return
+	}
+	// If the refund at Stripe failed, the job may make a new one in its place. It is this
+	// refund's id that is allowed, so a new one that fails too needs a retry of its own.
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id
+		 WHERE workspace_id = ? AND id = ?`, workspaceID, bookingID); err != nil {
+		fail("allow a new refund", err)
 		return
 	}
 	payload, _ := json.Marshal(map[string]string{"booking_id": bookingID})

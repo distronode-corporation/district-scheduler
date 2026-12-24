@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/handler"
 	"github.com/calnode/calnode/internal/uid"
 )
@@ -42,6 +43,8 @@ func TestPatchEventType_rejectsInvalidValuesAndWritesNothing(t *testing.T) {
 		{`{"name":""}`, "name cannot be empty"},
 		{`{"name":"Renamed","duration_minutes":0}`, "duration_minutes must be positive"},
 		{`{"name":"Renamed","slot_interval_minutes":-15}`, "slot_interval_minutes must be positive"},
+		{`{"name":"Renamed","buffer_before_minutes":-15}`, "buffer_before_minutes cannot be negative"},
+		{`{"name":"Renamed","buffer_after_minutes":-1}`, "buffer_after_minutes cannot be negative"},
 		{`{"name":"Renamed","routing_mode":"random"}`, "routing_mode must be"},
 		{`{"name":"Renamed","rr_strategy":"loudest"}`, "rr_strategy must be"},
 		{`{"name":"Renamed","max_active_bookings":-1}`, "max_active_bookings cannot be negative"},
@@ -206,6 +209,8 @@ func TestCreateEventType_rejectsInvalidValues(t *testing.T) {
 		{`{"slug":"x","name":"X","duration_minutes":30,"max_active_bookings":-1}`, "cannot be negative", 400},
 		{`{"slug":"x","name":"X"}`, "duration_minutes must be positive", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"slot_interval_minutes":0}`, "slot_interval_minutes must be positive", 400},
+		{`{"slug":"x","name":"X","duration_minutes":30,"buffer_before_minutes":-1}`, "buffer_before_minutes cannot be negative", 400},
+		{`{"slug":"x","name":"X","duration_minutes":30,"buffer_after_minutes":-30}`, "buffer_after_minutes cannot be negative", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"invite_delivery":"fax"}`, "invite_delivery must be", 400},
 		{`{"slug":"x","name":"X","duration_minutes":30,"location_type":"teleport"}`, "", 400},
 	} {
@@ -238,4 +243,73 @@ func TestCreateEventType_rejectsInvalidValues(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.RequireAuth(h.CreateEventType)(rec, req)
 	mustStatus(t, rec, http.StatusConflict, "create with a taken slug")
+}
+
+// The editor submits the whole form on every save, so a negative buffer stored before they
+// were refused must not make the event type unsaveable. Only a new one is refused.
+func TestPatchEventType_storedNegativeBufferStaysSaveable(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	slug, etID := seedEventTypeHTTP(t, h, apiKey)
+	calendarCheckExec(t, database, `UPDATE event_types SET buffer_before_minutes = -5, buffer_after_minutes = -10 WHERE id = ?`, etID)
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"name":"Renamed","buffer_before_minutes":-5,"buffer_after_minutes":-10}`, http.StatusOK},
+		{`{"buffer_before_minutes":-6}`, http.StatusBadRequest},
+		{`{"buffer_after_minutes":-9}`, http.StatusBadRequest},
+		{`{"buffer_before_minutes":0,"buffer_after_minutes":15}`, http.StatusOK},
+	} {
+		if code, out := patchET(t, h, apiKey, slug, tc.body); code != tc.want {
+			t.Errorf("PATCH %s: status %d, want %d (%v)", tc.body, code, tc.want, out)
+		}
+	}
+}
+
+// A PATCH that repeats a stored negative buffer reads it before it writes. If another PATCH
+// corrects the buffer in between, writing the repeated value would put the negative back.
+func TestPatchEventType_repeatedNegativeBufferIsNotWrittenBack(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	slug, etID := seedEventTypeHTTP(t, h, apiKey)
+	calendarCheckExec(t, database, `UPDATE event_types SET buffer_before_minutes = -5, buffer_after_minutes = -10 WHERE id = ?`, etID)
+	const body = `{"name":"Renamed","buffer_before_minutes":-5,"buffer_after_minutes":-10}`
+
+	if database.Dialect() != db.DialectPostgres {
+		// One connection, so the two cannot be interleaved here: refuse the write itself.
+		calendarCheckExec(t, database, `CREATE TRIGGER no_negative_buffer BEFORE UPDATE OF buffer_before_minutes, buffer_after_minutes ON event_types
+			WHEN NEW.buffer_before_minutes < 0 OR NEW.buffer_after_minutes < 0
+			BEGIN SELECT RAISE(ABORT, 'a negative buffer was written'); END`)
+		if code, out := patchET(t, h, apiKey, slug, body); code != http.StatusOK {
+			t.Errorf("status %d, want 200 (%v)", code, out)
+		}
+		return
+	}
+
+	// The correction holds the row, so the stale PATCH has read -5 and -10 when it waits.
+	tx, err := database.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(t.Context(), `UPDATE event_types SET buffer_before_minutes = 0, buffer_after_minutes = 15 WHERE id = ?`, etID); err != nil {
+		t.Fatalf("correct the buffers: %v", err)
+	}
+	rec, done := httptest.NewRecorder(), make(chan struct{})
+	go func() {
+		defer close(done)
+		req := authReq(http.MethodPatch, "/v1/event-types/"+slug, body, apiKey)
+		req.SetPathValue("slug", slug)
+		h.RequireAuth(h.PatchEventType)(rec, req)
+	}()
+	waitForBlockedWrite(t, database, done, `UPDATE event_types SET `)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	<-done
+	mustStatus(t, rec, http.StatusOK, "stale patch")
+	et := getET(t, h, apiKey, slug)
+	if et["name"] != "Renamed" || et["buffer_before_minutes"] != 0.0 || et["buffer_after_minutes"] != 15.0 {
+		t.Errorf("name %v, buffers %v and %v; want Renamed, 0 and 15",
+			et["name"], et["buffer_before_minutes"], et["buffer_after_minutes"])
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/dbtime"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -62,6 +63,9 @@ var (
 //	from=YYYY-MM-DD  (default: today)
 //	to=YYYY-MM-DD    (default: today + max_future_days)
 //	tz=IANA/Zone     (default: UTC)
+//
+// from and to are days in tz, both included. A request without tz gets times in UTC, and
+// its from and to are each host's own local days.
 func (h *Handler) GetSlots(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	tzName := r.URL.Query().Get("tz")
@@ -159,7 +163,8 @@ type slotsWanted struct {
 // computeSlots returns the bookable slots (and the candidate hosts' display map) for
 // an active+public event type over the given optional date range, in tzName. It's
 // the shared core behind the REST GetSlots handler and the MCP get_available_slots
-// tool. tzName "" → UTC; fromStr/toStr "" → today / the max-future cap. Returns one
+// tool. tzName "" → UTC; fromStr/toStr "" → today / the max-future cap. The range is in
+// days of tzName, or of each host when tzName is "" (see GetSlots). Returns one
 // of the sentinel errors above on bad input, or a wrapped error on internal failure.
 func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr string, want slotsWanted) (slotsResult, error) {
 	et, err := h.loadBookableEventType(ctx, slug)
@@ -167,7 +172,8 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		return slotsResult{}, err
 	}
 
-	if tzName == "" {
+	bookerDays := tzName != ""
+	if !bookerDays {
 		tzName = "UTC"
 	}
 	bookerTZ, err := time.LoadLocation(tzName)
@@ -176,9 +182,24 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 	}
 
 	now := time.Now().UTC()
-	dateFrom, dateTo, ok := parseDateRangeStr(fromStr, toStr, now, et.MaxFutureDays)
+	dateFrom, dateTo, ok := parseDateRangeStr(fromStr, toStr, wallClockAsUTC(now, bookerTZ), et.MaxFutureDays)
 	if !ok {
 		return slotsResult{}, errBadDateRange
+	}
+	// The engine walks host-local days. The booker's days are a different span of time,
+	// up to 26 hours away from the host's days of the same dates, so generate over every
+	// host day that can touch them (hosts are between UTC-12 and UTC+14) and keep only the
+	// starts inside. Reading the dates as the host's instead lost the slots at a month
+	// boundary: they fell on a day of the next month for the booker, and the request for
+	// that month started after them (#136).
+	var within slots.Interval
+	if bookerDays {
+		within = slots.Interval{
+			Start: slots.StartOfDay(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), bookerTZ).UTC(),
+			End:   slots.StartOfDay(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, bookerTZ).UTC(),
+		}
+		dateFrom = within.Start.Add(-12 * time.Hour).Truncate(24 * time.Hour)
+		dateTo = within.End.Add(14 * time.Hour).Truncate(24 * time.Hour)
 	}
 
 	// Resolve the host pool for this event type by routing mode. Round-robin
@@ -225,7 +246,7 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		wg.Add(1)
 		go func(i int, ph poolHost) {
 			defer wg.Done()
-			ha, degraded, err := h.hostAvailability(ctx, ph.id, et.ID, dateFrom, dateTo)
+			ha, degraded, err := h.hostAvailability(ctx, ph.id, et, dateFrom, dateTo)
 			if err != nil {
 				errsByHost[i] = err
 				return
@@ -261,6 +282,7 @@ func (h *Handler) computeSlots(ctx context.Context, slug, tzName, fromStr, toStr
 		DateTo:   dateTo,
 		BookerTZ: bookerTZ,
 		Now:      now,
+		Within:   within,
 	}
 
 	// Taken slots are produced only when the caller asked for them AND this event type
@@ -362,8 +384,6 @@ func (h *Handler) hostDisplayMap(ctx context.Context, ids []string) map[string]m
 	return out
 }
 
-// hostAvailability loads one host's timezone, availability rules, overrides, and
-// busy intervals (DB bookings + Google Calendar free/busy) for the date range.
 // loadHostSchedule loads a host's timezone plus the raw availability inputs (weekly
 // rules + date overrides) that slots.ResolveDayWindows needs for eventTypeID. Shared by
 // hostAvailability (slot generation, which layers busy-booking loading on top) and
@@ -433,20 +453,26 @@ func (h *Handler) loadHostSchedule(ctx context.Context, userID, eventTypeID stri
 	return hostLoc, rules, overrides, nil
 }
 
-func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID string, dateFrom, dateTo time.Time) (slots.HostAvailability, bool, error) {
-	hostLoc, rules, overrides, err := h.loadHostSchedule(ctx, userID, eventTypeID)
+// hostAvailability loads one host's timezone, availability rules, overrides, and busy
+// intervals (DB bookings + external calendar free/busy) for the host-local days dateFrom
+// to dateTo (UTC midnights naming calendar dates, as the slot engine takes them).
+func (h *Handler) hostAvailability(ctx context.Context, userID string, et *bookableEventType, dateFrom, dateTo time.Time) (slots.HostAvailability, bool, error) {
+	hostLoc, rules, overrides, err := h.loadHostSchedule(ctx, userID, et.ID)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
 
-	// Widen the busy window by a day on each side. Slots are generated for
-	// host-local days, but bookings are stored in UTC — a morning slot for a
-	// positive-UTC-offset host (e.g. NZ) maps to the *previous* UTC day, so a
-	// tight [dateFrom, dateTo] UTC window would miss the booking that blocks it
-	// and the slot would be wrongly offered (then 409 at booking time).
-	// Over-fetching is harmless: the engine only subtracts busy that overlaps.
-	busyFrom := dateFrom.Add(-24 * time.Hour).Format(time.RFC3339)
-	busyTo := dateTo.Add(48 * time.Hour).Format(time.RFC3339)
+	// Everything below reads busy time over the HOST's days, not the UTC days of the same
+	// dates: slots are generated for host-local days, so a morning slot for a
+	// positive-UTC-offset host (e.g. NZ) falls on the *previous* UTC day and a late one in
+	// California on the next. A UTC window missed the conflict there, and the slot was
+	// offered only to be refused with a 409. The buffers widen it, because a meeting just
+	// outside these days still blocks the slots its buffer reaches.
+	busyFrom := slots.StartOfDay(dateFrom.Year(), dateFrom.Month(), dateFrom.Day(), hostLoc).
+		Add(-time.Duration(et.BufferAfterMinutes) * time.Minute).UTC()
+	busyTo := slots.StartOfDay(dateTo.Year(), dateTo.Month(), dateTo.Day()+1, hostLoc).
+		Add(time.Duration(et.BufferBeforeMinutes) * time.Minute).UTC()
+	busyFromStr, busyToStr := dbtime.OverlapBounds(busyFrom, busyTo)
 	// Count every booking this host attends (primary OR a Group/fixed-host seat) as
 	// busy — join booking_hosts rather than matching bookings.host_id, so a host on
 	// a multi-host call isn't offered an overlapping slot on another event.
@@ -454,8 +480,8 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE bh.user_id = ? AND b.status != 'cancelled'
-		  AND b.start_at >= ? AND b.start_at < ?`,
-		userID, busyFrom, busyTo)
+		  AND b.start_at < ? AND b.end_at > ?`,
+		userID, busyToStr, busyFromStr)
 	if err != nil {
 		return slots.HostAvailability{}, false, err
 	}
@@ -496,7 +522,7 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 	// and rejects these slots at commit time).
 	degraded := false
 	if gc := h.getCal(); gc != nil {
-		if gcalBusy, err := gc.FreeBusy(ctx, userID, dateFrom, dateTo.Add(24*time.Hour)); err != nil {
+		if gcalBusy, err := gc.FreeBusy(ctx, userID, busyFrom, busyTo); err != nil {
 			h.logger.ErrorContext(ctx, "slots: gcal freebusy", "error", err, "host", userID)
 			degraded = true
 		} else {
@@ -507,12 +533,13 @@ func (h *Handler) hostAvailability(ctx context.Context, userID, eventTypeID stri
 	return slots.HostAvailability{HostID: userID, Location: hostLoc, Rules: rules, Overrides: overrides, Busy: busy}, degraded, nil
 }
 
-func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string) ([]slots.Interval, error) {
+func (h *Handler) ownCalendarEvents(ctx context.Context, userID string, from, to time.Time) ([]slots.Interval, error) {
+	fromText, toText := dbtime.OverlapBounds(from, to)
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT b.start_at, b.end_at FROM bookings b
 		JOIN booking_hosts bh ON bh.booking_id = b.id
 		WHERE bh.user_id = ? AND COALESCE(bh.external_event_id, '') != ''
-		  AND b.start_at < ? AND b.end_at > ?`, userID, to, from)
+		  AND b.start_at < ? AND b.end_at > ?`, userID, toText, fromText)
 	if err != nil {
 		return nil, err
 	}
@@ -533,6 +560,13 @@ func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string
 	return events, rows.Err()
 }
 
+// wallClockAsUTC returns the date and time a clock in loc shows at t, as a UTC time: the
+// form parseDateRangeStr takes "now" in, so that "today" is today in loc.
+func wallClockAsUTC(t time.Time, loc *time.Location) time.Time {
+	_, offset := t.In(loc).Zone()
+	return t.UTC().Add(time.Duration(offset) * time.Second)
+}
+
 // parseDateRangeStr resolves from/to date strings (either may be "") to UTC-midnight times.
 // Returns (from, to, ok). ok=false means the params were malformed.
 // maxFutureDays=0 is treated as 365 (no configured limit). The resolved
@@ -540,9 +574,9 @@ func (h *Handler) ownCalendarEvents(ctx context.Context, userID, from, to string
 //
 // The work slot generation does is proportional to the number of days in the range, so
 // the range is bounded on both sides whatever the caller or the event type asks for: the
-// start is never earlier than yesterday (UTC; a booker west of UTC may still be on it),
-// since every slot before now is discarded anyway, and the horizon never exceeds
-// slotHorizonMaxDays, however large the stored max_future_days is.
+// start is never earlier than yesterday (a host west of the clock that now is read on may
+// still be on it), since every slot before now is discarded anyway, and the horizon never
+// exceeds slotHorizonMaxDays, however large the stored max_future_days is.
 func parseDateRangeStr(fromStr, toStr string, now time.Time, maxFutureDays int) (time.Time, time.Time, bool) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	floor := today.AddDate(0, 0, -1)

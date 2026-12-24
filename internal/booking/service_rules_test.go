@@ -147,20 +147,20 @@ func TestRescheduleAndReassign_rules(t *testing.T) {
 	if _, err := svc.Reschedule(ctx, gone.ID, slot(14, 0), slot(14, 30)); !errors.Is(err, booking.ErrAlreadyCancelled) {
 		t.Errorf("reschedule a cancelled booking: %v", err)
 	}
-	if _, err := svc.ReassignHost(ctx, gone.ID, other); !errors.Is(err, booking.ErrAlreadyCancelled) {
+	if _, _, err := svc.ReassignHost(ctx, gone.ID, other); !errors.Is(err, booking.ErrAlreadyCancelled) {
 		t.Errorf("reassign a cancelled booking: %v", err)
 	}
 	if _, err := svc.Reschedule(ctx, "no-such-booking", slot(14, 0), slot(14, 30)); !errors.Is(err, booking.ErrNotFound) {
 		t.Errorf("reschedule an unknown booking: %v", err)
 	}
-	if same, err := svc.ReassignHost(ctx, main.ID, host); err != nil || same.HostID != host {
-		t.Errorf("reassign to the same host: %v %v", same, err)
+	if same, old, err := svc.ReassignHost(ctx, main.ID, host); err != nil || old != nil || same.HostID != host {
+		t.Errorf("reassign to the same host: %v %v %v; want no event to delete", same, old, err)
 	}
-	if _, err := svc.ReassignHost(ctx, main.ID, guest); !errors.Is(err, booking.ErrHostAlreadyAssigned) {
+	if _, _, err := svc.ReassignHost(ctx, main.ID, guest); !errors.Is(err, booking.ErrHostAlreadyAssigned) {
 		t.Errorf("reassign to a host already seated: %v", err)
 	}
 	mk([]string{other}, nil, 9, "d@example.com")
-	if _, err := svc.ReassignHost(ctx, main.ID, other); !errors.Is(err, booking.ErrDoubleBooked) {
+	if _, _, err := svc.ReassignHost(ctx, main.ID, other); !errors.Is(err, booking.ErrDoubleBooked) {
 		t.Errorf("reassign onto a busy host: %v", err)
 	}
 
@@ -179,7 +179,7 @@ func TestRescheduleAndReassign_rules(t *testing.T) {
 	if _, err := svc.Reschedule(ctx, legacy.ID, slot(9, 0), slot(9, 30)); !errors.Is(err, booking.ErrDoubleBooked) {
 		t.Errorf("reschedule onto the host's own 09:00: %v", err)
 	}
-	re, err := svc.ReassignHost(ctx, legacy.ID, guest)
+	re, _, err := svc.ReassignHost(ctx, legacy.ID, guest)
 	if err != nil || re.HostID != guest {
 		t.Fatalf("reassign a legacy booking: %v %v", re, err)
 	}

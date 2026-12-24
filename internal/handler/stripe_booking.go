@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/stripe"
 )
 
@@ -119,6 +121,16 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 				scoped.releaseUnpaidHold(context.Background(), id)
 			}
 		}
+	case "refund.updated", "refund.failed", "charge.refund.updated":
+		refund, perr := ev.Refund()
+		if perr != nil {
+			break
+		}
+		if err := scoped.refundChanged(context.Background(), refund); err != nil {
+			h.logger.WarnContext(r.Context(), "stripe webhook: refund event not handled yet", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
 	}
 	// Acknowledge so Stripe stops retrying: a payment is recorded by now, or the event is
 	// one that is ignored or that another delivery would not help.
@@ -128,6 +140,8 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 // confirmPaidBooking flips a held booking to paid, records the charged amount, and fires the
 // deferred confirmation side-effects. Idempotent: the conditional UPDATE (payment_status=
 // 'pending') ensures only the first delivery of a (possibly retried) webhook dispatches.
+// It moves updated_at, which is what holds the calendar reconciler back while the events
+// are created here (reconcileCreations).
 //
 // It returns an error only when the payment was not recorded, which another delivery can
 // repair. Once it is recorded a failure is logged and nil is returned: the same UPDATE
@@ -138,9 +152,9 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?
+		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
 		 WHERE id = ? AND status = 'confirmed' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, bookingID)
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
 		return err
@@ -322,7 +336,12 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 	if n, _ := claimed.RowsAffected(); n == 0 {
 		return // already refunded/refunding, or never paid
 	}
-	if err := enqueueRefundJob(claimCtx, tx, bookingID); err != nil {
+	err = enqueueRefundJob(claimCtx, tx, bookingID)
+	var job refundJobMark
+	if err == nil {
+		job, err = readRefundJobMark(claimCtx, tx, bookingID)
+	}
+	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: queue refund retry", "error", err, "booking_id", bookingID)
 		return
 	}
@@ -330,9 +349,14 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 		h.logger.ErrorContext(ctx, "stripe: claim refund: commit", "error", err, "booking_id", bookingID)
 		return
 	}
-	refundErr := sc.Refund(ctx, intentID, "refund:"+bookingID)
+	refundErr := h.askForRefund(ctx, sc, bookingID, intentID)
 	endCtx, endDone := recordCtx()
 	defer endDone()
+	if refundUnfinished(refundErr) {
+		// Still owed: the row stays 'refunding', and the queued job reads the refund again.
+		h.logger.InfoContext(ctx, "stripe: refund on cancel is not finished yet", "reason", refundErr)
+		return
+	}
 	if err := refundErr; err != nil {
 		h.logger.ErrorContext(ctx, "stripe: refund on cancel", "error", err, "booking_id", bookingID)
 		// Revert the claim; the money was not moved and the queued job retries.
@@ -343,13 +367,208 @@ func (h *Handler) refundBookingPayment(ctx context.Context, bookingID string) {
 			 WHERE id = ? AND payment_status = 'refunding'`, bookingID)
 		return
 	}
-	// Stripe has the refund, so the row is refunded even if an overlapping job was
-	// refused under the same key and reverted the claim to paid (as in JobStripeRefund).
-	if _, err := h.db.ExecContext(endCtx,
-		`UPDATE bookings SET payment_status = 'refunded'
-		 WHERE id = ? AND payment_status IN ('paid', 'refunding')`, bookingID); err != nil {
+	if err := h.finishInlineRefund(endCtx, bookingID, job); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark refunded", "error", err, "booking_id", bookingID)
 	}
+}
+
+// refundJobMark is a refund job as it was queued. Whatever acts on the refund later, a
+// refund event or an attempt of the job, changes it.
+type refundJobMark struct {
+	status, runAt string
+	attempts      int
+}
+
+func readRefundJobMark(ctx context.Context, tx *db.Tx, bookingID string) (m refundJobMark, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT status, run_at, attempts FROM jobs WHERE id = ?`,
+		refundJobType+":"+bookingID).Scan(&m.status, &m.runAt, &m.attempts)
+	return m, err
+}
+
+// finishInlineRefund records that the refund made by refundBookingPayment succeeded, unless
+// something newer is known: Stripe does not send its events in order or wait for us, so the
+// refund may have failed since it answered. Then the job has changed, the row is left as it
+// is, and the job reads the refund's current state.
+//
+// The no-op UPDATE locks the booking first, as refundChanged does, so the event is either
+// seen here or finds the row refunded.
+func (h *Handler) finishInlineRefund(ctx context.Context, bookingID string, queued refundJobMark) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET payment_status = payment_status WHERE id = ?`, bookingID); err != nil {
+		return err
+	}
+	job, err := readRefundJobMark(ctx, tx, bookingID)
+	if err != nil {
+		return err
+	}
+	if job != queued {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET payment_status = 'refunded'
+		 WHERE id = ? AND payment_status IN ('paid', 'refunding')`, bookingID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// refundPollInterval is how often a refund that waits at Stripe is read again. Stripe's
+// refund events, when the endpoint gets them, bring the next read forward (refundChanged).
+const refundPollInterval = time.Hour
+
+// refundWaiting says that Stripe has the refund and has not finished it. The worker keeps
+// the job and runs it again after RetryIn, without using up an attempt.
+type refundWaiting struct{ id, status string }
+
+func (e refundWaiting) Error() string {
+	return "stripe refund: " + e.id + " is waiting at Stripe (" + e.status + ")"
+}
+func (refundWaiting) RetryIn() time.Duration { return refundPollInterval }
+
+// refundUnknown says that Stripe has the refund, and that its id could not be saved. The
+// money may be on its way, so the booking stays 'refunding'.
+type refundUnknown struct{ error }
+
+func (e refundUnknown) Unwrap() error { return e.error }
+
+// refundUnread says that the state of a refund whose id is saved could not be read. The
+// booking stays 'refunding', and like a refundWaiting it is read again for as long as it
+// takes: nothing else would find out how the refund ended.
+type refundUnread struct{ error }
+
+func (e refundUnread) Unwrap() error        { return e.error }
+func (refundUnread) RetryIn() time.Duration { return refundPollInterval }
+
+// refundUnfinished reports whether err leaves the refund with Stripe, to be read again.
+func refundUnfinished(err error) bool {
+	return errors.As(err, new(refundWaiting)) || errors.As(err, new(refundUnknown)) || errors.As(err, new(refundUnread))
+}
+
+// refundEnded says that Stripe gave up on the refund. Asking again on its own could move
+// money an operator is already returning another way, so the job fails at once, and only
+// RetryRefund lets it create another refund.
+type refundEnded struct{ id, status, reason string }
+
+func (e refundEnded) Error() string {
+	return "stripe refund: " + e.id + " ended at Stripe (" + cmp.Or(e.reason, e.status) + ")"
+}
+func (refundEnded) Permanent() bool { return true }
+
+// askForRefund moves the refund of a booking forward at Stripe: it reads the refund the
+// booking has, or creates one and saves its id. It returns nil only when the refund
+// succeeded and its id is saved, without which a later refund.failed could not find the
+// booking. It returns a refundWaiting or refundEnded for the other states, a refundUnread or
+// refundUnknown when there is a refund whose state or id it could not read or save, and any
+// other error when Stripe did not answer the request for one.
+//
+// A refund that ended is replaced only when an operator allowed it for that very refund
+// (stripe_refund_retry_of). The new one has an idempotency key of its own, because Stripe
+// answers the old key with the old refund.
+func (h *Handler) askForRefund(ctx context.Context, sc *stripe.Client, bookingID, intentID string) error {
+	var id, retryOf string
+	if err := h.db.QueryRowContext(ctx,
+		`SELECT stripe_refund_id, stripe_refund_retry_of FROM bookings WHERE id = ?`, bookingID).Scan(&id, &retryOf); err != nil {
+		return err
+	}
+	key := "refund:" + bookingID
+	var r *stripe.Refund
+	var err error
+	if id != "" {
+		if r, err = sc.GetRefund(ctx, id); err != nil {
+			return refundUnread{err}
+		}
+		if r.Ended() && retryOf == id {
+			key, r = key+":after:"+id, nil
+		}
+	}
+	if r == nil {
+		if r, err = sc.Refund(ctx, intentID, key); err != nil {
+			return err
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundJobRecordTimeout)
+		defer cancel()
+		if _, err := h.db.ExecContext(rctx,
+			`UPDATE bookings SET stripe_refund_id = ? WHERE id = ?`, r.ID, bookingID); err != nil {
+			// The next attempt gets the same refund back under the same key.
+			return refundUnknown{fmt.Errorf("stripe refund: save its id: %w", err)}
+		}
+		if r.Succeeded() {
+			// An event before the id was saved found no booking and was acknowledged, so the
+			// refund can have failed unnoticed since Stripe answered.
+			if r, err = sc.GetRefund(ctx, r.ID); err != nil {
+				return refundUnread{err}
+			}
+		}
+	}
+	switch {
+	case r.Succeeded():
+		return nil
+	case r.Ended():
+		return refundEnded{r.ID, r.Status, r.FailureReason}
+	}
+	return refundWaiting{r.ID, r.Status}
+}
+
+// errRefundBusy asks Stripe to deliver a refund event again later.
+var errRefundBusy = errors.New("stripe: the refund's job is running")
+
+// refundChanged handles Stripe's refund events. The event is only a reason to look: the
+// booking's refund job reads the refund's current state from Stripe, so events that come
+// twice or out of order do no harm. A refund this app did not make is ignored.
+//
+// A refund that succeeded can still fail later. Such a booking owes the money again: it
+// goes back to 'refunding' in the transaction that queues its job.
+func (h *Handler) refundChanged(ctx context.Context, r *stripe.Refund) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// This locks the booking whatever its state, so that a refund being recorded as done at
+	// the same moment sees the job changed below, or is seen here (finishInlineRefund).
+	reopen := 0
+	if !r.Succeeded() {
+		reopen = 1
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings
+		 SET payment_status = CASE WHEN payment_status = 'refunded' AND ? = 1 THEN 'refunding' ELSE payment_status END
+		 WHERE stripe_refund_id = ? AND stripe_refund_id <> ''`, reopen, r.ID); err != nil {
+		return err
+	}
+	var bookingID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM bookings
+		 WHERE stripe_refund_id = ? AND stripe_refund_id <> ''
+		   AND status = 'cancelled' AND payment_status IN ('paid', 'refunding')`, r.ID).Scan(&bookingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]string{"booking_id": bookingID})
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
+		VALUES (?, ?, ?, ?, 'pending', 0, ?)
+		ON CONFLICT (id) DO UPDATE SET status = 'pending', attempts = 0, run_at = excluded.run_at,
+			locked_until = NULL, finished_at = NULL
+		WHERE jobs.status <> 'running'`,
+		refundJobType+":"+bookingID, refundJobType, string(payload),
+		time.Now().UTC().Format(time.RFC3339), refundJobMaxAttempts)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		// The attempt may have read the refund before this change.
+		return fmt.Errorf("%w (booking %s)", errRefundBusy, bookingID)
+	}
+	return tx.Commit()
 }
 
 // jobExecer is what enqueueRefundJob writes through: the handle, or the
@@ -386,7 +605,7 @@ var (
 
 // JobStripeRefund (worker job) finishes the refund of a cancelled, paid booking.
 // It acts only on a cancelled row still at 'paid' or 'refunding' and returns an
-// error, so the worker retries, while Stripe has not accepted the refund. The
+// error, so the worker retries, until Stripe reports the refund as succeeded. The
 // idempotency key is the one refundBookingPayment used, so a refund Stripe already
 // made is returned, not made twice.
 func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload string) error {
@@ -443,7 +662,10 @@ func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload stri
 	if n == 0 {
 		return nil // refunded by another attempt since it was read above
 	}
-	if err := sc.Refund(ctx, intentID, "refund:"+p.BookingID); err != nil {
+	if err := h.askForRefund(ctx, sc, p.BookingID, intentID); err != nil {
+		if refundUnfinished(err) {
+			return err // the row stays 'refunding'
+		}
 		h.logger.ErrorContext(ctx, "stripe: refund retry", "error", err, "booking_id", p.BookingID)
 		if rerr := record(`UPDATE bookings SET payment_status = 'paid'
 			 WHERE id = ? AND payment_status = 'refunding'`); rerr != nil {
@@ -451,7 +673,7 @@ func (h *Handler) JobStripeRefund(ctx context.Context, workspaceID, payload stri
 		}
 		return err
 	}
-	// Stripe has made (or returned) the refund, so the row is refunded whether it is
+	// The refund succeeded, so the row is refunded whether it is
 	// still this job's claim or an overlapping inline attempt reverted it to paid
 	// after Stripe refused that attempt's concurrent request under the same key.
 	return record(`UPDATE bookings SET payment_status = 'refunded'

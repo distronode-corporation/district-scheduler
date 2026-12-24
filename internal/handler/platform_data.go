@@ -303,6 +303,18 @@ func (h *Handler) ImportWorkspace(w http.ResponseWriter, r *http.Request) {
 		imported[t.Table] = len(t.Rows)
 	}
 
+	// An export may predate the rule that a buffer is not negative.
+	for _, query := range []string{
+		`UPDATE event_types SET buffer_before_minutes = 0 WHERE workspace_id = ? AND buffer_before_minutes < 0`,
+		`UPDATE event_types SET buffer_after_minutes = 0 WHERE workspace_id = ? AND buffer_after_minutes < 0`,
+	} {
+		if _, err := tx.ExecContext(r.Context(), query, id); err != nil {
+			h.logger.ErrorContext(r.Context(), "platform: import buffers", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		h.logger.ErrorContext(r.Context(), "platform: import commit", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

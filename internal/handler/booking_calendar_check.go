@@ -116,7 +116,7 @@ func (h *Handler) calendarFreeHosts(ctx context.Context, et *bookableEventType, 
 // calendarFreeAt reports whether userID's external calendars are free for the whole
 // window, ignoring Calnode's own events (the DB is the source of truth for those).
 func (h *Handler) calendarFreeAt(ctx context.Context, gc calendarFreeBusy, userID string, window slots.Interval) (bool, error) {
-	ownEvents, err := h.ownCalendarEvents(ctx, userID, window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+	ownEvents, err := h.ownCalendarEvents(ctx, userID, window.Start, window.End)
 	if err != nil {
 		if ctx.Err() != nil { // the check's deadline, not a DB fault: same "try again" as a slow provider
 			return false, fmt.Errorf("%w: load own calendar events: %w", errCalendarUnavailable, err)

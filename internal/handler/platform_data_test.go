@@ -469,6 +469,37 @@ func TestPlatformData_routesRefuseWithoutTheToken(t *testing.T) {
 	}
 }
 
+// An export made before negative buffers were refused may hold one. The import succeeds,
+// but stores no buffer in its place.
+func TestPlatformData_importStoresNoNegativeBuffer(t *testing.T) {
+	routes, _, platform := newPlatformDataAPI(t)
+	provisionForData(t, routes, "acme", "book.acme.example")
+	if _, err := platform.Exec(`UPDATE event_types SET buffer_before_minutes = -5, buffer_after_minutes = 20 WHERE workspace_id = 'acme'`); err != nil {
+		t.Fatalf("store a negative buffer: %v", err)
+	}
+	export := doPlatformSub(t, routes["export"], http.MethodPost,
+		"/v1/platform/workspaces/acme/export", "acme", nil, platformToken)
+	mustStatus(t, export, http.StatusOK, "export")
+	mustStatus(t, doPlatform(t, routes["delete"], http.MethodDelete,
+		"/v1/platform/workspaces/acme", nil, platformToken), http.StatusOK, "delete")
+	if _, err := platform.Exec(`
+		INSERT INTO workspaces (id, slug, public_host, region, status, created_at, updated_at)
+		VALUES ('acme', 'acme', 'book.acme.example', 'us', 'active', '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')`); err != nil {
+		t.Fatalf("re-create workspace: %v", err)
+	}
+	mustStatus(t, doPlatformSub(t, routes["import"], http.MethodPost,
+		"/v1/platform/workspaces/acme/import", "acme", export.Body.Bytes(), platformToken), http.StatusOK, "import")
+
+	var before, after int
+	if err := platform.QueryRow(
+		`SELECT buffer_before_minutes, buffer_after_minutes FROM event_types WHERE workspace_id = 'acme'`).Scan(&before, &after); err != nil {
+		t.Fatalf("read imported event type: %v", err)
+	}
+	if before != 0 || after != 20 {
+		t.Errorf("imported buffers = %d and %d; want 0 and 20", before, after)
+	}
+}
+
 // A document whose dek_fingerprint names another instance's data key is refused, because
 // every _enc column in it would be undecryptable here — one integration at a time, long
 // after anyone is reading this response.

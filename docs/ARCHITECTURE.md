@@ -456,9 +456,16 @@ Booking and rescheduling pages and the embed widget group the displayed starts i
   confirmed bookings and, crucially, frees a slot whose booking was *cancelled* but
   whose Google event hasn't been deleted yet — without waiting for the reconciler.
 - **Timezone boundary:** slots are generated per host-local day but bookings are
-  stored UTC; a morning slot for a +UTC host maps to the previous UTC day. The busy
-  fetch window is widened ±1–2 days so it isn't missed (regression-tested in
-  `slots_busy_test.go`).
+  stored UTC; a morning slot for a +UTC host maps to the previous UTC day. Bookings and
+  external free/busy are therefore both read from the start of the host's first day to the
+  end of its last, widened by the event type's buffers (regression-tested in
+  `slots_busy_test.go` and `slots_edge_day_test.go`).
+- **`from` and `to` are the booker's days**, that is days in the request's `tz`, both
+  included. `computeSlots` generates over the host days that cover them and the engine drops
+  starts outside (`Request.Within`), so two adjacent months return every slot exactly once
+  however far apart the two timezones are. A request with no `tz` keeps the older meaning:
+  each host's own local days, with the times in UTC. A day starts at its first existing
+  instant (`slots.StartOfDay`): where the clocks skip midnight, that is 01:00.
 
 ### Client calendar perf (book.html / manage.html)
 
@@ -555,6 +562,8 @@ them - the most common "why can't I see those times".
 
 New public and assistant bookings recheck selected external calendars before committing. This uses the same buffer orientation and own-event subtraction as the slots page and checks each required host; round-robin routing filters busy candidates and busy optional guests are omitted. A failed provider check rejects the request with HTTP 503 and a retry message; a busy slot returns HTTP 409. Assistant and MCP bookings keep the same distinction. The external check and database write cannot share a transaction. Rescheduling still uses the existing validation path.
 
+The event type's buffers are part of the overlap check, not only of the slots page: `Create`, `Reschedule` and `ReassignHost` read them inside the transaction, after the host locks, and widen the span they check (`booking.conflictWindow`). The rule is the slots page's: the buffers of the event type being booked count, not those of the booking already there. A negative buffer counts as none, and no write stores one: the API refuses a new one, and a duplicate or a workspace import stores 0 instead. Timestamps are text of varying width, so the query only narrows (`dbtime.OverlapBounds`) and `hostBusy` compares the parsed instants.
+
 Google Meet and Teams event types can opt into `allow_phone_call`. Their booking page and widget then accept an optional `phone` value. A valid number selects a telephone appointment; leaving it empty preserves video. The booking stores its own location type so management pages, calendar retries, and paid confirmation do not generate a video link for a telephone appointment. Event duplication preserves the setting.
 
 `internal/booking/service.go` (transactions) + `internal/handler/booking_handler.go`
@@ -567,8 +576,13 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   (`is_primary` flag) + attendee + answers. Double-book is guarded by both the
   app-level check (serialized) and a partial unique index on (host_id, start_at).
   HTTP 201 returns immediately; **side effects run in a background goroutine**:
-  per-host Google Calendar event creation (store `external_event_id` per host),
-  per-host confirmation emails (by prefs), attendee confirmation, webhook, reminders.
+  reminders, per-host calendar event creation (store `external_event_id` per host),
+  webhook, per-host confirmation emails (by prefs), attendee confirmation. **In that order,
+  and each network call on its own time limit** (`localCtx`/`networkCtx`): the database
+  writes must not wait for, or share a deadline with, a mail server that does not answer.
+  A reminder that is due already is queued for a few minutes later, when the meeting link is
+  there. If the meeting starts too soon for that, it is queued for halfway to the start, and
+  can go out without a link that is slow to come.
   **Idempotency (opt-in):** an `Idempotency-Key` header reserves the request
   (`idempotency_keys`, migration 00024); a retry with the same key + body replays
   the original 201 verbatim instead of creating a duplicate (agent/retry safety),
@@ -689,7 +703,11 @@ Calnode talks to calendars through a **provider abstraction**, not a single vend
   fails naming both addresses rather than with "no writable calendar found". CalDAV implements
   `calendar.SelectionValidator` (below). Free/busy REPORTs each calendar ticked for conflicts
   (`ConflictCalendarIDs`) and makes no discovery requests; an account that never saved a
-  selection reads only its bound collection. A 401/403 wraps `calendar.ErrReauthRequired`, so
+  selection reads only its bound collection. All-day events and floating times (no `Z`, no
+  `TZID`) are read in the host's timezone (`users.iana_timezone`), so a day off is the host's
+  day rather than a UTC one; the REPORT asks for 26 hours more on each side, because the server
+  matches such events in a timezone of its own choosing. In a `DURATION`, days and weeks keep
+  the wall clock across a DST change and hours are exact. A 401/403 wraps `calendar.ErrReauthRequired`, so
   a revoked app password shows as "needs reconnecting" in the picker.
   **Listing never leaves the bound collection's origin.** It runs on every picker load and
   every saved selection, with the account's credentials, against hrefs the server chooses, so
@@ -843,7 +861,9 @@ as the desired state:
   delete the event, null the id.
 - **Create direction:** upcoming confirmed booking, host has a destination calendar,
   no event id → create it, store the id. A **5-minute grace** skips just-created
-  bookings so it can't race/duplicate the inline create.
+  bookings so it can't race/duplicate the inline create. An unpaid checkout hold
+  (`payment_status='pending'`) is never given an event; once paid, its grace runs from the
+  payment (`updated_at`), when its inline create runs.
 - Runs at startup, every 2 min, and on a **nudge** fired when an inline op errors.
   **Idempotent** (re-delete is a 410 no-op; create only fills gaps), so re-running
   is safe. `Service.HasDestination` avoids pointless retries for hosts with no calendar.
@@ -1334,7 +1354,7 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
 - **Price** is per event type (`price_cents` + `currency`; 0 = free → today's flow untouched).
   A price can't be saved unless Stripe is configured.
 - **Pay-then-book with a held slot.** The booking is created as a normal `confirmed` row so the
-  existing double-booking guard reserves the slot, but with `payment_status='pending'` and all
+  existing double-booking guard reserves the slot, but with `payment_status='pending'` from the insert on and all
   confirmation side-effects **deferred**. (A separate `payment_status` column avoids a SQLite
   rebuild of the `bookings.status` CHECK.) The booker is redirected to Stripe Checkout.
 - **Webhook confirms.** `POST /v1/stripe/webhook` (public, signature-authenticated) handles
@@ -1343,7 +1363,14 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired`
   (+ a 45-min worker backstop) releases unpaid holds, freeing the slot.
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,
-  manage-link, and MCP cancels all refund.
+  manage-link, and MCP cancels all refund. Only Stripe's `succeeded` makes a booking
+  `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the
+  `stripe.refund` job reads it again every hour, or at once when Stripe sends
+  `refund.updated` or `refund.failed` (the event is a reason to look, the answer comes from
+  Stripe). The cancellation records its own `succeeded` only while nothing has touched that job
+  since, so an older answer never closes a refund that failed meanwhile, and a refund whose
+  state cannot be read, or whose id cannot be saved, stays `refunding`. One that `failed` or was `canceled` puts the booking back to `paid` with a failed
+  job, also when it had succeeded first; a new refund then needs an operator's retry.
 - **Surfaced everywhere:** `payment_status`/`amount_paid_cents`/`amount_paid_currency` ride on
   `booking.Booking` → REST (`GET` single + list), MCP (`get_booking`/`list_bookings`), and the
   webhook payload (default fields, omitempty so free bookings are unchanged); a `$` chip in the

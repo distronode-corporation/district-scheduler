@@ -9,6 +9,7 @@ var (
 	ErrDoubleBooked        = errors.New("booking: time slot is no longer available")
 	ErrNotFound            = errors.New("booking: not found")
 	ErrAlreadyCancelled    = errors.New("booking: already cancelled")
+	ErrChanged             = errors.New("booking: changed since it was read")
 	ErrTokenNotFound       = errors.New("booking: manage token not found or expired")
 	ErrBookingLimitReached = errors.New("booking: active booking limit reached for this invitee")
 	ErrEmailThrottled      = errors.New("booking: too many bookings from this email address")
@@ -17,6 +18,15 @@ var (
 	// seats into one, which booking_hosts' UNIQUE(booking_id, user_id) rightly refuses.
 	ErrHostAlreadyAssigned = errors.New("booking: host already attends this booking")
 )
+
+// EventRef names a calendar event completely.
+type EventRef struct {
+	BookingID  string
+	UserID     string // whose calendar it is on
+	EventID    string
+	CalendarID string
+	Provider   string
+}
 
 // Who sends a booking's calendar invite to the booker (event_types/bookings.invite_delivery,
 // migration 00068).
@@ -106,6 +116,9 @@ type CreateParams struct {
 	// creation transaction, next to the active cap, so concurrent submissions
 	// can't both slip past a read-then-write check.
 	MaxBookingsPerHour int
+	// AwaitsPayment makes the booking a hold at payment_status 'pending' from the start. Until
+	// it is paid nobody is invited, and the worker releases it if payment never comes.
+	AwaitsPayment bool
 	// InviteDelivery records who sends the booker's calendar invite for this booking:
 	// InviteByCalendar (the hosts' connected calendars; the default when empty) or
 	// InviteByCalnode (Calnode's own .ics, with the hosts' events created guestless).
