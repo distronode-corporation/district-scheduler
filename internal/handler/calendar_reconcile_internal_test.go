@@ -220,3 +220,96 @@ func TestReconcileCancellations_warningRedactsEventURL(t *testing.T) {
 		t.Errorf("the warning does not name the event:\n%s", logs.String())
 	}
 }
+
+// TestReconcileCreations_unpaidHold (#134): a checkout nobody has paid for gets no event and
+// no invite, however old it is. Payment creates one event per host, the reconciler leaves the
+// inline call its grace period, and an event that is already there is not created again.
+func TestReconcileCreations_unpaidHold(t *testing.T) {
+	f := newHostMailFixture(t)
+	old := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339Nano)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending', created_at = ?, updated_at = ? WHERE id = 'b-1'`, old, old)
+	connectFakeCalendar(t, f)
+	cal := &fakeCalendar{}
+	useCalendar(t, f, cal)
+
+	f.h.reconcileCalendar()
+	if cal.creates.Load() != 0 {
+		t.Fatalf("events created for an unpaid hold = %d; want 0", cal.creates.Load())
+	}
+
+	// Paid: the reconciler runs before the confirmation has created the event.
+	mustExec(t, f.h.db, `UPDATE event_types SET location_type = 'phone' WHERE id = 'et-team'`)
+	stop := &pausingCalendar{fakeCalendar: cal, entered: make(chan struct{}), release: make(chan struct{})}
+	useCalendar(t, f, stop)
+	if err := f.h.confirmPaidBooking(context.Background(), "b-1", "pi_1", 5000, "usd"); err != nil {
+		t.Fatal(err)
+	}
+	<-stop.entered
+	f.h.reconcileCalendar()
+	close(stop.release)
+	waitUntil(t, func() bool { return f.cap.find(bookerEmail) != nil })
+	if cal.creates.Load() != 1 {
+		t.Fatalf("events after the payment = %d; want 1", cal.creates.Load())
+	}
+
+	// The first event is still the booking's: a confirmation finds it and creates no other.
+	b, err := f.h.bookingSvc.Get(context.Background(), "b-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.dispatchBookingConfirmation(b, confirmationInput())
+	if cal.creates.Load() != 1 {
+		t.Errorf("events after a confirmation of a booking that has one = %d; want 1", cal.creates.Load())
+	}
+}
+
+// TestReconcileCreations_paidBookingStillHeals: a paid booking whose event is still missing
+// after its grace period gets it from the reconciler.
+func TestReconcileCreations_paidBookingStillHeals(t *testing.T) {
+	f := newHostMailFixture(t)
+	old := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339Nano)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'paid', created_at = ?, updated_at = ? WHERE id = 'b-1'`, old, old)
+	cal := &fakeCalendar{}
+	connectFakeCalendar(t, f)
+	useCalendar(t, f, cal)
+	f.h.reconcileCalendar()
+	f.h.reconcileCalendar()
+	if cal.creates.Load() != 1 {
+		t.Errorf("events = %d; want 1", cal.creates.Load())
+	}
+}
+
+// pausingCalendar holds the first CreateEvent until release is closed. A second one goes
+// straight through, so a test sees it.
+type pausingCalendar struct {
+	*fakeCalendar
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (p *pausingCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *pausingCalendar) CreateEvent(ctx context.Context, u string, e calendar.CreateEventParams) (string, string, string, error) {
+	first := false
+	p.once.Do(func() { first = true })
+	if first {
+		close(p.entered)
+		<-p.release
+	}
+	return p.fakeCalendar.CreateEvent(ctx, u, e)
+}
+
+func waitUntil(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting")
+		}
+	}
+}
+
+func connectFakeCalendar(t *testing.T, f hostMailFixture) {
+	t.Helper()
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-1', 'u-hana', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+}

@@ -74,8 +74,10 @@
 					<div>
 						Go to <span class="font-medium">Developers → Webhooks → Add endpoint</span> and set the URL to:
 						<code class="mt-1 block rounded bg-muted px-2 py-1 text-xs font-mono break-all">{webhookURL}</code>
-						Subscribe to <code class="rounded bg-muted px-1">checkout.session.completed</code> and
-						<code class="rounded bg-muted px-1">checkout.session.expired</code>.
+						Subscribe to <code class="rounded bg-muted px-1">checkout.session.completed</code>,
+						<code class="rounded bg-muted px-1">checkout.session.expired</code>,
+						<code class="rounded bg-muted px-1">refund.updated</code> and
+						<code class="rounded bg-muted px-1">refund.failed</code>.
 					</div>
 				</li>
 				<li class="flex gap-3">

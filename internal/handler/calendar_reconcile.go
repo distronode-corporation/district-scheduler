@@ -220,6 +220,11 @@ func (h *Handler) reconcileCancellations(ctx context.Context, gc *calendar.Servi
 // reconcileCreations creates calendar events missing from upcoming confirmed
 // bookings — hosts who should have an event but don't (the inline create failed).
 // Hosts without a destination calendar are skipped so we don't retry forever.
+//
+// A checkout nobody has paid for yet is confirmed only in name (payment_status 'pending'):
+// it gets no event, because the event invites the booker. Once it is paid, its grace period
+// starts at the payment, which moves updated_at (confirmPaidBooking), because that is when
+// its inline CreateEvent runs.
 func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) {
 	nowT := time.Now().UTC()
 	now := nowT.Format(time.RFC3339)
@@ -241,7 +246,8 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 		JOIN event_types et ON et.id = b.event_type_id
 		LEFT JOIN booking_attendees o ON o.booking_id = b.id AND o.is_organizer = 1
 		WHERE b.status = 'confirmed' AND b.end_at > ? AND b.created_at < ?
-		  AND COALESCE(bh.external_event_id, '') = ''`, now, cutoff)
+		  AND (b.payment_status = 'none' OR (b.payment_status <> 'pending' AND b.updated_at < ?))
+		  AND COALESCE(bh.external_event_id, '') = ''`, now, cutoff, cutoff)
 	if err != nil {
 		h.logger.Error("reconcile: query missing events", "error", err)
 		return

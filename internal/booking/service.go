@@ -178,6 +178,10 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	}
 
 	bookingID := uid.New()
+	paymentStatus := "none"
+	if p.AwaitsPayment {
+		paymentStatus = "pending"
+	}
 	inviteDelivery := p.InviteDelivery
 	if inviteDelivery == "" {
 		inviteDelivery = InviteByCalendar
@@ -186,10 +190,10 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO bookings
 		  (id, event_type_id, host_id, start_at, end_at, status, location_value, location_type,
-		   invite_delivery, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
+		   invite_delivery, payment_status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)`,
 		bookingID, p.EventTypeID, chosenHost, startStr, endStr, p.LocationValue, p.LocationType,
-		inviteDelivery, now, now)
+		inviteDelivery, paymentStatus, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
@@ -252,6 +256,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
+		PaymentStatus:  paymentStatus,
 		CreatedAt:      nowT,
 		UpdatedAt:      nowT,
 	}, nil
@@ -639,55 +644,73 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 // checking the new host is free at the booking's time. Returns ErrNotFound if
 // the booking doesn't exist, ErrAlreadyCancelled if it is cancelled, and
 // ErrDoubleBooked if the new host already has a confirmed booking that overlaps it or is
-// closer than the event type's buffers allow.
-// Reassigning to the current host is a no-op that returns the booking unchanged.
-func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string) (*Booking, error) {
+// closer than the event type's buffers allow, and ErrChanged if another reassignment of the
+// booking came first.
+//
+// It also returns the calendar event the old host had, for the caller to delete, empty when
+// there is none. Reassigning to the current host is a no-op that returns the booking unchanged
+// and nil: no event may be deleted then.
+func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string) (*Booking, *EventRef, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("booking: begin tx: %w", err)
+		return nil, nil, fmt.Errorf("booking: begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
 	b, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, bookingID))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if b.Status == "cancelled" {
-		return nil, ErrAlreadyCancelled
+		return nil, nil, ErrAlreadyCancelled
 	}
 	if b.HostID == newHostID {
-		return b, nil // already this host — nothing to do
+		return b, nil, nil // already this host — nothing to do
 	}
 
 	// Both hosts: the new one because its availability is being decided, the old
 	// one because a concurrent Reschedule of this booking holds that same key and
 	// must not interleave with the host change.
 	if err := lockHosts(ctx, tx, b.HostID, newHostID); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// Read again: the wait may have been for a change of this very booking.
+	hostBefore := b.HostID
+	if b, err = scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, bookingID)); err != nil {
+		return nil, nil, err
+	}
+	if b.Status == "cancelled" {
+		return nil, nil, ErrAlreadyCancelled
+	}
+	if b.HostID == newHostID {
+		return b, nil, nil
+	}
+	if b.HostID != hostBefore {
+		return nil, nil, ErrChanged
 	}
 
 	// The new host must be free at this time, buffers included, across everything they
 	// attend.
 	busyFrom, busyTo, err := conflictWindow(ctx, tx, b.EventTypeID, b.StartAt, b.EndAt)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	busy, err := hostBusy(ctx, tx, newHostID, busyFrom, busyTo, bookingID)
 	if err != nil {
-		return nil, fmt.Errorf("booking: reassign overlap: %w", err)
+		return nil, nil, fmt.Errorf("booking: reassign overlap: %w", err)
 	}
 	if busy {
-		return nil, ErrDoubleBooked
+		return nil, nil, ErrDoubleBooked
 	}
 
 	var seated int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM booking_hosts WHERE booking_id = ? AND user_id = ? AND is_primary = 0`,
 		bookingID, newHostID).Scan(&seated); err != nil {
-		return nil, fmt.Errorf("booking: reassign seat check: %w", err)
+		return nil, nil, fmt.Errorf("booking: reassign seat check: %w", err)
 	}
 	if seated > 0 {
-		return nil, ErrHostAlreadyAssigned
+		return nil, nil, ErrHostAlreadyAssigned
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -695,9 +718,20 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 		UPDATE bookings SET host_id = ?, updated_at = ? WHERE id = ?`,
 		newHostID, now, bookingID); err != nil {
 		if db.IsUniqueViolation(err) {
-			return nil, ErrDoubleBooked
+			return nil, nil, ErrDoubleBooked
 		}
-		return nil, fmt.Errorf("booking: reassign update: %w", err)
+		return nil, nil, fmt.Errorf("booking: reassign update: %w", err)
+	}
+
+	// The old host's event, read before it is forgotten, and after the UPDATE above has locked the
+	// booking. A booking from before seats existed has its event on its own row only.
+	old := EventRef{BookingID: bookingID}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(bh.user_id, ?), COALESCE(NULLIF(bh.external_event_id, ''), b.external_event_id, ''),
+		       COALESCE(bh.external_calendar_id, ''), COALESCE(bh.external_provider, '')
+		FROM bookings b LEFT JOIN booking_hosts bh ON bh.booking_id = b.id AND bh.is_primary = 1
+		WHERE b.id = ?`, b.HostID, bookingID).Scan(&old.UserID, &old.EventID, &old.CalendarID, &old.Provider); err != nil {
+		return nil, nil, fmt.Errorf("booking: reassign read event: %w", err)
 	}
 
 	// Move the primary seat in the same transaction. hostBusy reads booking_hosts, so a
@@ -710,25 +744,25 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 		       external_calendar_id = NULL, external_provider = '', needs_sync = 0
 		WHERE booking_id = ? AND is_primary = 1`, newHostID, bookingID)
 	if err != nil {
-		return nil, fmt.Errorf("booking: reassign seat: %w", err)
+		return nil, nil, fmt.Errorf("booking: reassign seat: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 { // legacy booking with no booking_hosts rows
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO booking_hosts (id, booking_id, user_id, is_primary) VALUES (?, ?, ?, 1)`,
 			uid.New(), bookingID, newHostID); err != nil {
-			return nil, fmt.Errorf("booking: reassign seat insert: %w", err)
+			return nil, nil, fmt.Errorf("booking: reassign seat insert: %w", err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("booking: reassign commit: %w", err)
+		return nil, nil, fmt.Errorf("booking: reassign commit: %w", err)
 	}
 
 	b.HostID = newHostID
 	if t, err := time.Parse(time.RFC3339Nano, now); err == nil {
 		b.UpdatedAt = t
 	}
-	return b, nil
+	return b, &old, nil
 }
 
 // CancelByToken cancels a booking authenticated by a manage token.
@@ -764,8 +798,10 @@ func (s *Service) CancelByToken(ctx context.Context, rawToken, reason string) (*
 
 // RotateManageToken invalidates all existing manage tokens for a booking and
 // issues a fresh one atomically. Called after a reschedule so that the original
-// confirmation-email link cannot be reused or undo the new time.
-func (s *Service) RotateManageToken(ctx context.Context, bookingID string) (string, error) {
+// confirmation-email link cannot be reused or undo the new time. It returns ErrChanged, and
+// changes nothing, when b is not the current booking any more: the link the booker has may be
+// the one a newer change sent.
+func (s *Service) RotateManageToken(ctx context.Context, b *Booking) (string, error) {
 	rawHex, hash, expiresAt, err := generateManageToken()
 	if err != nil {
 		return "", err
@@ -777,16 +813,32 @@ func (s *Service) RotateManageToken(ctx context.Context, bookingID string) (stri
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// The no-op UPDATE locks the booking, so it cannot change before the tokens have.
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET status = status WHERE id = ?`, b.ID); err != nil {
+		return "", fmt.Errorf("booking: rotate token: lock booking: %w", err)
+	}
+	now, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, b.ID))
+	if err != nil {
+		return "", err
+	}
+	if !now.SameMeeting(b) {
+		return "", ErrChanged
+	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM booking_manage_tokens WHERE booking_id = ?`, bookingID); err != nil {
+		`DELETE FROM booking_manage_tokens WHERE booking_id = ?`, b.ID); err != nil {
 		return "", fmt.Errorf("booking: delete old tokens: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO booking_manage_tokens (token_hash, booking_id, expires_at)
-		VALUES (?, ?, ?)`, hash, bookingID, expiresAt); err != nil {
+		VALUES (?, ?, ?)`, hash, b.ID, expiresAt); err != nil {
 		return "", fmt.Errorf("booking: insert rotated token: %w", err)
 	}
 	return rawHex, tx.Commit()
+}
+
+// SameMeeting reports whether b and o have the same status, time and host.
+func (b *Booking) SameMeeting(o *Booking) bool {
+	return b.Status == o.Status && b.HostID == o.HostID && b.StartAt.Equal(o.StartAt) && b.EndAt.Equal(o.EndAt)
 }
 
 type scanner interface {
