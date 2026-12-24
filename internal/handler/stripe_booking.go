@@ -515,6 +515,24 @@ func (h *Handler) askForRefund(ctx context.Context, sc *stripe.Client, bookingID
 // errRefundBusy asks Stripe to deliver a refund event again later.
 var errRefundBusy = errors.New("stripe: the refund's job is running")
 
+// warnReturnedTwice logs a refund that succeeded at Stripe although its booking's payment is
+// recorded as returned another way: the booker may have the money twice, and only a person can
+// tell.
+func (h *Handler) warnReturnedTwice(ctx context.Context, tx *db.Tx, refundID string) error {
+	var bookingID string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM bookings WHERE stripe_refund_id = ? AND payment_status = ?`,
+		refundID, paymentReturnedOutside).Scan(&bookingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	h.logger.WarnContext(ctx, "stripe: a refund succeeded for a payment recorded as returned outside Stripe",
+		"booking_id", bookingID, "refund_id", refundID)
+	return nil
+}
+
 // refundChanged handles Stripe's refund events. The event is only a reason to look: the
 // booking's refund job reads the refund's current state from Stripe, so events that come
 // twice or out of order do no harm. A refund this app did not make is ignored.
@@ -545,6 +563,9 @@ func (h *Handler) refundChanged(ctx context.Context, r *stripe.Refund) error {
 		 WHERE stripe_refund_id = ? AND stripe_refund_id <> ''
 		   AND status = 'cancelled' AND payment_status IN ('paid', 'refunding')`, r.ID).Scan(&bookingID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if r.Succeeded() {
+			return h.warnReturnedTwice(ctx, tx, r.ID)
+		}
 		return nil
 	}
 	if err != nil {

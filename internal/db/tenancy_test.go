@@ -336,13 +336,13 @@ func TestPostgres_appRoleCannotUseThePlatformTables(t *testing.T) {
 	ctx := context.Background()
 	const insert = `INSERT INTO refunds_returned_outside
 		(id, workspace_id, booking_id, stripe_payment_intent_id, amount_cents, currency, actor, reason, created_at)
-		VALUES (?, 'default', 'bk', 'pi', 5000, 'usd', 'finance', 'cash', '2026-06-01T00:00:00Z')`
-	if _, err := platform.ExecContext(ctx, insert, "by-platform"); err != nil {
+		VALUES (?, 'default', 'bk', ?, 5000, 'usd', 'finance', 'cash', '2026-06-01T00:00:00Z')`
+	if _, err := platform.ExecContext(ctx, insert, "by-platform", "pi_1"); err != nil {
 		t.Fatalf("platform role: %v", err)
 	}
 
 	tenant := app.ForWorkspace(db.DefaultWorkspaceID)
-	if _, err := tenant.ExecContext(ctx, insert, "by-app"); err == nil {
+	if _, err := tenant.ExecContext(ctx, insert, "by-app", "pi_2"); err == nil {
 		t.Error("the application role wrote a record")
 	}
 	var n int

@@ -419,10 +419,15 @@ func (w *Worker) Poll(ctx context.Context) {
 // refunding, with a payment intent, changed since the first argument (twice), and
 // with no stripe.refund job under the id the handler uses. It matches the partial
 // index idx_bookings_refund_due (migration 00079).
+//
+// ⛔ Never a payment recorded as returned outside Stripe: a workspace restored from an export
+// made before the record owes it again, and the money would go back twice.
 const refundDueWhere = `b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
 		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
 		  AND (b.updated_at > ? OR b.created_at > ?)
-		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)`
+		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)
+		  AND NOT EXISTS (SELECT 1 FROM refunds_returned_outside r
+		                  WHERE r.stripe_payment_intent_id = b.stripe_payment_intent_id)`
 
 // sweepRefunds runs the refund backstop.
 //

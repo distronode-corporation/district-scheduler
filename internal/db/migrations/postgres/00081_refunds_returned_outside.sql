@@ -3,8 +3,8 @@
 -- so, why, when, and how much. The platform route .../refunds/{bookingId}/returned writes it.
 --
 -- The record has to be there when the booking and its workspace are gone, so neither id is a
--- foreign key. It is keyed by its own id because a workspace restored from an older export
--- can owe the same booking again.
+-- foreign key. A payment has one record: a workspace restored from an older export can owe the
+-- same booking again, and is then marked with the record that is there.
 --
 -- actor is a work role and reason the way the money went back. The CHECKs keep free text out:
 -- a row that outlives the workspace must not be able to hold a name.
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS refunds_returned_outside (
     id                       TEXT PRIMARY KEY,
     workspace_id             TEXT NOT NULL,
     booking_id               TEXT NOT NULL,
-    stripe_payment_intent_id TEXT NOT NULL,
+    stripe_payment_intent_id TEXT NOT NULL UNIQUE,
     amount_cents             BIGINT NOT NULL,
     currency                 TEXT NOT NULL,
     actor                    TEXT NOT NULL CHECK (actor IN ('finance', 'support', 'other')),

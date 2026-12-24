@@ -26,7 +26,8 @@ import (
 
 // unfinishedRefundWhere is a booking whose money is held and is owed back: cancelled,
 // paid, and not refunded, whatever its stripe.refund job says and however old it is. It is
-// the worker's refundDueWhere without the 7-day window and without the "no job" condition.
+// the worker's refundDueWhere without the 7-day window, the "no job" condition and the one
+// about a payment recorded as returned.
 //
 // A cancelled booking still at 'pending' is not in it: no money is held for it yet.
 const unfinishedRefundWhere = `b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
@@ -163,7 +164,7 @@ func (h *Handler) writeUnfinishedRefunds(w http.ResponseWriter, total int, list 
 	h.writeJSON(w, http.StatusConflict, map[string]any{
 		"error": "unfinished_refunds",
 		"message": "This workspace has " + what + " not finished. " +
-			"Wait until every refund is finished, or retry it, then delete the workspace.",
+			"Wait until every refund is finished, retry it, or record that the money went back another way, then delete the workspace.",
 		"count":   total,
 		"refunds": list,
 	})
@@ -320,6 +321,22 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback() //nolint:errcheck
 	workspaceID, bookingID := owed.workspaceID, owed.bookingID
 
+	// A workspace restored from an export made before the record owes this refund again.
+	var recorded int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refunds_returned_outside
+		 WHERE stripe_payment_intent_id = ?`, owed.intentID).Scan(&recorded); err != nil {
+		fail("read the record", err)
+		return
+	}
+	if recorded > 0 {
+		h.writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "recorded_as_returned",
+			"message": "This payment is recorded as returned outside Stripe, so it is not refunded again. " +
+				"Send the returned request again to mark this booking with that record.",
+		})
+		return
+	}
+
 	// If the refund at Stripe failed, the job may make a new one in its place. It is this
 	// refund's id that is allowed, so a new one that fails too needs a retry of its own.
 	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id
@@ -368,6 +385,9 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 //
 // The record is written with the booking in one transaction and is there when the booking
 // and its workspace are gone. The log line names the record, which has who and why.
+//
+// A payment has one record. A workspace restored from an export made before it owes the
+// refund again: the booking is then marked with the record that is there, which stays as it is.
 func (h *Handler) ReturnRefund(w http.ResponseWriter, r *http.Request) {
 	if !h.platformAuthorized(w, r) {
 		return
@@ -385,30 +405,69 @@ func (h *Handler) ReturnRefund(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback() //nolint:errcheck
 
 	recordID, now := uid.New(), time.Now().UTC().Format(time.RFC3339)
-	if _, err := tx.ExecContext(ctx, `
+	written, err := tx.ExecContext(ctx, `
 		INSERT INTO refunds_returned_outside (id, workspace_id, booking_id, stripe_payment_intent_id,
 			amount_cents, currency, actor, reason, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (stripe_payment_intent_id) DO NOTHING`,
 		recordID, owed.workspaceID, owed.bookingID, owed.intentID,
-		owed.amount, owed.currency, req.Actor, req.Reason, now); err != nil {
+		owed.amount, owed.currency, req.Actor, req.Reason, now)
+	if err != nil {
 		fail("write the record", err)
 		return
+	}
+	n, err := written.RowsAffected()
+	if err != nil {
+		fail("write the record", err)
+		return
+	}
+	existing, recordedAt := n == 0, now
+	if existing {
+		var same bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT id, created_at, booking_id = ? AND amount_cents = ? AND currency = ?
+			FROM refunds_returned_outside WHERE stripe_payment_intent_id = ?`,
+			owed.bookingID, owed.amount, owed.currency, owed.intentID).Scan(&recordID, &recordedAt, &same); err != nil {
+			fail("read the record", err)
+			return
+		}
+		if !same {
+			h.writeJSON(w, http.StatusConflict, map[string]any{
+				"error": "record_differs",
+				"message": "This payment is already recorded as returned outside Stripe, for another booking, amount or currency. " +
+					"Nothing was changed.",
+				"record_id": recordID,
+			})
+			return
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET payment_status = ?, updated_at = ?
 		 WHERE workspace_id = ? AND id = ?`, paymentReturnedOutside, now, owed.workspaceID, owed.bookingID); err != nil {
 		fail("update the booking", err)
 		return
 	}
+	// Settled, so its job does not stay among the failed ones, which are never purged.
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', finished_at = ?
+		 WHERE workspace_id = ? AND id = ?`, now, owed.workspaceID, refundJobType+":"+owed.bookingID); err != nil {
+		fail("settle the job", err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		fail("commit", err)
 		return
 	}
-	h.logger.WarnContext(ctx, "platform: payment recorded as returned outside Stripe",
-		"workspace_id", owed.workspaceID, "booking_id", owed.bookingID, "record_id", recordID,
-		"amount_paid_cents", owed.amount, "currency", owed.currency)
+	if existing {
+		h.logger.WarnContext(ctx, "platform: booking marked again with an existing record of a payment returned outside Stripe",
+			"workspace_id", owed.workspaceID, "booking_id", owed.bookingID, "record_id", recordID)
+	} else {
+		h.logger.WarnContext(ctx, "platform: payment recorded as returned outside Stripe",
+			"workspace_id", owed.workspaceID, "booking_id", owed.bookingID, "record_id", recordID,
+			"amount_paid_cents", owed.amount, "currency", owed.currency)
+	}
 	h.writeJSON(w, http.StatusOK, map[string]any{
 		"booking_id": owed.bookingID, "payment_status": paymentReturnedOutside, "record_id": recordID,
-		"amount_paid_cents": owed.amount, "amount_paid_currency": owed.currency, "recorded_at": now,
+		"amount_paid_cents": owed.amount, "amount_paid_currency": owed.currency, "recorded_at": recordedAt,
+		"existing_record": existing,
 	})
 }
 

@@ -240,8 +240,10 @@ Fork-authored, not yet offered upstream.
   kept its workspace from being deleted for good. `POST
   /v1/platform/workspaces/{id}/refunds/{bookingId}/returned` records that the money went back
   another way, which work role says so and how; nothing is sent to Stripe. The record has no
-  free text, stays after the workspace is deleted and is not removed automatically. Migration
-  00081 adds its table. See docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
+  free text, stays after the workspace is deleted and is not removed automatically. A payment
+  has one record, and a workspace restored from an older export does not refund it again, except
+  by a refund job that was still queued in that export. Migration 00081 adds the table. See
+  docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
 - **`payment_status` has a new value, `returned_outside_stripe`**, for such a booking. The booking
   API and the MCP tools answer with it. No webhook delivers it today, because the events that
   carry `payment_status` are sent before the change can happen. Accept values you do not know in

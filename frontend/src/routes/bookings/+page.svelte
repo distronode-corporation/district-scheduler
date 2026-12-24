@@ -440,6 +440,8 @@
 									<Badge class="border-emerald-200 bg-emerald-50 text-emerald-700">{fmtMoney(b.amount_paid_cents, b.amount_paid_currency)}</Badge>
 								{:else if b.payment_status === 'refunded'}
 									<Badge variant="secondary" class="text-muted-foreground">refunded</Badge>
+								{:else if b.payment_status === 'returned_outside_stripe'}
+									<Badge variant="secondary" class="text-muted-foreground">{payLabel[b.payment_status]}</Badge>
 								{:else if b.payment_status === 'pending'}
 									<Badge class="border-amber-200 bg-amber-50 text-amber-700">unpaid</Badge>
 								{/if}
