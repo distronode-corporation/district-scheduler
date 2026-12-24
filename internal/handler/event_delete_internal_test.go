@@ -273,3 +273,93 @@ func TestReassignHost_isNotSavedWithoutItsEventDeletion(t *testing.T) {
 		t.Error("the failed reassignment changed the booking")
 	}
 }
+
+// An event that could not be saved, nor deleted at once, is deleted by the worker (#161).
+func TestKeepHostEvent_failedRemovalIsRetried(t *testing.T) {
+	f, p, poll := newEventDeleteFixture(t)
+	p.err = errors.New("calendar: timed out")
+	if f.h.keepHostEvent(f.h.getCal(), hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "ev-9", calendarID: "cal-1", provider: "caldav"}) {
+		t.Fatal("a second event was saved on the seat")
+	}
+	p.err = nil
+	poll()
+	if job, _ := deletionJob(t, f); job != "done" || len(p.deletes) != 2 || p.deletes[1] != "u-hana cal-1 ev-9" {
+		t.Errorf("job %q, deletes %v; want done and ev-9 twice", job, p.deletes)
+	}
+}
+
+// When it is not known whether the event was saved, it is not deleted at once: the booking may
+// have it, or have it a moment later. The worker looks again after a minute (#161).
+func TestKeepHostEvent_unknownOutcome(t *testing.T) {
+	e := hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "ev-9", calendarID: "cal-1", provider: "caldav"}
+	setup := func(t *testing.T) (f hostMailFixture, p *flakyCalendar, poll func()) {
+		f, p, poll = newEventDeleteFixture(t)
+		mustExec(t, f.h.db, `UPDATE bookings SET external_event_id = NULL`)
+		mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = NULL`)
+		return f, p, poll
+	}
+	loseCommit := func(t *testing.T) (restore func()) {
+		old := commitHostEvent
+		commitHostEvent = func(tx *db.Tx) error {
+			_ = tx.Rollback()
+			return errors.New("commit: timed out")
+		}
+		restore = func() { commitHostEvent = old }
+		t.Cleanup(restore)
+		return restore
+	}
+	keep := func(t *testing.T, f hostMailFixture, p *flakyCalendar) {
+		t.Helper()
+		if f.h.keepHostEvent(f.h.getCal(), e) {
+			t.Error("reported as saved")
+		}
+		if job, _ := deletionJob(t, f); job != "pending" || len(p.deletes) != 0 {
+			t.Fatalf("job %q, deletes %v; want pending and none yet", job, p.deletes)
+		}
+	}
+
+	t.Run("saved just afterwards", func(t *testing.T) {
+		f, p, poll := setup(t)
+		restore := loseCommit(t)
+		keep(t, f, p)
+		restore()
+		if err := f.h.saveHostEvent(e); err != nil { // as the late commit does
+			t.Fatal(err)
+		}
+		poll()
+		if job, _ := deletionJob(t, f); job != "done" || len(p.deletes) != 0 {
+			t.Errorf("job %q, deletes %v; want done and none, the booking has the event", job, p.deletes)
+		}
+	})
+	t.Run("never saved", func(t *testing.T) {
+		f, p, poll := setup(t)
+		loseCommit(t)
+		keep(t, f, p)
+		poll()
+		if job, _ := deletionJob(t, f); job != "done" || len(p.deletes) != 1 {
+			t.Errorf("job %q, deletes %v; want done, 1", job, p.deletes)
+		}
+	})
+	t.Run("database not readable", func(t *testing.T) {
+		f, p, poll := setup(t)
+		mustExec(t, f.h.db, `ALTER TABLE booking_hosts RENAME TO unavailable`)
+		keep(t, f, p)
+		poll()
+		if job, _ := deletionJob(t, f); job != "pending" || len(p.deletes) != 0 {
+			t.Errorf("still not readable: job %q, deletes %v; want pending, none", job, p.deletes)
+		}
+		mustExec(t, f.h.db, `ALTER TABLE unavailable RENAME TO booking_hosts`)
+		poll()
+		if job, _ := deletionJob(t, f); job != "done" || len(p.deletes) != 1 {
+			t.Errorf("job %q, deletes %v; want done, 1", job, p.deletes)
+		}
+	})
+	t.Run("not queued either", func(t *testing.T) {
+		f, p, _ := setup(t)
+		loseCommit(t)
+		mustExec(t, f.h.db, `ALTER TABLE jobs RENAME TO unavailable`)
+		if f.h.keepHostEvent(f.h.getCal(), e) || len(p.deletes) != 1 {
+			t.Errorf("deletes %v; want 1, nothing else would remove the event", p.deletes)
+		}
+	})
+}

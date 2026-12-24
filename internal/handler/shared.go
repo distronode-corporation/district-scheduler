@@ -76,6 +76,10 @@ type shared struct {
 	calCache *tenantCache[*calendar.Service]
 	calNudge chan struct{} // buffered(1): wakes the calendar reconciler after a failed inline op
 
+	// skipsLogged holds the bookings reconcileCreations has logged a skipped event for. Only the
+	// reconciler's goroutine uses it.
+	skipsLogged map[string]struct{}
+
 	baseURL       string
 	publicBaseURL string
 

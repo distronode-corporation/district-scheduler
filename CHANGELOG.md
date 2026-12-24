@@ -214,6 +214,10 @@ Fork-authored, not yet offered upstream.
   three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
   that is still running can take bookings while they are built. Start one new instance at a
   time.
+- **A calendar event is saved completely or removed again.** Its id is kept in two places,
+  written one after the other. When only one of the writes succeeded, or neither, the
+  calendar reconciler made a second event and the first stayed for good. The same happened
+  when two parts of the server made the event of one host at the same time (#161).
 - **Deleting the old host's calendar event after a reassignment is tried again.** It was one
   call, so when the calendar did not answer, or the process stopped first, the event stayed
   on the old host's calendar and nothing knew of it any more. Reassigning now queues a

@@ -14,6 +14,9 @@ import (
 // booking state and Google Calendar. Failed inline ops also nudge it to run sooner.
 const calReconcileInterval = 2 * time.Minute
 
+// maxSkipsLogged bounds shared.skipsLogged.
+const maxSkipsLogged = 1000
+
 // StartCalendarReconciler launches the calendar reconciler: a pass at startup,
 // then on a ticker, plus whenever an inline calendar op fails (nudge). It heals
 // divergence between booking state and the calendar — deleting events left behind
@@ -225,6 +228,10 @@ func (h *Handler) reconcileCancellations(ctx context.Context, gc *calendar.Servi
 // it gets no event, because the event invites the booker. Once it is paid, its grace period
 // starts at the payment, which moves updated_at (confirmPaidBooking), because that is when
 // its inline CreateEvent runs.
+//
+// An event that could not be saved (saveHostEvent) is not made, or it would be made again every
+// time. That is logged once per booking for each run of the server, for up to maxSkipsLogged
+// bookings.
 func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) {
 	nowT := time.Now().UTC()
 	now := nowT.Format(time.RFC3339)
@@ -233,12 +240,12 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 	cutoff := nowT.Add(-5 * time.Minute).Format(time.RFC3339)
 	type missing struct {
 		bookingID, userID, etName, orgName, orgEmail, orgLocale, startStr, endStr string
-		locationType, bookingLoc, inviteMode                                      string
+		bookingHost, locationType, bookingLoc, inviteMode                         string
 		isPrimary                                                                 bool
 	}
 	var items []missing
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT bh.booking_id, bh.user_id, bh.is_primary, et.name, COALESCE(NULLIF(b.location_type, ''), et.location_type),
+		SELECT bh.booking_id, bh.user_id, bh.is_primary, b.host_id, et.name, COALESCE(NULLIF(b.location_type, ''), et.location_type),
 		       COALESCE(b.location_value, ''), b.invite_delivery,
 		       COALESCE(o.name, ''), COALESCE(o.email, ''), COALESCE(o.locale, ''), b.start_at, b.end_at
 		FROM booking_hosts bh
@@ -255,7 +262,7 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 	for rows.Next() {
 		var m missing
 		var primary int
-		if err := rows.Scan(&m.bookingID, &m.userID, &primary, &m.etName, &m.locationType,
+		if err := rows.Scan(&m.bookingID, &m.userID, &primary, &m.bookingHost, &m.etName, &m.locationType,
 			&m.bookingLoc, &m.inviteMode, &m.orgName, &m.orgEmail, &m.orgLocale, &m.startStr, &m.endStr); err == nil {
 			m.isPrimary = primary != 0
 			items = append(items, m)
@@ -271,6 +278,14 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 		}
 		if !has {
 			continue // host has no calendar to write to — nothing to heal
+		}
+		if m.isPrimary && m.userID != m.bookingHost {
+			if _, logged := h.skipsLogged[m.bookingID]; !logged && len(h.skipsLogged) < maxSkipsLogged {
+				h.skipsLogged[m.bookingID] = struct{}{}
+				h.logger.Warn("calendar event skipped: it could not be saved for this booking",
+					"booking_id", m.bookingID)
+			}
+			continue
 		}
 		start, err1 := time.Parse(time.RFC3339, m.startStr)
 		end, err2 := time.Parse(time.RFC3339, m.endStr)
@@ -305,24 +320,7 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 		if eventID == "" {
 			continue
 		}
-		if _, err := h.db.ExecContext(ctx,
-			`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-			 external_provider = ?
-			 WHERE booking_id = ? AND user_id = ?`,
-			eventID, calID, provider, m.bookingID, m.userID); err != nil {
-			h.logger.Error("reconcile: save healed event id", "error", err, "booking_id", m.bookingID)
-		}
-		if m.isPrimary {
-			if _, err := h.db.ExecContext(ctx,
-				`UPDATE bookings SET external_event_id = ? WHERE id = ?`, eventID, m.bookingID); err != nil {
-				h.logger.Error("reconcile: save healed booking event id", "error", err, "booking_id", m.bookingID)
-			}
-			if link != "" {
-				if _, err := h.db.ExecContext(ctx,
-					`UPDATE bookings SET location_value = ? WHERE id = ?`, link, m.bookingID); err != nil {
-					h.logger.Error("reconcile: save healed meet link", "error", err, "booking_id", m.bookingID)
-				}
-			}
-		}
+		h.keepHostEvent(gc, hostEvent{bookingID: m.bookingID, hostID: m.userID, isPrimary: m.isPrimary,
+			eventID: eventID, calendarID: calID, provider: provider, link: link})
 	}
 }

@@ -313,3 +313,35 @@ func connectFakeCalendar(t *testing.T, f hostMailFixture) {
 		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
 		VALUES ('cc-1', 'u-hana', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
 }
+
+// TestReconcileCreations_skippedEventIsLoggedOnce: an event that could not be saved is not made,
+// and that is logged once, not with every sweep. What remembers it is bounded.
+func TestReconcileCreations_skippedEventIsLoggedOnce(t *testing.T) {
+	f := newHostMailFixture(t)
+	connectFakeCalendar(t, f)
+	mustExec(t, f.h.db, `UPDATE bookings SET created_at = '2026-01-01T00:00:00.000Z', host_id = 'u-nico' WHERE id = 'b-1'`)
+	p := &slowCalendar{}
+	useCalendar(t, f, p)
+	var logs bytes.Buffer
+	f.h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	for range 2 {
+		f.h.reconcileCalendarPass()
+	}
+	if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "booking_id=b-1") || strings.Contains(got, "u-") {
+		t.Errorf("two sweeps logged %q; want one line with the booking and no host", got)
+	}
+	if len(p.times) != 0 {
+		t.Errorf("events made = %d; want none", len(p.times))
+	}
+
+	f.h.skipsLogged = make(map[string]struct{})
+	for i := range maxSkipsLogged {
+		f.h.skipsLogged[fmt.Sprint(i)] = struct{}{}
+	}
+	logs.Reset()
+	f.h.reconcileCalendarPass()
+	if len(f.h.skipsLogged) != maxSkipsLogged || logs.Len() != 0 {
+		t.Errorf("at the limit: %d bookings remembered, logged %q; want %d and nothing", len(f.h.skipsLogged), logs.String(), maxSkipsLogged)
+	}
+}

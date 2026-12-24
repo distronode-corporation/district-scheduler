@@ -25,7 +25,7 @@ func (e noRetry) Unwrap() error { return e.error }
 // JobDeleteCalendarEvent (worker job) deletes the calendar event a reassigned booking left on
 // its former host's calendar. The job is queued in the transaction that moves the seat
 // (booking.QueueEventDeletion). The reassignment also tries once by itself and drops the job when
-// that works.
+// that works. An event that could not be saved (keepHostEvent) gets the same job.
 //
 // Deleting an event a second time is harmless.
 func (h *Handler) JobDeleteCalendarEvent(ctx context.Context, workspaceID, payload string) error {

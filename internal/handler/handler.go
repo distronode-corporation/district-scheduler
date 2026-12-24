@@ -249,6 +249,7 @@ func New(database *db.DB, logger *slog.Logger) *Handler {
 		shared: &shared{
 			logger:        logger,
 			calNudge:      make(chan struct{}, 1),
+			skipsLogged:   make(map[string]struct{}),
 			mailerCache:   newSettingsCache[mailer.Mailer](),
 			calCache:      newTenantCache[*calendar.Service](),
 			llmCache:      newSettingsCache[*llm.Client](),

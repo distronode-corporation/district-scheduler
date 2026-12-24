@@ -1250,8 +1250,6 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 			}
 			continue
 		}
-		// Record the per-host event ID so it can be cancelled later. The primary's id
-		// also lives on the booking row for back-compat.
 		ctx, cancel := context.WithTimeout(allCtx, networkCallTimeout)
 		eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
 			// The attendee is added as a calendar invitee below, so this text reaches
@@ -1275,33 +1273,17 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 		if eventID == "" {
 			continue
 		}
-		// Record WHICH calendar too. Reschedule and cancel use it instead of
-		// re-resolving the host's destination, so changing that later cannot orphan
-		// this event (see migration 00055).
-		if err := h.execLocal(
-			`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-			 external_provider = ?
-			 WHERE booking_id = ? AND user_id = ?`,
-			eventID, calID, provider, b.ID, host.UserID); err != nil {
-			h.logger.Error("save host gcal event id", "error", err, "booking_id", b.ID)
-		}
-		if !host.IsPrimary {
+		if !h.keepHostEvent(gc, hostEvent{bookingID: b.ID, hostID: host.UserID, isPrimary: host.IsPrimary,
+			eventID: eventID, calendarID: calID, provider: provider, link: link}) {
+			h.nudgeCalendarReconcile() // the host is without an event again
 			continue
 		}
-		if err := h.execLocal(
-			`UPDATE bookings SET external_event_id = ? WHERE id = ?`, eventID, b.ID); err != nil {
-			h.logger.Error("save gcal event id", "error", err, "booking_id", b.ID)
-		}
-		// Persist the generated Meet link so the confirmation emails (sent
-		// afterwards), the booking record, and the manage page show it. bData
-		// feeds the emails; updating it here reaches every send that follows.
-		if link != "" {
+		// The generated Meet link is on the booking now, for the manage page. bData feeds
+		// the confirmation emails (sent afterwards); updating it here reaches every send
+		// that follows.
+		if host.IsPrimary && link != "" {
 			meetURL = link
 			bData.LocationValue = link
-			if err := h.execLocal(
-				`UPDATE bookings SET location_value = ? WHERE id = ?`, link, b.ID); err != nil {
-				h.logger.Error("save meet link", "error", err, "booking_id", b.ID)
-			}
 		}
 	}
 }

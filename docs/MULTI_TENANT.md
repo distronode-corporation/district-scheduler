@@ -537,9 +537,9 @@ deliver. After an outage, or with failed deliveries in the Stripe dashboard, res
 a payment whose event arrives after the delete has to be refunded in Stripe.
 
 A delete also ends the retries of a Zoom meeting that could not be deleted yet (`zoom.delete`
-jobs), and of a reassigned booking's event on its former host's calendar (`calendar.delete`
-jobs). It is not refused for that; such a meeting has to be deleted in Zoom, and such an event
-in that calendar.
+jobs), and of a reassigned booking's event on its former host's calendar, or an event that could
+not be saved (`calendar.delete` jobs). It is not refused for that; such a meeting has to be
+deleted in Zoom, and such an event in that calendar.
 
 ### The member API
 

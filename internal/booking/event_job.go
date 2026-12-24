@@ -10,7 +10,7 @@ import (
 )
 
 // EventDeleteJob is the worker job that deletes one calendar event no booking points at: that of
-// the host a booking was reassigned from.
+// the host a booking was reassigned from, or one that could not be saved.
 const EventDeleteJob = "calendar.delete"
 
 // eventDeleteMaxAttempts bounds the retries: with the worker's backoff ten attempts cover
