@@ -248,9 +248,12 @@ func TestPostgres_PlatformMembers_archiveLeavesAMemberPromotedToOwnerMeanwhile(t
 // A member removed or archived meanwhile is not in the workspace any more, which the
 // platform's archive route answers with 404, not with the owner's 409.
 func TestPostgres_PlatformMembers_archiveOfAMemberGoneMeanwhileIsNotFound(t *testing.T) {
-	for name, competing := range map[string]string{
-		"removed":  `DELETE FROM users WHERE id = 'arch4-m'`,
-		"archived": `UPDATE users SET archived_at = '2026-01-01T00:00:00Z' WHERE id = 'arch4-m'`,
+	for name, tc := range map[string]struct {
+		competing string
+		wantKept  int
+	}{
+		"removed":  {`DELETE FROM users WHERE id = 'arch4-m'`, 0},
+		"archived": {`UPDATE users SET archived_at = '2026-01-01T00:00:00Z' WHERE id = 'arch4-m'`, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			routes, _, _, platform := memberAPI(t)
@@ -260,7 +263,7 @@ func TestPostgres_PlatformMembers_archiveOfAMemberGoneMeanwhileIsNotFound(t *tes
 				t.Fatalf("insert member: %v", err)
 			}
 
-			rec := raceAgainst(t, platform, []string{competing}, `UPDATE users SET archived_at = `,
+			rec := raceAgainst(t, platform, []string{tc.competing}, `UPDATE users SET archived_at = `,
 				func(rec *httptest.ResponseRecorder) {
 					req := httptest.NewRequest(http.MethodPost, "/v1/platform/workspaces/arch4/users/arch4-m/archive", nil)
 					req.SetPathValue("id", "arch4")
@@ -272,11 +275,11 @@ func TestPostgres_PlatformMembers_archiveOfAMemberGoneMeanwhileIsNotFound(t *tes
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("status %d, body %s; want 404", rec.Code, rec.Body.String())
 			}
-			var changed int
+			var kept int
 			scanRow(t, platform.QueryRow(
-				`SELECT COUNT(*) FROM users WHERE id = 'arch4-m' AND archived_at <> '2026-01-01T00:00:00Z'`), &changed)
-			if changed != 0 {
-				t.Error("the earlier archive's time was overwritten")
+				`SELECT COUNT(*) FROM users WHERE id = 'arch4-m' AND archived_at = '2026-01-01T00:00:00Z'`), &kept)
+			if kept != tc.wantKept {
+				t.Errorf("%d rows with the earlier archive's time; want %d", kept, tc.wantKept)
 			}
 		})
 	}
@@ -354,7 +357,9 @@ func raceAgainst(t *testing.T, database *db.DB, competing []string, statementPre
 
 // waitForBlockedWrite returns once a backend is running the handler's contested write,
 // named by the start of its statement text. A backend waiting on the held row lock is
-// also `active`, so this covers both "about to block" and "blocked". It fails the test if
+// also `active`, so this covers both "about to block" and "blocked". Every test has its own
+// schema in one database, so only a backend with a lock in this schema counts: another
+// package may run the same statement at that moment. It fails the test if
 // the handler finishes first, or if the write is never seen in 30s: either way the
 // interleaving under test was not reached, and the assertions after the commit would
 // pass on ordinary precondition checks alone.
@@ -369,8 +374,10 @@ func waitForBlockedWrite(t *testing.T, database *db.DB, done <-chan struct{}, st
 		}
 		var running int
 		if err := database.QueryRow(`
-			SELECT COUNT(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND state = 'active' AND query LIKE ?`,
+			SELECT COUNT(*) FROM pg_stat_activity a
+			WHERE a.datname = current_database() AND a.state = 'active' AND a.query LIKE ?
+			AND EXISTS (SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+				WHERE l.pid = a.pid AND c.relnamespace = current_schema()::text::regnamespace)`,
 			statementPrefix+"%").Scan(&running); err != nil {
 			t.Fatalf("read pg_stat_activity: %v", err)
 		}
