@@ -400,11 +400,14 @@ Fork-authored, not yet offered upstream.
   at most 1,000 characters for the reason, and so do the API and the `booking.cancelled`
   webhook. The name still comes from the signed-in account. The reasons a booker or an
   assistant gives are cleaned the same way.
+- **For API clients: a `reason` sent to `POST /v1/bookings/{id}/cancel` now reaches the booker.**
+  It was accepted and ignored before. Do not put an internal note there.
 - **The pages no longer promise an email that is not sent.** The booking page, the embedded
   widget and the manage page said that a confirmation email had been sent even when no mail
   server was set up or the host had turned that email off. The answers to booking, moving
   and cancelling carry the new `will_email_attendee`, and the sentence shows only when it is
-  true.
+  true. The cancel question on the manage page promises an email to the booker and the host
+  only when both get one.
 - **Cancelling an archived member's bookings sends no reason.** The Members page sent "Host is
   being archived", which the booker would now have read.
 

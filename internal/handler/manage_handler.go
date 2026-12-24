@@ -51,7 +51,7 @@ type managePageData struct {
 	CurrentStartISO string // RFC3339 for JS
 	OrganizerTZ     string
 	Status          string // "confirmed" or "cancelled"
-	CancelEmail     bool   // the booker gets an email when they cancel
+	CancelEmail     bool   // the booker and the host get an email when the booker cancels
 	TokenInvalid    bool   // token not found or expired
 	// Tracking
 	HeadHTML         template.HTML
@@ -166,7 +166,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		CurrentStartISO:  b.StartAt.UTC().Format(time.RFC3339),
 		OrganizerTZ:      orgTZ,
 		Status:           b.Status,
-		CancelEmail:      *h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref),
+		CancelEmail:      *h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancelNoticePref),
 	}
 	h.renderManage(w, r, data, loc)
 }
@@ -413,7 +413,7 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := toBookingJSON(b)
-	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancelNoticePref)
 	h.writeJSON(w, http.StatusOK, out)
 
 	// Same multi-host fan-out as the admin cancel path (Group bookings remove the

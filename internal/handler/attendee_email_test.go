@@ -77,8 +77,9 @@ func TestWillEmailAttendee(t *testing.T) {
 	}
 }
 
-// TestManagePage_cancelQuestionInEveryLanguage: with the cancellation emails off, the page asks
-// with the notice's own first sentence, unchanged, and promises no email.
+// TestManagePage_cancelQuestionInEveryLanguage: the notice promises an email to the
+// booker and to the host. With either one off, the page asks with the notice's own first
+// sentence, unchanged, and promises no email.
 func TestManagePage_cancelQuestionInEveryLanguage(t *testing.T) {
 	h, database, apiKey, _ := setupWorkspaceWithDB(t)
 	slug, _ := seedEventTypeHTTP(t, h, apiKey)
@@ -96,8 +97,8 @@ func TestManagePage_cancelQuestionInEveryLanguage(t *testing.T) {
 		if !ok || strings.Count(first, ".") != 1 || about == "" {
 			t.Errorf("%s: %q is not the first sentence of %q", l.Code, first, full)
 		}
-		for _, emails := range []int{1, 0} {
-			if _, err := database.Exec(`UPDATE users SET notify_cancellation = ?`, emails); err != nil {
+		for _, emails := range [][2]int{{1, 1}, {0, 1}, {1, 0}, {0, 0}} {
+			if _, err := database.Exec(`UPDATE users SET notify_cancellation = ?, notify_host_cancel = ?`, emails[0], emails[1]); err != nil {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(http.MethodGet, "/manage/"+tok, nil)
@@ -108,11 +109,11 @@ func TestManagePage_cancelQuestionInEveryLanguage(t *testing.T) {
 			page := html.UnescapeString(rec.Body.String())
 			// As drawn: the page also carries the whole catalog for its script.
 			want, other := ">"+full+"<", ">"+first+"<"
-			if emails == 0 {
+			if emails != [2]int{1, 1} {
 				want, other = other, want
 			}
 			if !strings.Contains(page, want) || strings.Contains(page, other) {
-				t.Errorf("%s, emails %d: the page does not ask with %q alone", l.Code, emails, want)
+				t.Errorf("%s, emails (booker, host) %v: the page does not ask with %q alone", l.Code, emails, want)
 			}
 		}
 	}

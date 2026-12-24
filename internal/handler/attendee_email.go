@@ -59,3 +59,7 @@ func (h *Handler) willEmailAttendee(ctx context.Context, bookingID, hostID strin
 func confirmationPref(p hostPrefs) bool { return p.NotifyConfirmation }
 func cancellationPref(p hostPrefs) bool { return p.NotifyCancellation }
 func reschedulePref(p hostPrefs) bool   { return p.NotifyReschedule }
+
+// cancelNoticePref is for the manage page's question, which promises an email to the booker
+// and to the host in one sentence: it holds only when both are sent.
+func cancelNoticePref(p hostPrefs) bool { return p.NotifyCancellation && p.NotifyHostCancel }
