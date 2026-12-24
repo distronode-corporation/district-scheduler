@@ -81,10 +81,12 @@ func (h *Handler) ArchiveUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	// The owner check above ran on a read outside this transaction, so it is repeated in the
-	// UPDATE itself: a member made owner in the meantime is not archived.
+	// The checks above ran on a read outside this transaction, so they are repeated in the
+	// UPDATE itself: a member made owner in the meantime is not archived, and one archived in
+	// the meantime keeps who archived them.
 	res, err := tx.ExecContext(r.Context(),
-		`UPDATE users SET archived_at = ?, archived_by = ? WHERE id = ? AND is_owner = 0`, now, actor.ID, targetID)
+		`UPDATE users SET archived_at = ?, archived_by = ?
+		 WHERE id = ? AND is_owner = 0 AND archived_at IS NULL`, now, actor.ID, targetID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "archive user: set archived_at", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

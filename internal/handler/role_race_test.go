@@ -56,7 +56,7 @@ func TestDeleteUser_doesNotRemoveAMemberPromotedToOwnerMeanwhile(t *testing.T) {
 	<-done
 
 	var n int
-	database.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u3'`).Scan(&n)
+	scanRow(t, database.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u3'`), &n)
 	if n != 1 {
 		t.Fatalf("the new owner was deleted (status %d): the workspace has no owner", rec.Code)
 	}
@@ -99,7 +99,7 @@ func TestTransferOwnership_rollsBackWhenTheTargetVanishesMeanwhile(t *testing.T)
 	<-done
 
 	var isOwner int
-	database.QueryRow(`SELECT is_owner FROM users WHERE id = ?`, ownerID).Scan(&isOwner)
+	scanRow(t, database.QueryRow(`SELECT is_owner FROM users WHERE id = ?`, ownerID), &isOwner)
 	if isOwner != 1 {
 		t.Errorf("owner was demoted although the transfer target is gone (status %d)", rec.Code)
 	}
@@ -130,8 +130,8 @@ func TestTransferOwnership_rollsBackWhenTheTargetIsArchivedMeanwhile(t *testing.
 		t.Errorf("status %d; want 409 for a transfer to a member archived meanwhile", rec.Code)
 	}
 	var callerIsOwner, targetIsOwner int
-	database.QueryRow(`SELECT is_owner FROM users WHERE id = ?`, ownerID).Scan(&callerIsOwner)
-	database.QueryRow(`SELECT is_owner FROM users WHERE id = 'u3'`).Scan(&targetIsOwner)
+	scanRow(t, database.QueryRow(`SELECT is_owner FROM users WHERE id = ?`, ownerID), &callerIsOwner)
+	scanRow(t, database.QueryRow(`SELECT is_owner FROM users WHERE id = 'u3'`), &targetIsOwner)
 	if callerIsOwner != 1 || targetIsOwner != 0 {
 		t.Errorf("caller is_owner=%d, archived target is_owner=%d; want 1 and 0", callerIsOwner, targetIsOwner)
 	}
@@ -163,11 +163,53 @@ func TestArchiveUser_doesNotArchiveAMemberPromotedToOwnerMeanwhile(t *testing.T)
 		t.Errorf("status %d; want 409 for archiving a member made owner meanwhile", rec.Code)
 	}
 	var archived, active int
-	database.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u3' AND archived_at IS NOT NULL`).Scan(&archived)
-	database.QueryRow(`SELECT is_active FROM event_types WHERE id = 'et1'`).Scan(&active)
+	scanRow(t, database.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u3' AND archived_at IS NOT NULL`), &archived)
+	scanRow(t, database.QueryRow(`SELECT is_active FROM event_types WHERE id = 'et1'`), &active)
 	if archived != 0 || active != 1 {
 		t.Errorf("new owner archived=%d, event type is_active=%d; want 0 and 1", archived, active)
 	}
+}
+
+// Two admins archiving the same member: the second is refused, so archived_by, which says who
+// may restore the member, keeps the first one.
+func TestArchiveUser_keepsWhoArchivedAMemberMeanwhile(t *testing.T) {
+	rec, database, ownerID := archiveRace(t, func(ownerID string) []string {
+		return []string{`UPDATE users SET archived_at = '2026-01-01T00:00:00Z', archived_by = '` + ownerID + `' WHERE id = 'u3'`}
+	})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status %d; want 409 for a member archived meanwhile", rec.Code)
+	}
+	var at, by string
+	scanRow(t, database.QueryRow(`SELECT archived_at, archived_by FROM users WHERE id = 'u3'`), &at, &by)
+	if at != "2026-01-01T00:00:00Z" || by != ownerID {
+		t.Errorf("archived_at %q by %q; want the first archive, by %q", at, by, ownerID)
+	}
+}
+
+// archiveRace has the admin u2 archive the member u3 while competing commits underneath.
+func archiveRace(t *testing.T, competing func(ownerID string) []string) (*httptest.ResponseRecorder, *db.DB, string) {
+	t.Helper()
+	if dbtest.PostgresDSN() == "" {
+		t.Skipf("%s is not set; this interleaving needs PostgreSQL", dbtest.DSNEnv)
+	}
+	h, database, _, ownerID := setupWorkspaceWithDB(t)
+	adminKey := "race-admin-key"
+	for _, stmt := range []string{
+		`INSERT INTO users (id,email,name,iana_timezone,is_admin,is_owner) VALUES ('u2','a@example.com','Admin','UTC',1,0)`,
+		`INSERT INTO api_keys (id,user_id,name,key_hash,created_at) VALUES ('k2','u2','t','` + sha256HexForTest(adminKey) + `','2024-01-01')`,
+		`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES ('u3','m@example.com','Member','UTC',0)`,
+	} {
+		if _, err := database.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	rec := raceAgainst(t, database, competing(ownerID), `UPDATE users SET archived_at = `,
+		func(rec *httptest.ResponseRecorder) {
+			req := authReq(http.MethodPost, "/v1/users/u3/archive", "", adminKey)
+			req.SetPathValue("id", "u3")
+			h.RequireAuth(h.ArchiveUser)(rec, req)
+		})
+	return rec, database, ownerID
 }
 
 // The platform's archive route has the same owner rule, so it has the same race.
@@ -197,9 +239,46 @@ func TestPostgres_PlatformMembers_archiveLeavesAMemberPromotedToOwnerMeanwhile(t
 		t.Errorf("status %d; want 409 for archiving a member made owner meanwhile", rec.Code)
 	}
 	var archived int
-	platform.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'arch3-m' AND archived_at IS NOT NULL`).Scan(&archived) //nolint:errcheck
+	scanRow(t, platform.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'arch3-m' AND archived_at IS NOT NULL`), &archived)
 	if archived != 0 {
 		t.Error("the new owner was archived: the workspace has no owner who can sign in")
+	}
+}
+
+// A member removed or archived meanwhile is not in the workspace any more, which the
+// platform's archive route answers with 404, not with the owner's 409.
+func TestPostgres_PlatformMembers_archiveOfAMemberGoneMeanwhileIsNotFound(t *testing.T) {
+	for name, competing := range map[string]string{
+		"removed":  `DELETE FROM users WHERE id = 'arch4-m'`,
+		"archived": `UPDATE users SET archived_at = '2026-01-01T00:00:00Z' WHERE id = 'arch4-m'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes, _, _, platform := memberAPI(t)
+			provisionTenancy(t, routes, platform, "arch4")
+			if _, err := platform.Exec(
+				`INSERT INTO users (id, workspace_id, email, name) VALUES ('arch4-m', 'arch4', 'm@arch4.example', 'Member')`); err != nil {
+				t.Fatalf("insert member: %v", err)
+			}
+
+			rec := raceAgainst(t, platform, []string{competing}, `UPDATE users SET archived_at = `,
+				func(rec *httptest.ResponseRecorder) {
+					req := httptest.NewRequest(http.MethodPost, "/v1/platform/workspaces/arch4/users/arch4-m/archive", nil)
+					req.SetPathValue("id", "arch4")
+					req.SetPathValue("uid", "arch4-m")
+					req.Header.Set("Authorization", "Bearer "+platformToken)
+					routes["archive"](rec, req)
+				})
+
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("status %d, body %s; want 404", rec.Code, rec.Body.String())
+			}
+			var changed int
+			scanRow(t, platform.QueryRow(
+				`SELECT COUNT(*) FROM users WHERE id = 'arch4-m' AND archived_at <> '2026-01-01T00:00:00Z'`), &changed)
+			if changed != 0 {
+				t.Error("the earlier archive's time was overwritten")
+			}
+		})
 	}
 }
 
@@ -229,9 +308,18 @@ func TestSSOHandoff_doesNotPromoteAMemberArchivedMeanwhile(t *testing.T) {
 		t.Errorf("status %d; want 401, the answer for an archived member", rec.Code)
 	}
 	var isOwner int
-	database.QueryRow(`SELECT is_owner FROM users WHERE id = 'u3'`).Scan(&isOwner)
+	scanRow(t, database.QueryRow(`SELECT is_owner FROM users WHERE id = 'u3'`), &isOwner)
 	if isOwner != 0 {
 		t.Error("an archived member was made the workspace owner")
+	}
+}
+
+// scanRow fails the test when a row cannot be read: its zero values could look like the
+// result the test wants.
+func scanRow(t *testing.T, row *db.Row, dest ...any) {
+	t.Helper()
+	if err := row.Scan(dest...); err != nil {
+		t.Fatalf("read the result: %v", err)
 	}
 }
 
