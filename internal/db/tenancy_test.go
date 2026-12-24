@@ -41,11 +41,12 @@ func TestTenancy_tableListsCoverTheSchema(t *testing.T) {
 
 	classified := append(slices.Clone(db.TenantTables), db.ExemptTables...)
 	classified = append(classified, db.ReadOnlyTables...)
+	classified = append(classified, db.PlatformTables...)
 	slices.Sort(classified)
 
 	for _, table := range live {
 		if !slices.Contains(classified, table) {
-			t.Errorf("table %q is in none of db.TenantTables, db.ReadOnlyTables or db.ExemptTables — classify it (and give it a workspace_id if it is a tenant table)", table)
+			t.Errorf("table %q is in none of db.TenantTables, db.ReadOnlyTables, db.PlatformTables or db.ExemptTables — classify it (and give it a workspace_id if it is a tenant table)", table)
 		}
 	}
 	for _, table := range classified {
@@ -56,8 +57,8 @@ func TestTenancy_tableListsCoverTheSchema(t *testing.T) {
 	if got, want := len(classified), len(live); got != want {
 		t.Errorf("classified %d tables, schema has %d", got, want)
 	}
-	t.Logf("classified %d tables: %d tenant, %d read-only, %d exempt",
-		len(live), len(db.TenantTables), len(db.ReadOnlyTables), len(db.ExemptTables))
+	t.Logf("classified %d tables: %d tenant, %d read-only, %d platform, %d exempt",
+		len(live), len(db.TenantTables), len(db.ReadOnlyTables), len(db.PlatformTables), len(db.ExemptTables))
 }
 
 // TestPostgres_tenantColumnShape asserts D1 for every tenant table at once: the
@@ -80,6 +81,9 @@ func TestPostgres_tenantColumnShape(t *testing.T) {
 		var table, dataType, nullable, def string
 		if err := rows.Scan(&table, &dataType, &nullable, &def); err != nil {
 			t.Fatalf("scan: %v", err)
+		}
+		if slices.Contains(db.PlatformTables, table) {
+			continue // written by the platform role alone, which names the column
 		}
 		seen[table] = true
 
@@ -246,6 +250,11 @@ func TestPostgres_exactlyOnePolicyPerTenantTable(t *testing.T) {
 		t.Errorf("workspaces policy has a WITH CHECK (%q); a SELECT policy that could admit a write is not what was intended", ws[0].check)
 	}
 
+	for _, table := range db.PlatformTables {
+		if n := len(byTable[table]); n != 0 {
+			t.Errorf("platform table %s has %d policies; want 0, any policy opens it to the application role", table, n)
+		}
+	}
 	for _, table := range []string{"crypto_keystore", "goose_db_version", "oauth_clients"} {
 		if n := len(byTable[table]); n != 0 {
 			t.Errorf("exempt table %s has %d policies; want 0", table, n)
@@ -311,8 +320,48 @@ func TestPostgres_rlsIsOffUntilEnabled(t *testing.T) {
 			t.Errorf("read-only table %s is FORCEd, which locks the platform role out of its own table", table)
 		}
 	}
+	for _, table := range db.PlatformTables {
+		if f := after[table]; !f.enabled || f.forced {
+			t.Errorf("platform table %s after EnableRLS: enabled=%v forced=%v; want enabled only", table, f.enabled, f.forced)
+		}
+	}
 	t.Logf("EnableRLS turned on %d tenant tables, enabled %d read-only ones and left %d exempt ones alone",
 		len(db.TenantTables), len(db.ReadOnlyTables), len(db.ExemptTables))
+}
+
+// TestPostgres_appRoleCannotUseThePlatformTables: a tenant neither sees who returned a payment
+// and why, nor writes such a record, not even one that names its own workspace.
+func TestPostgres_appRoleCannotUseThePlatformTables(t *testing.T) {
+	app, platform := dbtest.RequireTenantPair(t)
+	ctx := context.Background()
+	const insert = `INSERT INTO refunds_returned_outside
+		(id, workspace_id, booking_id, stripe_payment_intent_id, amount_cents, currency, actor, reason, created_at)
+		VALUES (?, 'default', 'bk', 'pi', 5000, 'usd', 'finance', 'cash', '2026-06-01T00:00:00Z')`
+	if _, err := platform.ExecContext(ctx, insert, "by-platform"); err != nil {
+		t.Fatalf("platform role: %v", err)
+	}
+
+	tenant := app.ForWorkspace(db.DefaultWorkspaceID)
+	if _, err := tenant.ExecContext(ctx, insert, "by-app"); err == nil {
+		t.Error("the application role wrote a record")
+	}
+	var n int
+	if err := tenant.QueryRowContext(ctx, `SELECT COUNT(*) FROM refunds_returned_outside`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("the application role reads %d records, error %v; want 0 and none", n, err)
+	}
+	for _, query := range []string{
+		`UPDATE refunds_returned_outside SET actor = 'other'`, `DELETE FROM refunds_returned_outside`,
+	} {
+		if res, err := tenant.ExecContext(ctx, query); err == nil {
+			if changed, _ := res.RowsAffected(); changed != 0 {
+				t.Errorf("%s changed %d rows; want 0", query, changed)
+			}
+		}
+	}
+	var actor string
+	if err := platform.QueryRowContext(ctx, `SELECT actor FROM refunds_returned_outside`).Scan(&actor); err != nil || actor != "finance" {
+		t.Errorf("platform role reads %q, %v; want its one record unchanged", actor, err)
+	}
 }
 
 // TestPostgres_appRoleCannotWriteTheTenantRoot is the reason the table above is not

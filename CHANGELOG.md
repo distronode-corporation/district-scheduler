@@ -236,6 +236,16 @@ Fork-authored, not yet offered upstream.
 - **A new platform route retries a refund that will not finish by itself.** `POST
   /v1/platform/workspaces/{id}/refunds/{bookingId}/retry` queues it again. It asks who is
   doing it and why, and logs it. See docs/MULTI_TENANT.md, "Unfinished refunds".
+- **A payment returned outside Stripe can be recorded.** A refund Stripe can never complete
+  kept its workspace from being deleted for good. `POST
+  /v1/platform/workspaces/{id}/refunds/{bookingId}/returned` records that the money went back
+  another way, which work role says so and how; nothing is sent to Stripe. The record has no
+  free text, stays after the workspace is deleted and is not removed automatically. Migration
+  00081 adds its table. See docs/MULTI_TENANT.md, "Unfinished refunds" (#150).
+- **`payment_status` has a new value, `returned_outside_stripe`**, for such a booking. The booking
+  API and the MCP tools answer with it. No webhook delivers it today, because the events that
+  carry `payment_status` are sent before the change can happen. Accept values you do not know in
+  this field, in webhook receivers too.
 - **A payment Stripe has already refunded in full counts as refunded.** Refunding it in the
   Stripe dashboard first, or retrying after Stripe forgot the first request, used to end as
   a failed refund.

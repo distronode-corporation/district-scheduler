@@ -179,7 +179,9 @@ Three layers, and each catches what the others cannot.
 3. **Explicit predicates where there is no policy.** Four tables are exempt because they are not
    per tenant: `workspaces`, `crypto_keystore`, `goose_db_version`, `oauth_clients`, plus
    `sso_nonces` (a token id is global — the question "has this token been spent" must not depend on
-   which workspace it names). Anything reading those, and everything on the platform handle, names
+   which workspace it names). `refunds_returned_outside` names a workspace and still has no policy:
+   row-level security is on for it, so the application role neither reads nor writes it, and its rows
+   outlive the workspace. Anything reading those, and everything on the platform handle, names
    its own `workspace_id` in every statement, because there is no policy behind it.
 
 ### The platform handle, and the one rule about it
@@ -402,6 +404,7 @@ attempt leaves nothing behind.
 | `PATCH …/{id}` | `public_host`, `status` (`active`\|`suspended`), `slug`. Nothing else: the id is referenced by every tenant row and the region is where the data physically is |
 | `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, see below. **409** `workspace_busy` when a booking is being changed at that moment: nothing was deleted, send it again |
 | `POST …/{id}/refunds/{bookingId}/retry` | queue a refund again that will not finish by itself, see below |
+| `POST …/{id}/refunds/{bookingId}/returned` | record that an unfinished refund's money went back without Stripe, see below |
 | `POST …/{id}/export` | one JSON document, tables in replay order |
 | `POST …/{id}/import` | 409 unless the workspace is empty |
 | `DELETE …/{id}/attendees?email=` | erasure, counts per table |
@@ -451,9 +454,31 @@ repeat the answer it stored for it, a refusal included. After that the retry is 
 and a payment already refunded in full is recorded as refunded, never refunded twice. So when
 the money can only go back another way, refund the payment in the Stripe dashboard if Stripe
 allows it, then retry. A refund Stripe cannot complete at all keeps the workspace from being
-deleted.
+deleted until the money went back another way and that is recorded:
 
-It answers **404** for a booking that is not in that workspace, **409**
+**`POST …/{id}/refunds/{bookingId}/returned`** → 200 `{"booking_id": "…", "payment_status":
+"returned_outside_stripe", "record_id": "…", "amount_paid_cents": 5000, "amount_paid_currency":
+"usd", "recorded_at": "…"}` records that the booker has the money back, by a bank transfer for
+example. Look the payment up in Stripe first: this server sends nothing to Stripe and cannot
+check the claim, and it never refunds the booking afterwards. The body is `{"actor": "...",
+"reason": "..."}` with fixed values, and anything else is **400**:
+
+- `actor`, the work role that says so: `finance`, `support` or `other`;
+- `reason`, the way the money went back: `bank_transfer`, `cash` or `other`.
+
+Details belong in your own ticket, not here. The booking's `payment_status` becomes
+`returned_outside_stripe`, which the booking API, the MCP tools, the admin app and the export
+show, and it no longer blocks the delete.
+
+The record goes into `refunds_returned_outside` together with that change. Its columns are the
+record's id, the workspace id, the booking id, the Stripe payment intent id, the amount, the
+currency, `actor`, `reason` and the time. **It stays after the workspace is deleted, and nothing
+removes it automatically.** It has no name, no email address and no free text, so erasing an
+attendee does not touch it; the payment intent id can lead to the payer for someone with access to
+that Stripe account. It is not in the export, and no route reads it: it is there for whoever has
+the platform role's access to the database.
+
+Both answer **404** for a booking that is not in that workspace, **409**
 `{"error": "no_unfinished_refund", "message": "…"}` when nothing is owed, and **409**
 `{"error": "refund_in_progress", "message": "…"}` while an attempt is queued or running.
 

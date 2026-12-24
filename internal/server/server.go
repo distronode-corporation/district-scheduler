@@ -423,6 +423,8 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, logger *slog.Logger
 	mux.HandleFunc("PATCH /v1/platform/workspaces/{id}/webhooks", h.Platform((*H).MarkWorkspaceWebhooksManaged))
 	// Queues again a refund that will not finish by itself, over which DELETE above is refused.
 	mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/retry", h.Platform((*H).RetryRefund))
+	// Records that the money of such a refund went back without Stripe.
+	mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/returned", h.Platform((*H).ReturnRefund))
 
 	// Bootstrap — public, once-only
 	mux.HandleFunc("POST /v1/setup", h.Platform((*H).Setup))

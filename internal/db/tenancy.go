@@ -21,7 +21,7 @@ const WorkspaceSetting = "app.workspace_id"
 // row-level-security policy. It is the Go copy of the list in the header of
 // migration 00060, and TestTenancy_tableListsCoverTheSchema fails if either side
 // drifts: a table added by a later migration must be classified here or in
-// ExemptTables, so "nobody remembered to protect it" is not a possible outcome.
+// one of the lists below, so "nobody remembered to protect it" is not a possible outcome.
 //
 // Sorted, because the migration's ALTER and CREATE POLICY blocks are sorted and
 // a reader diffing the two should not have to reorder one of them first.
@@ -81,6 +81,18 @@ var TenantTables = []string{
 // would silently make it read-only for the application.
 var ReadOnlyTables = []string{
 	"workspaces",
+}
+
+// PlatformTables lists the tables that belong to the platform operator and to no tenant,
+// although their rows name a workspace: the application role neither reads nor writes them.
+//
+//   - refunds_returned_outside says who returned a payment outside Stripe, and why. It has to
+//     outlive its workspace, which a tenant table cannot: the delete cascades to those.
+//
+// ⛔ ENABLE and no policy, which refuses every role but the owner and BYPASSRLS roles. Never
+// FORCE, for the reason ReadOnlyTables gives. A policy on one of these would open it.
+var PlatformTables = []string{
+	"refunds_returned_outside",
 }
 
 // ExemptTables lists the tables that deliberately have no workspace_id and no
@@ -171,6 +183,11 @@ func (h *DB) EnableRLS(ctx context.Context) error {
 	// row-level security is off does nothing at all, and the application role's DML
 	// grant on the tenant root would be unopposed.
 	for _, table := range ReadOnlyTables {
+		if _, err := h.DB.ExecContext(ctx, `ALTER TABLE `+table+` ENABLE ROW LEVEL SECURITY`); err != nil {
+			return fmt.Errorf("enable row level security on %s: %w", table, err)
+		}
+	}
+	for _, table := range PlatformTables {
 		if _, err := h.DB.ExecContext(ctx, `ALTER TABLE `+table+` ENABLE ROW LEVEL SECURITY`); err != nil {
 			return fmt.Errorf("enable row level security on %s: %w", table, err)
 		}
