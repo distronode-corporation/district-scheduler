@@ -334,6 +334,97 @@ func TestDispatchBookingConfirmation_webhookHasTheGeneratedLink(t *testing.T) {
 	}
 }
 
+// TestDispatchBookingConfirmation_linkOfAnotherEvent: while the event is made, another part of the
+// server saves one for the same host. Ours is removed, and the emails and the webhook have the
+// link of the one that stays.
+func TestDispatchBookingConfirmation_linkOfAnotherEvent(t *testing.T) {
+	f := newHostMailFixture(t)
+	subscribe(t, f)
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-1', 'u-hana', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+	p := &lateMeetCalendar{}
+	p.create = func() {
+		if err := f.h.saveHostEvent(hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "other",
+			provider: "google", link: "https://meet.example.com/other", start: f.b.StartAt, end: f.b.EndAt}); err != nil {
+			t.Error(err)
+		}
+	}
+	useCalendar(t, f, p)
+	in := confirmationInput()
+	in.LocationType = "google_meet"
+	f.h.dispatchBookingConfirmation(f.b, in)
+	if len(p.cancelled) != 1 || p.cancelled[0] != "ev-1" {
+		t.Errorf("events removed = %v; want ev-1", p.cancelled)
+	}
+	for _, to := range []string{bookerEmail, bookingHostEmail} {
+		if m := f.cap.find(to); m == nil || !strings.Contains(m.HTML, "https://meet.example.com/other") {
+			t.Errorf("the email to %s has no meeting link", to)
+		}
+	}
+	var payload string
+	if err := f.h.db.QueryRow(`SELECT payload FROM webhook_deliveries WHERE event = 'booking.created'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "https://meet.example.com/other") {
+		t.Errorf("booking.created has no meeting link: %s", payload)
+	}
+}
+
+// placeCalendar records the location each host's event gets.
+type placeCalendar struct {
+	lateMeetCalendar
+	places map[string]string
+}
+
+func (p *placeCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *placeCalendar) CreateEvent(ctx context.Context, host string, e calendar.CreateEventParams) (string, string, string, error) {
+	p.places[host] = e.Location
+	return p.lateMeetCalendar.CreateEvent(ctx, host, e)
+}
+
+// TestDispatchBookingConfirmation_otherHostsGetTheLink: when another part of the server made the
+// first host's event, before or while ours is made, the second host's event has its link too.
+func TestDispatchBookingConfirmation_otherHostsGetTheLink(t *testing.T) {
+	const link = "https://meet.example.com/other"
+	for name, during := range map[string]bool{"made before": false, "made meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			mustExec(t, f.h.db, `INSERT INTO calendar_connections
+				(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+				VALUES ('cc-1', 'u-hana', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z'),
+				       ('cc-2', 'u-nico', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+			mustExec(t, f.h.db, `INSERT INTO booking_hosts (id, booking_id, user_id, is_primary) VALUES ('bh-2', 'b-1', 'u-nico', 0)`)
+			p := &placeCalendar{places: map[string]string{}}
+			useCalendar(t, f, p)
+			other := func() {
+				p.create = nil
+				if err := f.h.saveHostEvent(hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "other",
+					provider: "google", link: link, start: f.b.StartAt, end: f.b.EndAt}); err != nil {
+					t.Error(err)
+				}
+			}
+			if during {
+				p.create = other
+			} else {
+				other() // after f.b was read
+			}
+			in := confirmationInput()
+			in.LocationType = "google_meet"
+			f.h.dispatchBookingConfirmation(f.b, in)
+			if got := p.places["u-nico"]; got != link {
+				t.Errorf("the second host's event has location %q; want %q", got, link)
+			}
+		})
+	}
+}
+
+// lateMeetCalendar is slowCalendar under the name of a provider that makes meeting links.
+type lateMeetCalendar struct{ slowCalendar }
+
+func (p *lateMeetCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *lateMeetCalendar) Name() string                   { return "google" }
+
 // TestEnqueueReminder_dueNowWaitsForTheMeetingLink: a booking inside its reminder window gets
 // the reminder once the meeting link can be there, and before it starts.
 func TestEnqueueReminder_dueNowWaitsForTheMeetingLink(t *testing.T) {

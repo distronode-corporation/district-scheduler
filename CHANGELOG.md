@@ -196,7 +196,9 @@ Fork-authored, not yet offered upstream.
   email that waited is not sent when the booking was cancelled or moved meanwhile, and a
   reassigned booking that moves meanwhile gets its event at the new time (#130).
 - **`booking.created` carries the meeting link the calendar made.** It left out a generated
-  Google Meet or Teams link.
+  Google Meet or Teams link. When the calendar reconciler made the first host's event before
+  the confirmation did, the emails and the events the confirmation makes for the other hosts
+  have the link too (#161).
 - **A checkout nobody has paid for is no longer put on the calendar.** After five minutes
   the calendar reconciler created the event for it and invited the booker. Paying then
   created a second event and left the first one behind with nothing pointing at it. The

@@ -1260,6 +1260,9 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 		if now.Status == "cancelled" {
 			return
 		}
+		if autoGenMeet && !host.IsPrimary && meetURL == "" {
+			meetURL = now.LocationValue // another part of the server may have made the first host's event
+		}
 		ctx, cancel := context.WithTimeout(allCtx, networkCallTimeout)
 		eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
 			// The attendee is added as a calendar invitee below, so this text reaches
@@ -1461,6 +1464,12 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 
 	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(b, in, &bData, hosts)
 	h.createHostEvents(b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
+	if autoGenMeet {
+		// The link may be that of an event another part of the server made first.
+		if now, err := h.currentBooking(b.ID); err == nil && now.LocationValue != "" {
+			bData.LocationValue = now.LocationValue
+		}
+	}
 
 	// Counted where the lifecycle event is dispatched, not where the webhook is enqueued:
 	// an instance with no webhooks configured still has bookings worth counting. This runs
