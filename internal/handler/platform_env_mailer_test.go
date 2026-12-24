@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -196,5 +197,36 @@ func TestTenancy_envMailerIsTheDefaultForATenantWithNoEmailSettings(t *testing.T
 		t.Error("globex's confirmation went out over the environment transport even though " +
 			"globex configured its own — a tenant's own settings must win, and the region " +
 			"default must never carry another workspace's From address")
+	}
+}
+
+// TestTenancy_willEmailAttendeeFollowsTheWorkspace: with no region transport, the answer says
+// that an email follows only in the workspace that has email settings of its own.
+func TestTenancy_willEmailAttendeeFollowsTheWorkspace(t *testing.T) {
+	app, _ := dbtest.RequireTenantPair(t)
+	h := handler.New(app, slog.New(slog.DiscardHandler))
+	h.SetMultiTenant(true)
+	h.SetPlatformToken(platformToken)
+	h.SetEncKey(platformTestEncKey)
+	h.SetMailer(mailer.NewLive(&mailer.Noop{}), "https://cal.example.test")
+	book := h.Scoped(handler.HostWorkspace, (*handler.Handler).CreateBooking)
+
+	for _, own := range []bool{true, false} {
+		ws := fmt.Sprintf("own-%v", own)
+		body := platformBookableBody(ws, ws+".example")
+		defaults := body["defaults"].(map[string]any)
+		defaults["event_type"].(map[string]any)["max_future_days"] = 60
+		delete(defaults, "smtp")
+		if own { // a closed port: the send fails at once
+			defaults["smtp"] = map[string]any{"host": "127.0.0.1", "port": "1", "from": "bookings@" + ws + ".example"}
+		}
+		if rec := doPlatform(t, h.Platform((*handler.Handler).CreateWorkspace), http.MethodPost, "/v1/platform/workspaces",
+			body, platformToken); rec.Code != http.StatusCreated {
+			t.Fatalf("provision %s: %d %s", ws, rec.Code, rec.Body)
+		}
+		rec := bookOn(t, book, ws+".example", "intro", "booker@example.com", envMailerStartAt)
+		if got := mustJSON(t, rec, http.StatusCreated, "book"); got["will_email_attendee"] != own {
+			t.Errorf("%s: will_email_attendee = %v; want %v", ws, got["will_email_attendee"], own)
+		}
 	}
 }

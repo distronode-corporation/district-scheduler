@@ -1844,7 +1844,9 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		Reason string `json:"reason"`
 	}
 	// The reason is optional, so a body that does not decode is a cancel without one.
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		req.Reason = "" // it may have been read before the error
+	}
 
 	// Booker manage-link cancels (CancelByToken) and system cancels keep their own reasons;
 	// this path always names the caller first.

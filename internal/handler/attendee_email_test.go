@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/handler"
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/stripe"
@@ -80,7 +82,8 @@ func TestWillEmailAttendee(t *testing.T) {
 		}
 	}
 
-	round("2026-06-15", false) // no mail server
+	round("2026-06-15", false)                // no mail server
+	h = handler.New(database, slog.Default()) // the first one may still be at work
 	h.SetMailer(discardMailer{}, "https://calnode.example.com")
 	round("2026-06-16", true)
 	if _, err := database.Exec(`UPDATE users SET notify_confirmation = 0, notify_cancellation = 0, notify_reschedule = 0`); err != nil {
@@ -94,6 +97,21 @@ func TestWillEmailAttendee(t *testing.T) {
 	id := mustString(t, made, "id", "book")
 	if got := call(h.RequireAuth(h.GetBooking), http.MethodGet, "/v1/bookings/x", "id", id, "", http.StatusOK); got["will_email_attendee"] != nil {
 		t.Errorf("get: will_email_attendee = %v, want none", got["will_email_attendee"])
+	}
+}
+
+// TestCancelBooking_bodyThatDoesNotDecode: such a body is a cancel without a reason, also when
+// a reason was read before the error.
+func TestCancelBooking_bodyThatDoesNotDecode(t *testing.T) {
+	h, _, apiKey, _ := setupWorkspaceWithDB(t)
+	slug, _ := seedEventTypeHTTP(t, h, apiKey)
+	id := createBookingViaHTTP(t, h, slug, "2026-06-15T09:00:00Z")
+	req := authReq(http.MethodPost, "/v1/bookings/x/cancel", `{"reason":"The room is closed","reason":false}`, apiKey)
+	req.SetPathValue("id", id)
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.CancelBooking)(rec, req)
+	if got := mustJSON(t, rec, http.StatusOK, "cancel"); got["cancellation_reason"] != "Cancelled by Test Host" {
+		t.Errorf("cancellation_reason = %v; want the name alone", got["cancellation_reason"])
 	}
 }
 
