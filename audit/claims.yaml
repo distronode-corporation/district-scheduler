@@ -141,18 +141,17 @@ claims:
     status: verified
     caveat: >
       Three things this claim does not say.
-      (1) FORCE ROW LEVEL SECURITY is deliberately NOT used. It would apply the
-      policy to the table owner too, and in single-tenant mode the ordinary DSN
-      *is* the owner, so every existing deployment whose DSN is not a superuser
-      would go blind. ENABLE alone already isolates a non-owner role, which is what
-      the application role is.
+      (1) ENABLE and FORCE ROW LEVEL SECURITY are set at boot (db.EnableRLS), only
+      with MULTI_TENANT and never in a migration. FORCE applies the policy to the
+      table owner too, and in single-tenant mode the ordinary DSN *is* the owner, so
+      a deployment whose DSN is not a superuser would go blind.
       (2) There is a handle that bypasses the policies on purpose: the platform
       handle, which runs migrations, the worker's cross-tenant claim loop and the
-      platform API. Five tables are exempt from tenancy because they are not per
-      tenant (workspaces, crypto_keystore, goose_db_version, oauth_clients,
-      sso_nonces), and everything reading those names its own workspace_id in every
-      statement because there is no policy behind it. docs/MULTI_TENANT.md states
-      both rules and the bugs each has already caused here.
+      platform API. Four tables have no workspace_id and no row-level security
+      because they hold no tenant data (crypto_keystore, goose_db_version,
+      oauth_clients, sso_nonces). docs/MULTI_TENANT.md, "The isolation model", states
+      the rules for these, for the platform handle, and for the two tables with
+      row-level security and no tenant policy.
       (3) The data encryption key is per PROCESS, not per workspace:
       crypto_keystore holds one wrapped DEK, so an operator who can read the
       database can decrypt every workspace, and a workspace cannot move between

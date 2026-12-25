@@ -1678,9 +1678,10 @@ and nothing below is reachable.
 - **Row-level security is the boundary.** A `workspaces` table is the tenant root,
   every tenant table carries `workspace_id` with one policy comparing it to
   `current_setting('app.workspace_id', true)`, and an unset setting matches no row,
-  so an unbound statement is silently empty rather than silently global. `FORCE ROW
-  LEVEL SECURITY` is deliberately not used: it would confine the table owner too,
-  and single-tenant's ordinary DSN *is* the owner.
+  so an unbound statement is silently empty rather than silently global. `ENABLE`
+  and `FORCE ROW LEVEL SECURITY` are set at boot and only with `MULTI_TENANT`, never
+  in a migration: `FORCE` confines the table owner too, and single-tenant's ordinary
+  DSN *is* the owner.
 - **Binding is per statement**, not per connection: a bound handle takes a pooled
   connection, `set_config`s the workspace, runs the statement and releases it, so a
   handle is safe to copy into a goroutine that outlives its request. `Prepare` is
