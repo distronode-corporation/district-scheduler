@@ -219,6 +219,9 @@ Fork-authored, not yet offered upstream.
   `POST /v1/users/{id}/transfer-ownership` now answers 409 and changes nothing; restore the
   member first. Archiving and transferring to the same member at the same moment can no
   longer end in an archived owner either (#126).
+- **Of two ownership transfers at the same time, the second now gets a 409.** It was already
+  refused, and the workspace kept one owner, but the answer was 500 "internal error". It now
+  says that the owner has changed and to reload (#168).
 
 ### Paid booking refunds
 
