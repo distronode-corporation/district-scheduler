@@ -212,7 +212,8 @@ Fork-authored, not yet offered upstream.
 - **Deleting a workspace with many bookings is faster.** Attendees, answers and webhook
   deliveries now have an index on their booking; without one, each deleted booking read all
   three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
-  that is still running can take bookings while they are built.
+  that is still running can take bookings while they are built. Start one new instance at a
+  time.
 
 ### Ownership transfer
 
