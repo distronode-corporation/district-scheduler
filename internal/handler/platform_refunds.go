@@ -8,22 +8,26 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/uid"
 )
 
 // Unfinished refunds on the platform API: what keeps a workspace from being deleted, and
-// the way to queue one again that will not finish by itself.
+// the two ways out for one that will not finish by itself: queue it again, or record that
+// the money went back without Stripe.
 //
 // Platform-wrapped like the rest of the platform API, so h.db is unscoped and every
 // statement names workspace_id.
 
 // unfinishedRefundWhere is a booking whose money is held and is owed back: cancelled,
 // paid, and not refunded, whatever its stripe.refund job says and however old it is. It is
-// the worker's refundDueWhere without the 7-day window and without the "no job" condition.
+// the worker's refundDueWhere without the 7-day window, the "no job" condition and the one
+// about a payment recorded as returned.
 //
 // A cancelled booking still at 'pending' is not in it: no money is held for it yet. While it
 // can still be paid, openCheckouts keeps the workspace.
@@ -161,13 +165,18 @@ func (h *Handler) writeUnfinishedRefunds(w http.ResponseWriter, total int, list 
 	h.writeJSON(w, http.StatusConflict, map[string]any{
 		"error": "unfinished_refunds",
 		"message": "This workspace has " + what + " not finished. " +
-			"Wait until every refund is finished, or retry it, then delete the workspace.",
+			"Wait until every refund is finished, retry it, or record that the money went back another way, then delete the workspace.",
 		"count":   total,
 		"refunds": list,
 	})
 }
 
-// refundRetry is the body of the route below. The platform token names no person,
+// paymentReturnedOutside is the payment_status of a booking whose money went back to the
+// booker another way than a Stripe refund. It is final: every refund statement asks for
+// 'paid' or 'refunding', so nothing refunds such a booking again.
+const paymentReturnedOutside = "returned_outside_stripe"
+
+// refundRetry is the body of the retry route. The platform token names no person,
 // so the caller has to: both values go to the log with the change.
 type refundRetry struct {
 	Actor  string `json:"actor"`
@@ -185,6 +194,113 @@ func (req *refundRetry) validate() string {
 	return ""
 }
 
+// logLine puts a value from a request on one line for the log.
+func logLine(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
+}
+
+// The only values a record of a returned payment takes: a work role, and the way the money
+// went back. Migration 00081 has the same lists. ⛔ No free text: the record is kept when its
+// workspace is deleted, so it must not be able to hold a person's name.
+var (
+	returnedActors  = []string{"finance", "support", "other"}
+	returnedReasons = []string{"bank_transfer", "cash", "other"}
+)
+
+// refundReturned is the body of the route that records one.
+type refundReturned struct {
+	Actor  string `json:"actor"`
+	Reason string `json:"reason"`
+}
+
+func (req *refundReturned) validate() string {
+	if !slices.Contains(returnedActors, req.Actor) {
+		return "actor must be one of: " + strings.Join(returnedActors, ", ")
+	}
+	if !slices.Contains(returnedReasons, req.Reason) {
+		return "reason must be one of: " + strings.Join(returnedReasons, ", ")
+	}
+	return ""
+}
+
+// owedRefund is an unfinished refund that no attempt is working on.
+type owedRefund struct {
+	workspaceID, bookingID string
+	intentID, currency     string
+	amount                 int64
+}
+
+// lockOwedRefund reads a request about one unfinished refund into req, checks that nothing
+// is trying that refund, and keeps it so until the transaction ends. When it answers the
+// request itself, tx is nil; otherwise the caller has to end tx.
+//
+// The booking row and then the job row are locked before either is acted on, so a worker
+// claiming the job at the same moment is seen as running, or finds the job or the booking
+// changed.
+func (h *Handler) lockOwedRefund(w http.ResponseWriter, r *http.Request, req interface{ validate() string },
+	fail func(string, error)) (tx *db.Tx, owed owedRefund) {
+	owed.workspaceID, owed.bookingID = r.PathValue("id"), r.PathValue("bookingId")
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid JSON")
+		return nil, owed
+	}
+	if msg := req.validate(); msg != "" {
+		h.writeError(w, http.StatusBadRequest, msg)
+		return nil, owed
+	}
+	ctx := r.Context()
+
+	// READ COMMITTED by name, as in DeleteWorkspace: the job is read after a wait.
+	locked, err := h.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		fail("begin tx", err)
+		return nil, owed
+	}
+	defer func() {
+		if tx == nil {
+			_ = locked.Rollback()
+		}
+	}()
+
+	var paymentStatus string
+	var unfinished bool
+	err = locked.QueryRowContext(ctx, `
+		SELECT b.amount_paid_cents, b.amount_paid_currency, COALESCE(b.stripe_payment_intent_id, ''),
+		       b.payment_status, (`+unfinishedRefundWhere+`)
+		FROM bookings b WHERE b.workspace_id = ? AND b.id = ? FOR UPDATE`, owed.workspaceID, owed.bookingID).
+		Scan(&owed.amount, &owed.currency, &owed.intentID, &paymentStatus, &unfinished)
+	if errors.Is(err, sql.ErrNoRows) {
+		h.writeError(w, http.StatusNotFound, "booking not found")
+		return nil, owed
+	}
+	if err != nil {
+		fail("read booking", err)
+		return nil, owed
+	}
+	if !unfinished {
+		message := "This booking has no unfinished refund."
+		if paymentStatus == paymentReturnedOutside {
+			message = "This booking has no unfinished refund: its payment is recorded as returned outside Stripe."
+		}
+		h.writeJSON(w, http.StatusConflict, map[string]any{"error": "no_unfinished_refund", "message": message})
+		return nil, owed
+	}
+
+	var jobStatus string
+	err = locked.QueryRowContext(ctx, `SELECT status FROM jobs WHERE workspace_id = ? AND id = ? FOR UPDATE`,
+		owed.workspaceID, refundJobType+":"+owed.bookingID).Scan(&jobStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fail("read job", err)
+		return nil, owed
+	}
+	if jobStatus == "pending" || jobStatus == "running" {
+		h.writeRefundInProgress(w)
+		return nil, owed
+	}
+	return locked, owed
+}
+
 // RetryRefund handles POST /v1/platform/workspaces/{id}/refunds/{bookingId}/retry.
 //
 // It queues the stripe.refund job again with fresh attempts: one that failed for good, or
@@ -193,72 +309,40 @@ func (req *refundRetry) validate() string {
 // still not made twice: the job asks for a full refund, which Stripe refuses on a charge
 // already refunded, and stripe.Client.Refund then returns the refund that is there.
 //
-// Refused while an attempt is queued or running. The booking row and then the job row are
-// locked before either is acted on, so a worker claiming the job at the same moment is seen
-// as running, or finds the job changed.
+// Refused while an attempt is queued or running.
 func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	if !h.platformAuthorized(w, r) {
 		return
 	}
-	workspaceID, bookingID := r.PathValue("id"), r.PathValue("bookingId")
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-	var req refundRetry
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	if msg := req.validate(); msg != "" {
-		h.writeError(w, http.StatusBadRequest, msg)
-		return
-	}
 	ctx := r.Context()
 	fail := func(what string, err error) {
-		h.logger.ErrorContext(ctx, "platform: retry refund: "+what, "error", err, "booking_id", bookingID)
+		h.logger.ErrorContext(ctx, "platform: retry refund: "+what, "error", err, "booking_id", r.PathValue("bookingId"))
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 	}
-
-	// READ COMMITTED by name, as in DeleteWorkspace: the job is read after a wait.
-	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		fail("begin tx", err)
+	var req refundRetry
+	tx, owed := h.lockOwedRefund(w, r, &req, fail)
+	if tx == nil {
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+	workspaceID, bookingID := owed.workspaceID, owed.bookingID
 
-	var currency string
-	var amount int64
-	var unfinished bool
-	err = tx.QueryRowContext(ctx, `
-		SELECT b.amount_paid_cents, b.amount_paid_currency, (`+unfinishedRefundWhere+`)
-		FROM bookings b WHERE b.workspace_id = ? AND b.id = ? FOR UPDATE`, workspaceID, bookingID).
-		Scan(&amount, &currency, &unfinished)
-	if errors.Is(err, sql.ErrNoRows) {
-		h.writeError(w, http.StatusNotFound, "booking not found")
+	// A workspace restored from an export made before the record owes this refund again.
+	var recorded int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refunds_returned_outside
+		 WHERE stripe_payment_intent_id = ?`, owed.intentID).Scan(&recorded); err != nil {
+		fail("read the record", err)
 		return
 	}
-	if err != nil {
-		fail("read booking", err)
-		return
-	}
-	if !unfinished {
+	if recorded > 0 {
 		h.writeJSON(w, http.StatusConflict, map[string]any{
-			"error":   "no_unfinished_refund",
-			"message": "This booking has no unfinished refund.",
+			"error": "recorded_as_returned",
+			"message": "This payment is recorded as returned outside Stripe, so it is not refunded again. " +
+				"Send the returned request again to mark this booking with that record.",
 		})
 		return
 	}
 
-	var jobStatus string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE workspace_id = ? AND id = ? FOR UPDATE`,
-		workspaceID, refundJobType+":"+bookingID).Scan(&jobStatus)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		fail("read job", err)
-		return
-	}
-	if jobStatus == "pending" || jobStatus == "running" {
-		h.writeRefundInProgress(w)
-		return
-	}
 	// If the refund at Stripe failed, the job may make a new one in its place. It is this
 	// refund's id that is allowed, so a new one that fails too needs a retry of its own.
 	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET stripe_refund_retry_of = stripe_refund_id
@@ -290,8 +374,8 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	// commit logs its own error after it.
 	h.logger.WarnContext(ctx, "platform: retrying an unfinished refund by hand",
 		"workspace_id", workspaceID, "booking_id", bookingID,
-		"actor", req.Actor, "reason", req.Reason,
-		"amount_paid_cents", amount, "currency", currency)
+		"actor", logLine(req.Actor), "reason", logLine(req.Reason),
+		"amount_paid_cents", owed.amount, "currency", owed.currency)
 	if err := tx.Commit(); err != nil {
 		fail("commit", err)
 		return
@@ -299,7 +383,101 @@ func (h *Handler) RetryRefund(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]any{"booking_id": bookingID, "state": "waiting"})
 }
 
-// writeRefundInProgress refuses a retry because an attempt is already queued or running.
+// ReturnRefund handles POST /v1/platform/workspaces/{id}/refunds/{bookingId}/returned.
+//
+// It records that the money of an unfinished refund went back to the booker another way,
+// which Stripe cannot tell this server: a refund Stripe can never complete would otherwise
+// keep its workspace for good. Nothing is sent to Stripe, neither here nor later.
+//
+// The record is written with the booking in one transaction and is there when the booking
+// and its workspace are gone. The log line names the record, which has who and why.
+//
+// A payment has one record. A workspace restored from an export made before it owes the
+// refund again: the booking is then marked with the record that is there, which stays as it is.
+func (h *Handler) ReturnRefund(w http.ResponseWriter, r *http.Request) {
+	if !h.platformAuthorized(w, r) {
+		return
+	}
+	ctx := r.Context()
+	fail := func(what string, err error) {
+		h.logger.ErrorContext(ctx, "platform: record a returned payment: "+what, "error", err, "booking_id", r.PathValue("bookingId"))
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+	}
+	var req refundReturned
+	tx, owed := h.lockOwedRefund(w, r, &req, fail)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	recordID, now := uid.New(), time.Now().UTC().Format(time.RFC3339)
+	written, err := tx.ExecContext(ctx, `
+		INSERT INTO refunds_returned_outside (id, workspace_id, booking_id, stripe_payment_intent_id,
+			amount_cents, currency, actor, reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (stripe_payment_intent_id) DO NOTHING`,
+		recordID, owed.workspaceID, owed.bookingID, owed.intentID,
+		owed.amount, owed.currency, req.Actor, req.Reason, now)
+	if err != nil {
+		fail("write the record", err)
+		return
+	}
+	n, err := written.RowsAffected()
+	if err != nil {
+		fail("write the record", err)
+		return
+	}
+	existing, recordedAt := n == 0, now
+	if existing {
+		var same bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT id, created_at, booking_id = ? AND amount_cents = ? AND currency = ?
+			FROM refunds_returned_outside WHERE stripe_payment_intent_id = ?`,
+			owed.bookingID, owed.amount, owed.currency, owed.intentID).Scan(&recordID, &recordedAt, &same); err != nil {
+			fail("read the record", err)
+			return
+		}
+		if !same {
+			h.writeJSON(w, http.StatusConflict, map[string]any{
+				"error": "record_differs",
+				"message": "This payment is already recorded as returned outside Stripe, for another booking, amount or currency. " +
+					"Nothing was changed.",
+				"record_id": recordID,
+			})
+			return
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE bookings SET payment_status = ?, updated_at = ?
+		 WHERE workspace_id = ? AND id = ?`, paymentReturnedOutside, now, owed.workspaceID, owed.bookingID); err != nil {
+		fail("update the booking", err)
+		return
+	}
+	// Settled, so its job does not stay among the failed ones, which are never purged.
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', finished_at = ?
+		 WHERE workspace_id = ? AND id = ?`, now, owed.workspaceID, refundJobType+":"+owed.bookingID); err != nil {
+		fail("settle the job", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		fail("commit", err)
+		return
+	}
+	if existing {
+		h.logger.WarnContext(ctx, "platform: booking marked again with an existing record of a payment returned outside Stripe",
+			"workspace_id", owed.workspaceID, "booking_id", owed.bookingID, "record_id", recordID)
+	} else {
+		h.logger.WarnContext(ctx, "platform: payment recorded as returned outside Stripe",
+			"workspace_id", owed.workspaceID, "booking_id", owed.bookingID, "record_id", recordID,
+			"amount_paid_cents", owed.amount, "currency", owed.currency)
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"booking_id": owed.bookingID, "payment_status": paymentReturnedOutside, "record_id": recordID,
+		"amount_paid_cents": owed.amount, "amount_paid_currency": owed.currency, "recorded_at": recordedAt,
+		"existing_record": existing,
+	})
+}
+
+// writeRefundInProgress refuses a change because an attempt is already queued or running.
 func (h *Handler) writeRefundInProgress(w http.ResponseWriter) {
 	h.writeJSON(w, http.StatusConflict, map[string]any{
 		"error":   "refund_in_progress",

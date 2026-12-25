@@ -179,7 +179,9 @@ Three layers, and each catches what the others cannot.
 3. **Explicit predicates where there is no policy.** Four tables are exempt because they are not
    per tenant: `workspaces`, `crypto_keystore`, `goose_db_version`, `oauth_clients`, plus
    `sso_nonces` (a token id is global — the question "has this token been spent" must not depend on
-   which workspace it names). Anything reading those, and everything on the platform handle, names
+   which workspace it names). `refunds_returned_outside` names a workspace and still has no policy:
+   row-level security is on for it, so the application role neither reads nor writes it, and its rows
+   outlive the workspace. Anything reading those, and everything on the platform handle, names
    its own `workspace_id` in every statement, because there is no policy behind it.
 
 ### The platform handle, and the one rule about it
@@ -402,6 +404,7 @@ attempt leaves nothing behind.
 | `PATCH …/{id}` | `public_host`, `status` (`active`\|`suspended`), `slug`. Nothing else: the id is referenced by every tenant row and the region is where the data physically is |
 | `DELETE …/{id}` | cascades every tenant table; responds `{"recording_object_keys": [...]}` because objects in storage cannot cascade and deleting them is the caller's job. **409** `unfinished_refunds` while a refund is owed, and **409** `open_checkouts` while a booking can still be paid for, see below. **409** `workspace_busy` when a booking is being changed at that moment: nothing was deleted, send it again |
 | `POST …/{id}/refunds/{bookingId}/retry` | queue a refund again that will not finish by itself, see below |
+| `POST …/{id}/refunds/{bookingId}/returned` | record that an unfinished refund's money went back without Stripe, see below |
 | `POST …/{id}/export` | one JSON document, tables in replay order |
 | `POST …/{id}/import` | 409 unless the workspace is empty |
 | `DELETE …/{id}/attendees?email=` | erasure, counts per table |
@@ -415,7 +418,7 @@ and changes nothing:
 ```json
 {
   "error": "unfinished_refunds",
-  "message": "This workspace has 1 refund that is not finished. Wait until every refund is finished, or retry it, then delete the workspace.",
+  "message": "This workspace has 1 refund that is not finished. Wait until every refund is finished, retry it, or record that the money went back another way, then delete the workspace.",
   "count": 1,
   "refunds": [
     { "booking_id": "…", "amount_paid_cents": 5000, "amount_paid_currency": "usd",
@@ -451,9 +454,47 @@ repeat the answer it stored for it, a refusal included. After that the retry is 
 and a payment already refunded in full is recorded as refunded, never refunded twice. So when
 the money can only go back another way, refund the payment in the Stripe dashboard if Stripe
 allows it, then retry. A refund Stripe cannot complete at all keeps the workspace from being
-deleted.
+deleted until the money went back another way and that is recorded:
 
-It answers **404** for a booking that is not in that workspace, **409**
+**`POST …/{id}/refunds/{bookingId}/returned`** → 200 `{"booking_id": "…", "payment_status":
+"returned_outside_stripe", "record_id": "…", "amount_paid_cents": 5000, "amount_paid_currency":
+"usd", "recorded_at": "…", "existing_record": false}` records that the booker has the money back, by a bank transfer for
+example. Look the payment up in Stripe first: this server sends nothing to Stripe and cannot
+check the claim, and it never refunds the booking afterwards. The body is `{"actor": "...",
+"reason": "..."}` with fixed values, and anything else is **400**:
+
+- `actor`, the work role that says so: `finance`, `support` or `other`;
+- `reason`, the way the money went back: `bank_transfer`, `cash` or `other`.
+
+The amount recorded is the full amount paid; there is no partial record. Details belong in your
+own ticket, not here. The booking's `payment_status` becomes
+`returned_outside_stripe`, which the booking API, the MCP tools, the admin app and the export
+show, and it no longer blocks the delete.
+
+The record goes into `refunds_returned_outside` together with that change. Its columns are the
+record's id, the workspace id, the booking id, the Stripe payment intent id, the amount, the
+currency, `actor`, `reason` and the time. **It stays after the workspace is deleted, and nothing
+removes it automatically.** It has no name, no email address and no free text, so erasing an
+attendee does not touch it; the payment intent id can lead to the payer for someone with access to
+that Stripe account. It is not in the export, and no route reads it: it is there for whoever has
+the platform role's access to the database. If Stripe reports later that a refund of this payment
+did succeed, the server logs a warning with the booking and refund ids and changes nothing. It can
+do so only for a refund this server made and whose id it saved, and only while the booking is there,
+not after its workspace is deleted: no warning proves nothing. After a delete, look in Stripe.
+
+**A payment has one record.** Export the workspace again after recording, and never import a
+document made before the record: the money can then go back twice (see Import below).
+
+If that did happen, the record still helps in one case: on the instance that holds it, for a
+booking that was already cancelled in the document. The booking is `paid` again and blocks the
+delete. Send the `returned` request again: the
+booking is marked with the first record, whose `actor`, `reason` and time stay as they are, and
+the answer has that record's id and time and `"existing_record": true`. A retry is refused with
+**409** `recorded_as_returned`, and the worker's sweep (`REFUND_SWEEP_ENABLED`) leaves such a
+payment alone. When the restored booking's id, amount or
+currency is not the recorded one, the answer is **409** `record_differs` and nothing changes.
+
+Both answer **404** for a booking that is not in that workspace, **409**
 `{"error": "no_unfinished_refund", "message": "…"}` when nothing is owed, and **409**
 `{"error": "refund_in_progress", "message": "…"}` while an attempt is queued or running.
 
@@ -680,8 +721,20 @@ and the delete then removes it. To move a workspace:
 5. **Import** into the new instance. A new workspace is `active`; the document does not change that.
 
 ⚠️ **Export again if the delete was refused** (`unfinished_refunds` or `open_checkouts`), once what
-blocked it is over. The first document still has the refund as owed, or the payment as missing, and
-the import would restore it so.
+blocked it is over, or if a refund was recorded as returned outside Stripe after the export. The
+first document still has the refund as owed, or the payment as missing, and the import would restore
+it so.
+
+⛔ **Never import a document made before a payment was recorded as returned outside Stripe.** The
+record is not in any export, and it stops a second refund only on the instance that holds it and
+only for a booking that was already cancelled in the document. The money can go back twice when:
+
+- the document is imported into another instance, the usual case: there is no record there, so a
+  retry or the worker's sweep refunds the payment;
+- the document was made before the booking was cancelled: it comes back paid, and cancelling it
+  refunds it at once, without a look at the record;
+- the document has the refund's job still queued: the worker runs it after the import, also without
+  a look at the record.
 
 ⛔ **The DEK fingerprint rule.** `crypto_keystore` holds one wrapped data key per **process**, not
 per workspace, so the key itself does not travel — an export of one tenant containing the key that

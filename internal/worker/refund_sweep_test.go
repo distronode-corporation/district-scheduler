@@ -16,7 +16,8 @@ import (
 // TestWorker_queuesARefundForACancelledPaidBookingWithNone: with the sweep switched on
 // (REFUND_SWEEP_ENABLED), a cancelled booking still marked paid (or refunding) with no
 // stripe.refund job gets one, under the id the handler uses; other bookings, old ones,
-// and one whose job already ran out are left.
+// one whose job already ran out and one whose payment is recorded as returned outside Stripe
+// are left.
 func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 	database, svc := setup(t)
 	ctx := context.Background()
@@ -35,6 +36,7 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 		{"bk-nointent", "cancelled", "paid", "", recent},
 		{"bk-old", "cancelled", "paid", "pi_5", old},
 		{"bk-exhausted", "cancelled", "paid", "pi_6", recent},
+		{"bk-recorded-as-returned", "cancelled", "paid", "pi_7", recent},
 	} {
 		start := time.Now().UTC().Add(48 * time.Hour).Add(time.Duration(len(b.id)) * time.Hour).Format(time.RFC3339)
 		if _, err := database.ExecContext(ctx, `
@@ -49,6 +51,12 @@ func TestWorker_queuesARefundForACancelledPaidBookingWithNone(t *testing.T) {
 		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts, finished_at)
 		VALUES ('stripe.refund:bk-exhausted', 'stripe.refund', '{"booking_id":"bk-exhausted"}', ?, 'failed', 10, 10, ?)`,
 		recent, recent); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO refunds_returned_outside (id, workspace_id, booking_id, stripe_payment_intent_id, amount_cents, currency, actor, reason, created_at)
+		VALUES ('rec', 'default', 'bk-recorded-as-returned', 'pi_7', 5000, 'usd', 'finance', 'cash', ?)`, recent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,7 +126,9 @@ func TestWorker_refundSweepUsesItsIndex(t *testing.T) {
 		WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding')
 		  AND COALESCE(b.stripe_payment_intent_id, '') <> ''
 		  AND (b.updated_at > ? OR b.created_at > ?)
-		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)`
+		  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' || b.id)
+		  AND NOT EXISTS (SELECT 1 FROM refunds_returned_outside r
+		                  WHERE r.stripe_payment_intent_id = b.stripe_payment_intent_id)`
 	plan := ""
 	if dbtest.PostgresDSN() != "" {
 		// One transaction, so the setting and the EXPLAIN share a connection. With

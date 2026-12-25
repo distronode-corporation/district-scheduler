@@ -38,6 +38,7 @@ func newRefundPlatform(t *testing.T) *refundPlatform {
 	p.h.SetPlatformToken(refundPlatformToken)
 	p.mux.HandleFunc("DELETE /v1/platform/workspaces/{id}", p.h.Platform((*Handler).DeleteWorkspace))
 	p.mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/retry", p.h.Platform((*Handler).RetryRefund))
+	p.mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/returned", p.h.Platform((*Handler).ReturnRefund))
 	for _, ws := range []string{"acme", "other"} {
 		p.exec(t, `INSERT INTO workspaces (id, slug, public_host) VALUES (?, ?, ?)`, ws, ws, ws+".example")
 	}
@@ -480,8 +481,15 @@ func TestRetryRefund_whatEachStateAllows(t *testing.T) {
 	}
 }
 
-func TestRetryRefund_refusesBadRequests(t *testing.T) {
+func TestUnfinishedRefundRoutes_refuseBadRequests(t *testing.T) {
+	for _, route := range []string{"retry", "returned"} {
+		t.Run(route, func(t *testing.T) { refusesBadRequests(t, route) })
+	}
+}
+
+func refusesBadRequests(t *testing.T, route string) {
 	p := newRefundPlatform(t)
+	who := map[string]string{"retry": refundWho, "returned": returnedWho}[route]
 	p.booking(t, "bk", "cancelled", "paid", "pi")
 	p.job(t, "bk", "failed", 10, "x")
 	long := strings.Repeat("a", 501)
@@ -498,16 +506,16 @@ func TestRetryRefund_refusesBadRequests(t *testing.T) {
 		{"long actor", "acme/refunds/bk/", `{"actor":"` + long + `","reason":"r"}`, 400},
 		{"long reason", "acme/refunds/bk/", `{"actor":"a","reason":"` + long + `"}`, 400},
 		{"huge body", "acme/refunds/bk/", `{"actor":"a","reason":"` + strings.Repeat("a", 9<<10) + `"}`, 400},
-		{"another workspace's booking", "other/refunds/bk/", refundWho, 404},
-		{"unknown booking", "acme/refunds/nope/", refundWho, 404},
-		{"SQL in the id", "acme/refunds/bk'%20OR%20'1'='1/", refundWho, 404},
+		{"another workspace's booking", "other/refunds/bk/", who, 404},
+		{"unknown booking", "acme/refunds/nope/", who, 404},
+		{"SQL in the id", "acme/refunds/bk'%20OR%20'1'='1/", who, 404},
 	}
 	for _, tc := range cases {
-		if rec := p.do(http.MethodPost, tc.path+"retry", tc.body); rec.Code != tc.want {
+		if rec := p.do(http.MethodPost, tc.path+route, tc.body); rec.Code != tc.want {
 			t.Errorf("%s: %d %s; want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/platform/workspaces/acme/refunds/bk/retry", strings.NewReader(refundWho))
+	req := httptest.NewRequest(http.MethodPost, "/v1/platform/workspaces/acme/refunds/bk/"+route, strings.NewReader(who))
 	req.Header.Set("Authorization", "Bearer wrong")
 	rec := httptest.NewRecorder()
 	p.mux.ServeHTTP(rec, req)
@@ -519,6 +527,24 @@ func TestRetryRefund_refusesBadRequests(t *testing.T) {
 	}
 	if n := p.count(t, `SELECT COUNT(*) FROM jobs WHERE status = 'failed'`); n != 1 {
 		t.Error("a refused request changed the job")
+	}
+	if n := p.count(t, `SELECT COUNT(*) FROM refunds_returned_outside`); n != 0 {
+		t.Errorf("refused requests wrote %d records", n)
+	}
+}
+
+func TestRetryRefund_logsItsValuesOnOneLine(t *testing.T) {
+	p := newRefundPlatform(t)
+	p.booking(t, "bk", "cancelled", "paid", "pi_1")
+	p.job(t, "bk", "failed", 10, "stripe: request: EOF")
+	rec := p.do(http.MethodPost, "acme/refunds/bk/retry", `{"actor":" ops\nteam ","reason":"card\r\nclosed\rtoday"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry = %d %s; want 200", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{`"actor":"ops team"`, `"reason":"card  closed today"`} {
+		if !strings.Contains(p.log.String(), want) {
+			t.Errorf("log = %s; want %s", p.log.String(), want)
+		}
 	}
 }
 

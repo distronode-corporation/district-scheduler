@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -402,6 +404,31 @@ func TestRefundEvent_busyJobNamesTheBooking(t *testing.T) {
 	err := h.refundChanged(context.Background(), &stripe.Refund{ID: "re_1", Status: "failed"})
 	if !errors.Is(err, errRefundBusy) || !strings.Contains(err.Error(), "b-pay") {
 		t.Errorf("err = %v; want errRefundBusy with the booking's id", err)
+	}
+}
+
+// TestRefundEvent_succeededAfterThePaymentWasReturnedOutside: the booker may have the money
+// twice, so a person has to know. The booking and its job stay as they are.
+func TestRefundEvent_succeededAfterThePaymentWasReturnedOutside(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	var log bytes.Buffer
+	h.logger = slog.New(slog.NewJSONHandler(&log, nil))
+	mustExec(t, database, `UPDATE bookings SET status = 'cancelled', payment_status = ?, stripe_refund_id = 're_1',
+		amount_paid_cents = 5000 WHERE id = 'b-pay'`, paymentReturnedOutside)
+	for _, r := range []stripe.Refund{{ID: "re_1", Status: "failed"}, {ID: "re_other", Status: "succeeded"}} {
+		if err := h.refundChanged(context.Background(), &r); err != nil || log.Len() != 0 {
+			t.Errorf("%s %s: err %v, log %s; want neither", r.ID, r.Status, err, log.String())
+		}
+	}
+	if err := h.refundChanged(context.Background(), &stripe.Refund{ID: "re_1", Status: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); !strings.Contains(got, `"level":"WARN"`) || !strings.Contains(got, `"booking_id":"b-pay","refund_id":"re_1"`) || strings.Contains(got, "5000") {
+		t.Errorf("log = %s; want a warning with the two ids only", got)
+	}
+	var jobs int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund'`).Scan(&jobs); err != nil || jobs != 0 || paymentStatusOf(t, database) != paymentReturnedOutside {
+		t.Errorf("%d jobs (%v), payment_status %q; want nothing changed", jobs, err, paymentStatusOf(t, database))
 	}
 }
 
