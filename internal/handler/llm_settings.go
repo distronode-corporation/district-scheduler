@@ -39,7 +39,9 @@ type LLMConfig struct {
 func LoadLLMSettingsFromDB(db *db.DB, encKey [32]byte) (*LLMConfig, error) {
 	var endpoint, model, keyEnc string
 	var enabled int
-	err := db.QueryRow(`
+	ctx, cancel := settingsReadContext()
+	defer cancel()
+	err := db.QueryRowContext(ctx, `
 		SELECT llm_endpoint, llm_model, llm_api_key_enc, llm_enabled
 		FROM server_settings WHERE id = 1`).
 		Scan(&endpoint, &model, &keyEnc, &enabled)

@@ -98,7 +98,9 @@ func BuildMailer(cfg SMTPConfig) (mailer.Mailer, EmailTransport) {
 func LoadEmailSettingsFromDB(db *db.DB, encKey [32]byte) (*SMTPConfig, error) {
 	var host, port, user, passEnc, from, fromName, resendEnc string
 	var smtpTLS, startTLS int
-	err := db.QueryRow(`
+	ctx, cancel := settingsReadContext()
+	defer cancel()
+	err := db.QueryRowContext(ctx, `
 		SELECT smtp_host, smtp_port, smtp_user, smtp_pass_enc,
 		       smtp_tls, smtp_starttls, email_from, email_from_name,
 		       resend_api_key_enc
@@ -381,6 +383,12 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		h.logger.ErrorContext(r.Context(), "email settings: commit", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+
+	// In multi-tenant mode this workspace's own mailer was built at its first use. Drop it, so that
+	// the next email goes by what was just saved.
+	if h.multiTenant {
+		h.mailerCache.invalidate(h.cacheKey())
 	}
 
 	// Hot-swap the live mailer so changes take effect immediately. Re-read from the DB

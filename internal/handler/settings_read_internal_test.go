@@ -372,6 +372,92 @@ func TestInvite_emailSent(t *testing.T) {
 	}
 }
 
+// TestSettings_aReadThatHangsIsGivenUp: nobody waits longer than settingsReadTimeout for a read that
+// does not end, here for want of a free connection.
+func TestSettings_aReadThatHangsIsGivenUp(t *testing.T) {
+	h := newCacheHandler(t, false)
+	defer func(was time.Duration) { settingsReadTimeout = was }(settingsReadTimeout)
+	settingsReadTimeout = 50 * time.Millisecond
+	h.db.SetMaxOpenConns(1)
+	conn, err := h.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, read := range map[string]func() error{
+		"email":   func() error { _, err := LoadEmailSettingsFromDB(h.db, h.encKey); return err },
+		"video":   func() error { _, err := LoadLiveKitSettingsFromDB(h.db, h.encKey); return err },
+		"AI":      func() error { _, err := LoadLLMSettingsFromDB(h.db, h.encKey); return err },
+		"sign-in": func() error { _, err := LoadGoogleSettingsFromDB(h.db, h.encKey); return err },
+	} {
+		if err := read(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %v; want the read to be given up", what, err)
+		}
+	}
+	if err := h.getMailer().Send(t.Context(), mailer.Message{}); !errors.Is(err, errEmailUnread) {
+		t.Errorf("an email meanwhile: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	noRetryWait(h)
+	h.mailerCache.invalidate(h.cacheKey())
+	if _, noop := h.getMailer().(*mailer.Noop); !noop {
+		t.Errorf("after the database answers again: %T", h.getMailer())
+	}
+}
+
+// TestPatchEmailSettings_newSenderAtOnce: with several workspaces the sender is built at its first use
+// and kept. A save of the settings replaces it, also when email is switched off.
+func TestPatchEmailSettings_newSenderAtOnce(t *testing.T) {
+	h := newCacheHandler(t, true)
+	mustExec(t, h.db, `INSERT INTO server_settings (id) VALUES (1) ON CONFLICT DO NOTHING`)
+	save := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPatch, "/v1/settings/email", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.PatchEmailSettings(rec, req.WithContext(context.WithValue(req.Context(), ctxKeyUser, AuthUser{ID: "u", IsAdmin: true})))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if h.isEmailEnabled() {
+		t.Fatal("email is on before anything is configured")
+	}
+	save(`{"smtp_host":"one.example.com","email_from":"a@example.com"}`)
+	first := h.getMailer()
+	if _, smtp := first.(*mailer.SMTP); !smtp {
+		t.Fatalf("after the first save: %T", first)
+	}
+	save(`{"smtp_host":"two.example.com","email_from":"a@example.com"}`)
+	if h.getMailer() == first {
+		t.Error("a saved mail server is not used")
+	}
+	save(`{}`)
+	if h.isEmailEnabled() {
+		t.Error("the mail server is still used after it was removed")
+	}
+}
+
+// TestSender_keepsWhatWasChecked: email that is switched off between the check and the send does not
+// turn the send into one that counts as sent and goes nowhere.
+func TestSender_keepsWhatWasChecked(t *testing.T) {
+	h := newCacheHandler(t, false)
+	sent := &captureMailer{}
+	live := mailer.NewLive(sent)
+	h.SetMailer(live, h.baseURL)
+	m, enabled := h.sender()
+	live.Swap(&mailer.Noop{})
+	if err := m.Send(t.Context(), mailer.Message{To: []string{"a@example.com"}}); err != nil || !enabled {
+		t.Fatalf("send: %v, enabled %v", err, enabled)
+	}
+	if len(sent.recipients()) != 1 {
+		t.Error("the email went to the sender that was swapped in")
+	}
+	if h.isEmailEnabled() {
+		t.Error("email still counts as on")
+	}
+}
+
 // TestTestEmail_settingsUnread: neither test email says that email is not configured, and neither
 // shows the database error.
 func TestTestEmail_settingsUnread(t *testing.T) {

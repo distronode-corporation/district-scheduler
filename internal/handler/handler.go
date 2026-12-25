@@ -425,19 +425,27 @@ func (h *Handler) SetWebhookSvc(svc *webhook.Service) {
 	h.webhookSvc = svc
 }
 
-// isEmailEnabled reports whether this workspace has a real email sender: the one getMailer sends
-// with, since in multi-tenant mode h.live says nothing about a single workspace. While its
-// settings cannot be read and there is no shared one, it has none: nothing it sends goes out.
+// isEmailEnabled reports whether this workspace has a real email sender; see sender.
 func (h *Handler) isEmailEnabled() bool {
+	_, enabled := h.sender()
+	return enabled
+}
+
+// sender returns what this workspace's emails go out with at this moment, and whether it is a real
+// sender. It is getMailer's, since in multi-tenant mode h.live says nothing about a single workspace,
+// without the wrapper that a save of the settings swaps: an email sent with it goes where the check
+// looked. While the settings cannot be read and there is no shared one, there is no real sender:
+// nothing it sends goes out.
+func (h *Handler) sender() (mailer.Mailer, bool) {
 	m := h.getMailer()
 	if live, ok := m.(*mailer.Live); ok {
-		return live.IsEnabled()
+		m = live.Current()
 	}
 	switch m.(type) {
 	case *mailer.Noop, unreadMailer:
-		return false
+		return m, false
 	}
-	return true
+	return m, true
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, status int, msg string) {

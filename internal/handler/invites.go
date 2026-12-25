@@ -102,8 +102,8 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 	}
 
 	inviteURL = h.baseURL + "/admin/invite/" + token
-	if h.isEmailEnabled() {
-		mailErr := h.getMailer().Send(ctx, mailer.Message{
+	if m, enabled := h.sender(); enabled {
+		mailErr := m.Send(ctx, mailer.Message{
 			To:      []string{email},
 			Subject: "You've been invited to Calnode",
 			Text: "You've been invited to join Calnode by " + adminName + ".\n\n" +

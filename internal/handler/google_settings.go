@@ -25,7 +25,9 @@ type GoogleOAuthConfig struct {
 // and decrypts the client secret. Returns nil (not an error) when client_id is empty.
 func LoadGoogleSettingsFromDB(db *db.DB, encKey [32]byte) (*GoogleOAuthConfig, error) {
 	var clientID, secretEnc string
-	err := db.QueryRow(`
+	ctx, cancel := settingsReadContext()
+	defer cancel()
+	err := db.QueryRowContext(ctx, `
 		SELECT google_client_id, google_client_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&clientID, &secretEnc)

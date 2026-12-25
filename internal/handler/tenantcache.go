@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -55,6 +56,14 @@ type failedBuild[T any] struct {
 // and each email: a failed read of a workspace's settings stands for this long, as the failure it
 // is. It is shorter than any wait before an email is sent again.
 const settingsRetryAfter = time.Second
+
+// settingsReadTimeout is how long one read of a workspace's settings may take. Calls that share the
+// read wait for it, so one that hangs must not hold them all. A variable for the test.
+var settingsReadTimeout = 5 * time.Second
+
+func settingsReadContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), settingsReadTimeout)
+}
 
 func newTenantCache[T any]() *tenantCache[T] {
 	return &tenantCache[T]{entries: map[string]T{}, present: map[string]bool{}, drops: map[string]uint64{},
