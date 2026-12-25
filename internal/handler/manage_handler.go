@@ -395,7 +395,10 @@ func (h *Handler) CancelByToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req) // reason is optional; ignore decode errors
+	// The reason is optional, so a body that does not decode is a cancel without one.
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		req.Reason = "" // it may have been read before the error
+	}
 
 	b, err := h.bookingSvc.CancelByToken(r.Context(), token, cleanCancelReason(req.Reason))
 	if errors.Is(err, booking.ErrTokenNotFound) {
