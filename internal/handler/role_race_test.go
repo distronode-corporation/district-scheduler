@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,6 +135,45 @@ func TestTransferOwnership_rollsBackWhenTheTargetIsArchivedMeanwhile(t *testing.
 	scanRow(t, database.QueryRow(`SELECT is_owner FROM users WHERE id = 'u3'`), &targetIsOwner)
 	if callerIsOwner != 1 || targetIsOwner != 0 {
 		t.Errorf("caller is_owner=%d, archived target is_owner=%d; want 1 and 0", callerIsOwner, targetIsOwner)
+	}
+}
+
+// Of two transfers at the same time the first stands, and the second is told that the owner has
+// changed.
+func TestTransferOwnership_conflictsWithOneThatFinishedMeanwhile(t *testing.T) {
+	if dbtest.PostgresDSN() == "" {
+		t.Skipf("%s is not set; this interleaving needs PostgreSQL", dbtest.DSNEnv)
+	}
+	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
+	for _, stmt := range []string{
+		`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES ('u2','a@example.com','First','UTC',0)`,
+		`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES ('u3','m@example.com','Second','UTC',0)`,
+	} {
+		if _, err := database.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	rec := raceAgainst(t, database,
+		[]string{
+			`UPDATE users SET is_owner = 0 WHERE id = '` + ownerID + `'`,
+			`UPDATE users SET is_owner = 1, is_admin = 1 WHERE id = 'u2'`,
+		},
+		`UPDATE users SET is_owner = 0 WHERE id = `,
+		func(rec *httptest.ResponseRecorder) {
+			req := authReq(http.MethodPost, "/v1/users/u3/transfer-ownership", "", ownerKey)
+			req.SetPathValue("id", "u3")
+			h.RequireAuth(h.TransferOwnership)(rec, req)
+		})
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "owner has changed") {
+		t.Errorf("status %d, body %s; want 409 that says the owner has changed", rec.Code, rec.Body.String())
+	}
+	var owners, targetIsAdmin int
+	scanRow(t, database.QueryRow(`SELECT COUNT(*) FROM users WHERE is_owner = 1 AND id = 'u2'`), &owners)
+	scanRow(t, database.QueryRow(`SELECT is_admin + is_owner FROM users WHERE id = 'u3'`), &targetIsAdmin)
+	if owners != 1 || targetIsAdmin != 0 {
+		t.Errorf("first target is owner=%d, second target has %d roles; want 1 and 0", owners, targetIsAdmin)
 	}
 }
 

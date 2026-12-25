@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+
+	"github.com/calnode/calnode/internal/db"
 )
 
 // SetUserRole handles PATCH /v1/users/{id}/role — owner only.
@@ -72,7 +74,8 @@ func (h *Handler) SetUserRole(w http.ResponseWriter, r *http.Request) {
 // Moves the single owner tier to the target user (who also becomes admin), and
 // demotes the current owner to admin. Exactly one owner exists at all times;
 // the swap runs in one transaction so that invariant never breaks. An archived target is
-// refused (409): it cannot sign in, and only an owner could restore it.
+// refused (409): it cannot sign in, and only an owner could restore it. So is a transfer that
+// another one overtook.
 func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
 	actor, ok := userFromContext(r.Context())
 	if !ok || !actor.IsOwner {
@@ -119,6 +122,12 @@ func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
 	}
 	promoted, err := tx.ExecContext(r.Context(),
 		`UPDATE users SET is_owner = 1, is_admin = 1 WHERE id = ? AND archived_at IS NULL`, targetID)
+	if db.IsUniqueViolation(err) {
+		// Another transfer finished after the caller was read as the owner, and the workspace has
+		// one owner (idx_users_one_owner_per_workspace).
+		h.writeError(w, http.StatusConflict, "the workspace owner has changed; reload and try again")
+		return
+	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "transfer ownership: promote", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
