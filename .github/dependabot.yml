@@ -18,6 +18,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      # One pull request for the routine bumps. The CodeQL steps must share one version, so
+      # a pull request that moves only one of them fails its own check.
+      actions-minor:
+        update-types: [minor, patch]
 
   - package-ecosystem: docker
     directory: /
