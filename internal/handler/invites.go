@@ -59,7 +59,7 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, inviteURL, expiresAt, err := h.issueInvite(r.Context(), req.Email, admin.Name, admin.ID)
+	id, inviteURL, expiresAt, sent, err := h.issueInvite(r.Context(), req.Email, admin.Name, admin.ID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "invite: issue", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -71,15 +71,15 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		"email":      req.Email,
 		"invite_url": inviteURL,
 		"expires_at": expiresAt,
-		"email_sent": h.isEmailEnabled(),
+		"email_sent": sent,
 		"note":       "This link expires in 7 days and is locked to " + req.Email + ". It cannot be used by anyone else.",
 	})
 }
 
 // issueInvite invalidates any unused invite for email, mints a fresh token, emails
-// the link when SMTP is configured, and returns the invite URL + expiry. Shared by
-// CreateInvite and ResendInvite so the two never diverge.
-func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID string) (id, inviteURL, expiresAt string, err error) {
+// the link when SMTP is configured, and returns the invite URL + expiry, and whether the
+// mail server took the email. Shared by CreateInvite and ResendInvite so the two never diverge.
+func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID string) (id, inviteURL, expiresAt string, sent bool, err error) {
 	// Only one live link per email — best effort. If this fails, the worst case is
 	// more than one valid invite link existing briefly; not a security issue.
 	//nolint:errcheck
@@ -89,7 +89,7 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", "", "", err
+		return "", "", "", false, err
 	}
 	token := hex.EncodeToString(raw)
 	id = uid.New()
@@ -98,12 +98,12 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 		INSERT INTO invite_tokens (id, email, token_hash, created_by, expires_at)
 		VALUES (?, ?, ?, ?, ?)`,
 		id, email, hashInviteToken(token), adminID, expiresAt); err != nil {
-		return "", "", "", err
+		return "", "", "", false, err
 	}
 
 	inviteURL = h.baseURL + "/admin/invite/" + token
 	if h.isEmailEnabled() {
-		_ = h.getMailer().Send(ctx, mailer.Message{
+		mailErr := h.getMailer().Send(ctx, mailer.Message{
 			To:      []string{email},
 			Subject: "You've been invited to Calnode",
 			Text: "You've been invited to join Calnode by " + adminName + ".\n\n" +
@@ -111,8 +111,12 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 				"and is locked to this email address.\n\n" + inviteURL + "\n\n" +
 				"If you weren't expecting this invite, you can safely ignore this email.",
 		})
+		if mailErr != nil {
+			h.logger.ErrorContext(ctx, "invite email", "error", mailErr)
+		}
+		sent = mailErr == nil
 	}
-	return id, inviteURL, expiresAt, nil
+	return id, inviteURL, expiresAt, sent, nil
 }
 
 // ResendInvite handles POST /v1/invites/{id}/resend — admin re-issues a pending
@@ -139,7 +143,7 @@ func (h *Handler) ResendInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newID, inviteURL, expiresAt, err := h.issueInvite(r.Context(), email, admin.Name, admin.ID)
+	newID, inviteURL, expiresAt, sent, err := h.issueInvite(r.Context(), email, admin.Name, admin.ID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "resend invite: issue", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -150,7 +154,7 @@ func (h *Handler) ResendInvite(w http.ResponseWriter, r *http.Request) {
 		"email":      email,
 		"invite_url": inviteURL,
 		"expires_at": expiresAt,
-		"email_sent": h.isEmailEnabled(),
+		"email_sent": sent,
 	})
 }
 

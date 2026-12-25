@@ -29,11 +29,11 @@ func LoadGoogleSettingsFromDB(db *db.DB, encKey [32]byte) (*GoogleOAuthConfig, e
 		SELECT google_client_id, google_client_secret_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&clientID, &secretEnc)
-	if err == sql.ErrNoRows || clientID == "" {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return nil, err
+	}
+	if clientID == "" {
+		return nil, nil
 	}
 	var clientSecret string
 	if secretEnc != "" {

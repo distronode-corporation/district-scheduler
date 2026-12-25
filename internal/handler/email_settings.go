@@ -104,14 +104,14 @@ func LoadEmailSettingsFromDB(db *db.DB, encKey [32]byte) (*SMTPConfig, error) {
 		       resend_api_key_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&host, &port, &user, &passEnc, &smtpTLS, &startTLS, &from, &fromName, &resendEnc)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
 	// An API key alone is a complete configuration, so "no smtp_host" no longer means
 	// "email is unconfigured" - checking only the host here would leave an API-key-only
 	// install silently unable to send.
-	if err == sql.ErrNoRows || (host == "" && resendEnc == "") {
+	if host == "" && resendEnc == "" {
 		return nil, nil
-	}
-	if err != nil {
-		return nil, err
 	}
 	var pass string
 	if passEnc != "" {
@@ -417,6 +417,9 @@ const testEmailTimeout = 12 * time.Second
 // the cause is an ordinary network or provider outage.
 func testEmailErrorMessage(err error, transport EmailTransport) string {
 	switch {
+	case errors.Is(err, errEmailUnread):
+		return emailUnreadMessage
+
 	case errors.Is(err, mailer.ErrEmailRejected):
 		// The provider understood the request and refused it. Its own explanation is far
 		// more useful than anything we could infer (unverified domain, revoked key, bad
@@ -460,6 +463,10 @@ func (h *Handler) TestEmailConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.emailUnread() {
+		h.writeError(w, http.StatusServiceUnavailable, emailUnreadMessage)
+		return
+	}
 	if !h.isEmailEnabled() {
 		h.writeError(w, http.StatusServiceUnavailable,
 			"Email is not configured — save SMTP settings first")

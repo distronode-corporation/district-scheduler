@@ -354,6 +354,18 @@ Fork-authored, not yet offered upstream.
   stored them. Now they serve that run only, and the stored email settings stay as they
   were. `DEPLOY.md` described the order of stored and environment settings the wrong way
   round and is corrected.
+- **A failed read of a workspace's settings is tried again instead of being remembered as not
+  configured.** On an instance with several workspaces, one failed read of the settings for
+  email, video or AI counted as "not configured" until the next restart. For email, a workspace
+  with a mail server of its own then sent through the shared one; without a shared one its
+  emails went nowhere and counted as sent. A failed read is now logged and stands for a second
+  at most, and calls at the same moment share one read. Emails go through the shared mail server
+  meanwhile, and without one they fail: a confirmation is then sent again once and a reminder up
+  to twice. During that time a booking does not announce an email, and a test email says that
+  the settings could not be read.
+- **`email_sent` in the answer to a new or resent invite is true only when the mail server took the
+  email.** It said true whenever email was configured. The Members page then shows the link to pass
+  on by hand, and no longer gives missing SMTP settings as the only reason.
 
 ### Setup
 

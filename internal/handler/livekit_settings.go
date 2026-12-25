@@ -28,11 +28,11 @@ func LoadLiveKitSettingsFromDB(db *db.DB, encKey [32]byte) (*LiveKitConfig, erro
 	err := db.QueryRow(`
 		SELECT livekit_url, livekit_api_key, livekit_api_secret_enc
 		FROM server_settings WHERE id = 1`).Scan(&url, &apiKey, &secretEnc)
-	if err == sql.ErrNoRows || url == "" || apiKey == "" {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return nil, err
+	}
+	if url == "" || apiKey == "" {
+		return nil, nil
 	}
 	var apiSecret string
 	if secretEnc != "" {
