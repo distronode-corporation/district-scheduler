@@ -683,6 +683,7 @@
           // Paid event types: the server returns a Stripe Checkout URL. Send the visitor
           // there (top window, so it isn't trapped in the host page's frame).
           if (res.data && res.data.checkout_url) { (window.top || window).location.href = res.data.checkout_url; return; }
+          self.state.emailed = !(res.data && res.data.will_email_attendee === false);
           self.state.view = 'confirm'; self.render();
           self.dispatchEvent(new CustomEvent('calnode:booked', { bubbles: true, composed: true, detail: res.data }));
         }).catch(function (err) {
@@ -699,7 +700,7 @@
         el('div', { class: 'confirm-view' }, [
           el('h3', { text: t(this.i18n, 'booking_confirmed') }),
           el('p', { class: 'when', text: shortDay(slot.start, this.locale) + ' · ' + timeLabel(slot.start, this.locale) }),
-          el('p', { class: 'sub', text: t(this.i18n, 'confirmation_email_sent') }),
+          this.state.emailed ? el('p', { class: 'sub', text: t(this.i18n, 'confirmation_email_sent') }) : null,
         ]),
       ]);
     }

@@ -798,8 +798,8 @@ func TestCancelBooking(t *testing.T) {
 }
 
 // TestCancelBooking_attributesCallerName: the stored reason names who cancelled
-// (server-side), never the client-supplied string — a member cancelling their own
-// booking must not produce "cancelled by admin" (#90).
+// (server-side), whatever the client sends — a member cancelling their own booking must
+// not produce "cancelled by admin" (#90).
 func TestCancelBooking_attributesCallerName(t *testing.T) {
 	h, database, _, _ := setupWorkspaceWithDB(t)
 	database.Exec(`INSERT INTO users (id,email,name,iana_timezone,is_admin) VALUES ('u2','miri@example.com','Miri','UTC',0)`) //nolint:errcheck
@@ -829,7 +829,7 @@ func TestCancelBooking_attributesCallerName(t *testing.T) {
 }
 
 // TestCancelBooking_attributesAdminName: same guarantee on the admin path — an admin
-// cancelling names themselves, not the booking's host or a client string.
+// cancelling names themselves, not the booking's host, and the typed reason follows.
 func TestCancelBooking_attributesAdminName(t *testing.T) {
 	h, key, _ := setupWorkspace(t)
 	slug, _ := seedEventTypeHTTP(t, h, key)
@@ -843,13 +843,13 @@ func TestCancelBooking_attributesAdminName(t *testing.T) {
 	bookingID := mustString(t, created, "id", "create booking")
 
 	cancelReq := authReq(http.MethodPost, "/v1/bookings/"+bookingID+"/cancel",
-		`{"reason":"whatever the client says"}`, key)
+		`{"reason":"The room is closed"}`, key)
 	cancelReq.SetPathValue("id", bookingID)
 	cancelRec := httptest.NewRecorder()
 	h.RequireAuth(h.CancelBooking)(cancelRec, cancelReq)
 	cancelled := mustJSON(t, cancelRec, http.StatusOK, "admin cancel")
-	if cancelled["cancellation_reason"] != "Cancelled by Test User" {
-		t.Errorf("cancellation_reason = %v; want %q", cancelled["cancellation_reason"], "Cancelled by Test User")
+	if cancelled["cancellation_reason"] != "Cancelled by Test User: The room is closed" {
+		t.Errorf("cancellation_reason = %v; want %q", cancelled["cancellation_reason"], "Cancelled by Test User: The room is closed")
 	}
 }
 

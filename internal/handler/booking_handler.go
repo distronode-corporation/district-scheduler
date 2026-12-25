@@ -660,9 +660,11 @@ type bookingJSON struct {
 	ConfirmFailed bool `json:"confirm_failed,omitempty"`
 	// RSVPStatus is the booker's answer to a Calnode-sent invite ("accepted", "declined",
 	// "tentative"), absent until one arrives. Admin list views only.
-	RSVPStatus string         `json:"rsvp_status,omitempty"`
-	Attendees  []attendeeJSON `json:"attendees,omitempty"`
-	Hosts      []hostBrief    `json:"hosts,omitempty"` // assigned host(s) for display; set on the public create response
+	RSVPStatus string `json:"rsvp_status,omitempty"`
+	// WillEmailAttendee is set on the answers to booking, moving and cancelling only.
+	WillEmailAttendee *bool          `json:"will_email_attendee,omitempty" jsonschema:"whether the attendee gets an email about this change"`
+	Attendees         []attendeeJSON `json:"attendees,omitempty"`
+	Hosts             []hostBrief    `json:"hosts,omitempty"` // assigned host(s) for display; set on the public create response
 }
 
 // hostBrief is an assigned host's identity for the booking-confirmation screen.
@@ -995,7 +997,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, http.StatusServiceUnavailable, "payments are temporarily unavailable")
 			return
 		}
-		checkoutURL, err := h.startBookingCheckout(r.Context(), sc, b.ID, et.PriceCents, et.Currency, et.Name, req.EventTypeSlug, req.Email)
+		checkoutURL, err := h.startBookingCheckout(r.Context(), sc, b, et.PriceCents, et.Currency, et.Name, req.EventTypeSlug, req.Email)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "create booking: start checkout", "error", err, "booking_id", b.ID)
 			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, "checkout failed")
@@ -1020,6 +1022,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bj := toBookingJSON(b)
+	bj.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, confirmationPref)
 	for _, hd := range h.displayHostsForBooking(r.Context(), b.ID) {
 		bj.Hosts = append(bj.Hosts, hostBrief{ID: hd.ID, Name: hd.Name, AvatarURL: hd.AvatarURL})
 	}
@@ -1840,29 +1843,22 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	// Ignore decode errors — the client reason is accepted for backward
-	// compatibility but never trusted (see below).
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	// The reason is optional, so a body that does not decode is a cancel without one.
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		req.Reason = "" // it may have been read before the error
+	}
 
-	// Attribute server-side: the cancellation email names who cancelled, and a
-	// client-supplied string once hardcoded "cancelled by admin" for every
-	// non-admin host (#90). Booker manage-link cancels (CancelByToken) and system
-	// cancels keep their own reasons; this path always names the caller.
-	attribution := "Cancelled by " + user.Name
-	if strings.TrimSpace(user.Name) == "" {
-		attribution = "Cancelled by " + user.Email
-	}
-	if strings.TrimSpace(user.Name) == "" && strings.TrimSpace(user.Email) == "" {
-		attribution = "Cancelled by host"
-	}
+	// Booker manage-link cancels (CancelByToken) and system cancels keep their own reasons;
+	// this path always names the caller first.
+	reason := hostCancelReason(user, req.Reason)
 
 	// Admins (and the owner) may cancel any booking — needed to resolve a
 	// departing member's meetings. Non-admin hosts can cancel only their own.
 	var cancelErr error
 	if user.IsAdmin {
-		cancelErr = h.bookingSvc.CancelByID(r.Context(), id, attribution)
+		cancelErr = h.bookingSvc.CancelByID(r.Context(), id, reason)
 	} else {
-		cancelErr = h.bookingSvc.Cancel(r.Context(), user.ID, id, attribution)
+		cancelErr = h.bookingSvc.Cancel(r.Context(), user.ID, id, reason)
 	}
 	if err := cancelErr; err != nil {
 		switch {
@@ -1883,7 +1879,9 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	h.writeJSON(w, http.StatusOK, toBookingJSON(b))
+	out := toBookingJSON(b)
+	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), b.ID, b.HostID, cancellationPref)
+	h.writeJSON(w, http.StatusOK, out)
 
 	// Cancel calendar events and send cancellation emails in the background.
 	go h.cancelSideEffects(*b) // #nosec G118 -- deliberately its own context.Background(); see cancelSideEffects' doc comment

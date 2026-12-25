@@ -1,0 +1,140 @@
+package handler
+
+import (
+	"encoding/json"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/calnode/calnode/internal/i18n"
+	"github.com/calnode/calnode/internal/mailer"
+)
+
+func TestHostCancelReason(t *testing.T) {
+	miri := AuthUser{Name: "Miri", Email: "miri@example.com"}
+	for _, c := range []struct {
+		name  string
+		user  AuthUser
+		typed string
+		want  string
+	}{
+		{"no reason", miri, " \n ", "Cancelled by Miri"},
+		{"a reason", miri, "  I am ill ", "Cancelled by Miri: I am ill"},
+		{"the text older clients sent", miri, "Cancelled by admin", "Cancelled by Miri"},
+		{"no name", AuthUser{Name: " ", Email: "miri@example.com"}, "ill", "Cancelled by miri@example.com: ill"},
+		{"nobody known", AuthUser{}, "ill", "Cancelled by host: ill"},
+		{"lines cannot be added to the email", miri, "ill\r\nEnd:\ttomorrow\u2028now", "Cancelled by Miri: ill End: tomorrow now"},
+		{"control characters and direction marks", miri, "a\x00b\x1b[1m\u202ecod.exe\u2066", "Cancelled by Miri: ab[1mcod.exe"},
+		{"markup is kept as text", miri, "<b>x</b>", "Cancelled by Miri: <b>x</b>"},
+	} {
+		if got := hostCancelReason(c.user, c.typed); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	full := strings.Repeat("é", maxCancelReasonLen)
+	if got := cleanCancelReason(full); got != full {
+		t.Errorf("a reason of the longest length was changed to %d characters", utf8.RuneCountInString(got))
+	}
+	if got := cleanCancelReason(full + "é"); utf8.RuneCountInString(got) != maxCancelReasonLen || !strings.HasSuffix(got, "é…") {
+		t.Errorf("a longer reason became %d characters ending in %q", utf8.RuneCountInString(got), got[len(got)-5:])
+	}
+}
+
+// TestCancelBooking_reasonIsEscapedInTheEmail: the typed reason reaches the booker as text.
+func TestCancelBooking_reasonIsEscapedInTheEmail(t *testing.T) {
+	f := newHostMailFixture(t)
+	if err := f.h.bookingSvc.CancelByID(t.Context(), f.b.ID, hostCancelReason(AuthUser{Name: "Miri"}, `ill <img src=x>`)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.h.bookingSvc.Get(t.Context(), f.b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.cancelSideEffects(*b)
+	msg := f.cap.find(bookerEmail)
+	if msg == nil {
+		t.Fatal("no cancellation email to the booker")
+	}
+	if !strings.Contains(msg.Text, "Cancelled by Miri: ill <img src=x>") {
+		t.Errorf("text part lacks the reason:\n%s", msg.Text)
+	}
+	if strings.Contains(msg.HTML, "<img src=x") || !strings.Contains(msg.HTML, "Cancelled by Miri: ill &lt;img src=x&gt;") {
+		t.Errorf("html part does not carry the reason as text:\n%s", msg.HTML)
+	}
+}
+
+// TestCancelByLink_saysWhichEmailsFollow: for each setting, what the manage page asks and what
+// the answer to the cancellation says, against the emails that go out. The question promises one
+// to the booker and to the host; the page shows "sent to you" after an answer that says yes.
+func TestCancelByLink_saysWhichEmailsFollow(t *testing.T) {
+	const toBoth, sentToYou = "cancel_booking_notice", "confirmation_email_sent"
+	for _, c := range []struct {
+		name         string
+		booker, host int
+		noMailServer bool
+	}{
+		{name: "both emails", booker: 1, host: 1},
+		{name: "only the booker's", booker: 1},
+		{name: "only the host's", host: 1},
+		{name: "none"},
+		{name: "no mail server", booker: 1, host: 1, noMailServer: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			mustExec(t, f.h.db, `UPDATE users SET notify_cancellation = ?, notify_host_cancel = ?`, c.booker, c.host)
+			if c.noMailServer {
+				f.h.SetMailer(&mailer.Noop{}, "https://calnode.example.com")
+			}
+			tok, err := f.h.bookingSvc.IssueManageToken(t.Context(), f.b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			get := httptest.NewRequest(http.MethodGet, "/manage/"+tok, nil)
+			get.SetPathValue("token", tok)
+			page := httptest.NewRecorder()
+			f.h.ManagePage(page, get)
+
+			// The emails, of the work that the cancellation starts. Run here, so that it is over.
+			if err := f.h.bookingSvc.CancelByID(t.Context(), f.b.ID, "ill"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := f.h.bookingSvc.Get(t.Context(), f.b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.h.cancelSideEffects(*b)
+			booker, host := f.cap.find(bookerEmail) != nil, f.cap.find(bookingHostEmail) != nil
+			if wantBooker, wantHost := c.booker == 1 && !c.noMailServer, c.host == 1 && !c.noMailServer; booker != wantBooker || host != wantHost {
+				t.Fatalf("emails (booker, host) = %v, %v, want %v, %v", booker, host, wantBooker, wantHost)
+			}
+
+			drawn := html.UnescapeString(page.Body.String())
+			if got := strings.Contains(drawn, ">"+i18n.Get("en").T(toBoth)+"<"); got != (booker && host) {
+				t.Errorf("the page asks with a promise to both: %v, but emails (booker, host) = %v, %v", got, booker, host)
+			}
+			if !strings.Contains(drawn, `<span class="email-sent">`+i18n.Get("en").T(sentToYou)+`</span>`) {
+				t.Error("the page has no sentence for the booker's email after the cancellation")
+			}
+
+			// The answer the page reads, from the same booking before it was cancelled.
+			mustExec(t, f.h.db, `UPDATE bookings SET status = 'confirmed' WHERE id = ?`, f.b.ID)
+			post := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/cancel", strings.NewReader(`{}`))
+			post.SetPathValue("token", tok)
+			rec := httptest.NewRecorder()
+			f.h.CancelByToken(rec, post)
+			var answer struct {
+				WillEmailAttendee *bool `json:"will_email_attendee"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &answer); rec.Code != http.StatusOK || err != nil || answer.WillEmailAttendee == nil {
+				t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+			}
+			if *answer.WillEmailAttendee != booker {
+				t.Errorf("will_email_attendee = %v, but the booker's email was sent: %v", *answer.WillEmailAttendee, booker)
+			}
+		})
+	}
+}

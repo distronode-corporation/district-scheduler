@@ -482,6 +482,7 @@ func (h *Handler) mcpCreateBooking(ctx context.Context, _ *mcp.CallToolRequest, 
 	}
 
 	out := toBookingJSON(b)
+	out.WillEmailAttendee = h.willEmailAttendee(ctx, b.ID, b.HostID, confirmationPref)
 	out.EventTypeSlug = in.EventTypeID
 	for _, hd := range h.displayHostsForBooking(ctx, b.ID) {
 		out.Hosts = append(out.Hosts, hostBrief{ID: hd.ID, Name: hd.Name, AvatarURL: hd.AvatarURL})
@@ -542,6 +543,7 @@ func (h *Handler) mcpRescheduleBooking(ctx context.Context, _ *mcp.CallToolReque
 		}
 	}
 	out := toBookingJSON(updated)
+	out.WillEmailAttendee = h.willEmailAttendee(ctx, updated.ID, updated.HostID, reschedulePref)
 	out.EventTypeSlug = h.slugForEventTypeID(ctx, updated.EventTypeID)
 	go h.rescheduleSideEffects(*updated, b.EventTypeID, previousStart, previousEnd) // #nosec G118 -- deliberately its own context.Background(); see rescheduleSideEffects' doc comment
 	return nil, out, nil
@@ -564,9 +566,9 @@ func (h *Handler) mcpCancelBooking(ctx context.Context, _ *mcp.CallToolRequest, 
 	userID, fullAccess := mcpCallerScope(ctx)
 	var cancelErr error
 	if fullAccess {
-		cancelErr = h.bookingSvc.CancelByID(ctx, in.BookingID, in.Reason)
+		cancelErr = h.bookingSvc.CancelByID(ctx, in.BookingID, cleanCancelReason(in.Reason))
 	} else {
-		cancelErr = h.bookingSvc.Cancel(ctx, userID, in.BookingID, in.Reason)
+		cancelErr = h.bookingSvc.Cancel(ctx, userID, in.BookingID, cleanCancelReason(in.Reason))
 	}
 	if err := cancelErr; err != nil {
 		switch {
@@ -583,6 +585,7 @@ func (h *Handler) mcpCancelBooking(ctx context.Context, _ *mcp.CallToolRequest, 
 		return nil, bookingJSON{}, fmt.Errorf("fetch cancelled booking: %w", err)
 	}
 	out := toBookingJSON(b)
+	out.WillEmailAttendee = h.willEmailAttendee(ctx, b.ID, b.HostID, cancellationPref)
 	out.EventTypeSlug = h.slugForEventTypeID(ctx, b.EventTypeID)
 	go h.cancelSideEffects(*b) // #nosec G118 -- deliberately its own context.Background(); see cancelSideEffects' doc comment
 	return nil, out, nil

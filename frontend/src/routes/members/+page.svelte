@@ -204,7 +204,7 @@
 	async function cancelOne(bookingId: string) {
 		resolveBusy = true; resolveError = '';
 		try {
-			await api.post(`/v1/bookings/${bookingId}/cancel`, { reason: 'Host is being archived' });
+			await api.post(`/v1/bookings/${bookingId}/cancel`, {});
 			resolveBookings = resolveBookings.filter((b) => b.id !== bookingId);
 			await finishResolveIfDone();
 		} catch (e: any) { resolveError = e.message; }
@@ -215,7 +215,7 @@
 		resolveBusy = true; resolveError = '';
 		try {
 			for (const b of [...resolveBookings]) {
-				await api.post(`/v1/bookings/${b.id}/cancel`, { reason: 'Host is being archived' });
+				await api.post(`/v1/bookings/${b.id}/cancel`, {});
 			}
 			resolveBookings = [];
 			await finishResolveIfDone();

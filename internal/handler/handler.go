@@ -187,9 +187,9 @@ func (h *Handler) SetEnvMailer(m mailer.Mailer) { h.envMailer = m }
 // Noop, and the difference is whether a provisioned tenancy sends mail at all. The
 // platform client provisions without defaults.smtp on purpose (the region's SMTP is
 // the operator's, not the tenant's), so every such tenancy resolved to Noop and its
-// bookings were confirmed to nobody — silently, because Noop reports success and
-// isEmailEnabled reads h.live and answered yes. A tenant that HAS settings still wins:
-// the fallback is only reached when there is nothing to build from.
+// bookings were confirmed to nobody — silently, because Noop reports success. A tenant
+// that HAS settings still wins: the fallback is only reached when there is nothing to
+// build from.
 func (h *Handler) getMailer() mailer.Mailer {
 	return h.mailerCache.get(h.cacheKey(), func() mailer.Mailer {
 		cfg, err := LoadEmailSettingsFromDB(h.db, h.encKey)
@@ -392,14 +392,14 @@ func (h *Handler) SetWebhookSvc(svc *webhook.Service) {
 	h.webhookSvc = svc
 }
 
-// isEmailEnabled reports whether a real SMTP sender is configured.
+// isEmailEnabled reports whether this workspace has a real email sender: the one getMailer sends
+// with, since in multi-tenant mode h.live says nothing about a single workspace.
 func (h *Handler) isEmailEnabled() bool {
-	if h.live != nil {
-		return h.live.IsEnabled()
+	m := h.getMailer()
+	if live, ok := m.(*mailer.Live); ok {
+		return live.IsEnabled()
 	}
-	// Fallback for tests that inject a direct stub mailer (not wrapped in Live),
-	// and the multi-tenant path, where each workspace has its own.
-	_, isNoop := h.getMailer().(*mailer.Noop)
+	_, isNoop := m.(*mailer.Noop)
 	return !isNoop
 }
 
