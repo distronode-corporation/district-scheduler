@@ -615,9 +615,12 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE bookings SET start_at = ?, end_at = ?, updated_at = ? WHERE id = ?`,
-		startStr, endStr, now, bookingID); err != nil {
+	// The payment is read with the move: one recorded before it was for the old time, and one
+	// after it finds the new time.
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE bookings SET start_at = ?, end_at = ?, updated_at = ? WHERE id = ?
+		RETURNING payment_status, amount_paid_cents, amount_paid_currency`,
+		startStr, endStr, now, bookingID).Scan(&b.PaymentStatus, &b.AmountPaidCents, &b.AmountPaidCurrency); err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
 		}
@@ -728,6 +731,16 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 		FROM bookings b LEFT JOIN booking_hosts bh ON bh.booking_id = b.id AND bh.is_primary = 1
 		WHERE b.id = ?`, b.HostID, bookingID).Scan(&old.UserID, &old.EventID, &old.CalendarID, &old.Provider); err != nil {
 		return nil, nil, fmt.Errorf("booking: reassign read event: %w", err)
+	}
+	if old.EventID != "" {
+		// Covers a caller that fails to delete it, or stops before that.
+		if err := QueueEventDeletion(ctx, tx, old); err != nil {
+			return nil, nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE bookings SET external_event_id = NULL WHERE id = ?`, bookingID); err != nil {
+			return nil, nil, fmt.Errorf("booking: reassign forget event: %w", err)
+		}
 	}
 
 	// Move the primary seat in the same transaction. hostBusy reads booking_hosts, so a

@@ -283,7 +283,7 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := toBookingJSON(updated)
-	out.WillEmailAttendee = h.willEmailAttendee(r.Context(), updated.ID, updated.HostID, reschedulePref)
+	out.WillEmailAttendee = h.willEmailAboutMove(r.Context(), updated)
 	h.writeJSON(w, http.StatusOK, out)
 
 	go h.rescheduleSideEffects(*updated, b.EventTypeID, previousStart, previousEnd) // #nosec G118 -- deliberately its own context.Background(); see rescheduleSideEffects' doc comment
@@ -295,6 +295,16 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 // logged, never fatal. Shared by the manage-link RescheduleByToken handler and the
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
+	// Nobody has paid for this booking yet, so nothing was confirmed and there is nothing to
+	// announce: the payment sends the confirmation and queues the reminders, for the new time,
+	// because Reschedule read the payment with the move. The answer to the request said the same
+	// (willEmailAboutMove). Only an older version made an event for an unpaid checkout; that one
+	// is moved.
+	if bCopy.PaymentStatus == "pending" {
+		h.moveCalendarEvents(bCopy.ID)
+		return
+	}
+
 	// Reminders first, and the webhook before any provider is called: both are only database
 	// writes, and a slow calendar or mail server must not keep them from happening. Each has
 	// its own time, so a slow one does not take the next one's.
@@ -346,7 +356,7 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	}
 
 	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
-	h.moveCalendarEvents(bCopy.ID, bCopy.StartAt, bCopy.EndAt)
+	h.moveCalendarEvents(bCopy.ID)
 	// Update the Zoom meeting time too (the join URL is unchanged).
 	zoomCtx, zoomDone := networkCtx()
 	h.rescheduleZoomMeeting(zoomCtx, &bCopy)

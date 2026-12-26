@@ -19,15 +19,6 @@ var (
 	ErrHostAlreadyAssigned = errors.New("booking: host already attends this booking")
 )
 
-// EventRef names a calendar event completely.
-type EventRef struct {
-	BookingID  string
-	UserID     string // whose calendar it is on
-	EventID    string
-	CalendarID string
-	Provider   string
-}
-
 // Who sends a booking's calendar invite to the booker (event_types/bookings.invite_delivery,
 // migration 00068).
 const (

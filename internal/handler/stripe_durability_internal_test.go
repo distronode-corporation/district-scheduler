@@ -25,6 +25,11 @@ import (
 // Stripe would see.
 func deliverPaid(t *testing.T, h *Handler) int {
 	t.Helper()
+	return deliverPaidFor(t, h, "b-pay")
+}
+
+func deliverPaidFor(t *testing.T, h *Handler, bookingID string) int {
+	t.Helper()
 	const whsec = "whsec_durability"
 	if h.getStripe() == nil || !h.getStripe().WebhookConfigured() {
 		sc, err := stripe.New("sk_test_x", "", whsec)
@@ -39,7 +44,7 @@ func deliverPaid(t *testing.T, h *Handler) int {
 		h.SetStripe(sc)
 	}
 	body := `{"type":"checkout.session.completed","data":{"object":{"id":"cs_1","payment_status":"paid",` +
-		`"payment_intent":"pi_paid","amount_total":2500,"currency":"cad","metadata":{"booking_id":"b-pay"}}}}`
+		`"payment_intent":"pi_paid","amount_total":2500,"currency":"cad","metadata":{"booking_id":"` + bookingID + `"}}}}`
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(whsec))
 	fmt.Fprintf(mac, "%s.%s", ts, body)

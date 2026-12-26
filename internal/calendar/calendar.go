@@ -466,6 +466,15 @@ func (s *Service) providerForEvent(ctx context.Context, userID, eventID, storedP
 	return s.providerForDestination(ctx, userID)
 }
 
+// EventProvider names the provider that UpdateEvent and CancelEvent send an existing event to,
+// or "" when there is none.
+func (s *Service) EventProvider(ctx context.Context, userID, eventID, storedProvider string) string {
+	if pr := s.providerForEvent(ctx, userID, eventID, storedProvider); pr != nil {
+		return pr.Name()
+	}
+	return ""
+}
+
 // UpdateEvent moves an event. calendarID is the one recorded at creation; provider is
 // the stamped provider recorded alongside it ("" for pre-stamp rows: recognition, then
 // the user's current destination).

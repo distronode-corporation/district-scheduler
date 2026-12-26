@@ -1250,8 +1250,19 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 			}
 			continue
 		}
-		// Record the per-host event ID so it can be cancelled later. The primary's id
-		// also lives on the booking row for back-compat.
+		// The time as it is now: a reschedule skips a host who has no event yet.
+		now, err := h.currentBooking(b.ID)
+		if err != nil {
+			h.logger.Error("read the booking for its calendar event", "error", err, "booking_id", b.ID)
+			h.nudgeCalendarReconcile() // creates the missing events
+			return
+		}
+		if now.Status == "cancelled" {
+			return
+		}
+		if autoGenMeet && !host.IsPrimary && meetURL == "" {
+			meetURL = now.LocationValue // another part of the server may have made the first host's event
+		}
 		ctx, cancel := context.WithTimeout(allCtx, networkCallTimeout)
 		eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
 			// The attendee is added as a calendar invitee below, so this text reaches
@@ -1260,8 +1271,8 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 			Summary:        bData.Tf("calendar_event_summary", in.EventTypeName, in.OrganizerName),
 			Description:    bData.Tf("calendar_event_booking_id", b.ID),
 			Location:       hostEventLocation(meetURL, livekitHostURL, bData.LocationValue), // empty until the primary creates it; secondary hosts get the link
-			Start:          b.StartAt,
-			End:            b.EndAt,
+			Start:          now.StartAt,
+			End:            now.EndAt,
 			OrganizerName:  in.OrganizerName,
 			OrganizerEmail: calendarInvitee(b.InviteDelivery, in.OrganizerEmail),
 			AddMeet:        autoGenMeet && host.IsPrimary,
@@ -1275,33 +1286,17 @@ func (h *Handler) createHostEvents(b *booking.Booking, in bookingConfirmationInp
 		if eventID == "" {
 			continue
 		}
-		// Record WHICH calendar too. Reschedule and cancel use it instead of
-		// re-resolving the host's destination, so changing that later cannot orphan
-		// this event (see migration 00055).
-		if err := h.execLocal(
-			`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-			 external_provider = ?
-			 WHERE booking_id = ? AND user_id = ?`,
-			eventID, calID, provider, b.ID, host.UserID); err != nil {
-			h.logger.Error("save host gcal event id", "error", err, "booking_id", b.ID)
-		}
-		if !host.IsPrimary {
+		if !h.keepHostEvent(gc, hostEvent{bookingID: b.ID, hostID: host.UserID, isPrimary: host.IsPrimary,
+			eventID: eventID, calendarID: calID, provider: provider, link: link, start: now.StartAt, end: now.EndAt}) {
+			h.nudgeCalendarReconcile() // the host is without an event again
 			continue
 		}
-		if err := h.execLocal(
-			`UPDATE bookings SET external_event_id = ? WHERE id = ?`, eventID, b.ID); err != nil {
-			h.logger.Error("save gcal event id", "error", err, "booking_id", b.ID)
-		}
-		// Persist the generated Meet link so the confirmation emails (sent
-		// afterwards), the booking record, and the manage page show it. bData
-		// feeds the emails; updating it here reaches every send that follows.
-		if link != "" {
+		// The generated Meet link is on the booking now, for the manage page. bData feeds
+		// the confirmation emails (sent afterwards); updating it here reaches every send
+		// that follows.
+		if host.IsPrimary && link != "" {
 			meetURL = link
 			bData.LocationValue = link
-			if err := h.execLocal(
-				`UPDATE bookings SET location_value = ? WHERE id = ?`, link, b.ID); err != nil {
-				h.logger.Error("save meet link", "error", err, "booking_id", b.ID)
-			}
 		}
 	}
 }
@@ -1469,6 +1464,14 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 
 	meetURL, autoGenMeet, livekitHostURL := h.mintMeetingLink(b, in, &bData, hosts)
 	h.createHostEvents(b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
+	if autoGenMeet {
+		// The link may be that of an event another part of the server made first.
+		if now, err := h.currentBooking(b.ID); err != nil {
+			h.logger.Error("booking confirmation: read the meeting link", "error", err, "booking_id", b.ID)
+		} else if now.LocationValue != "" {
+			bData.LocationValue = now.LocationValue
+		}
+	}
 
 	// Counted where the lifecycle event is dispatched, not where the webhook is enqueued:
 	// an instance with no webhooks configured still has bookings worth counting. This runs
@@ -2046,10 +2049,10 @@ func (h *Handler) cancelZoomMeeting(ctx context.Context, b *booking.Booking) {
 	}
 }
 
-// moveCalendarEvents moves every assigned host's calendar event to a new
-// start/end after a reschedule. Best-effort; a failure leaves that host's event
-// at the old time (logged). Group bookings move all hosts' events.
-func (h *Handler) moveCalendarEvents(bookingID string, start, end time.Time) {
+// moveCalendarEvents moves every assigned host's calendar event to the booking's time
+// after a reschedule. Best-effort; a failure leaves that host's event at the old time
+// (logged). Group bookings move all hosts' events.
+func (h *Handler) moveCalendarEvents(bookingID string) {
 	gc := h.getCal()
 	if gc == nil {
 		return
@@ -2065,33 +2068,35 @@ func (h *Handler) moveCalendarEvents(bookingID string, start, end time.Time) {
 		if host.ExternalEventID == "" {
 			continue
 		}
+		// The calls before this one take time, and the booking may have moved again.
+		now, err := h.currentBooking(bookingID)
+		if err != nil {
+			h.logger.Error("reschedule: read the booking for a calendar move", "error", err, "booking_id", bookingID)
+			h.setNeedsSync(bookingID, host.UserID, 1)
+			h.nudgeCalendarReconcile()
+			continue
+		}
+		if now.Status == "cancelled" {
+			return // nothing to move
+		}
+		// Marked until the move is done, so that a stop during the call loses nothing: the
+		// reconciler applies the time of the booking then.
+		mark := moveMark(moveNow())
+		h.setNeedsSync(bookingID, host.UserID, mark)
 		callCtx, callDone := networkCtx()
-		err := gc.UpdateEvent(callCtx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, start, end)
+		err = gc.UpdateEvent(callCtx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, now.StartAt, now.EndAt)
 		callDone()
 		if err != nil {
 			// The event is now at the wrong time — flag it so the reconciler re-applies
 			// the move on a later sweep (drift can't be inferred from booking state).
 			h.logger.Error("reschedule: move gcal event", "error", err, "booking_id", bookingID, "host", host.UserID)
-			h.setNeedsSync(bookingID, host.UserID, true)
+			h.setNeedsSync(bookingID, host.UserID, 1)
 			h.nudgeCalendarReconcile()
-		} else {
-			// Succeeded — clear any flag a previous failed move may have left.
-			h.setNeedsSync(bookingID, host.UserID, false)
+			continue
 		}
-	}
-}
-
-// setNeedsSync marks (or clears) a host's calendar event as out-of-sync with the
-// booking's time. Best-effort; a failure here just delays self-healing.
-func (h *Handler) setNeedsSync(bookingID, userID string, dirty bool) {
-	v := 0
-	if dirty {
-		v = 1
-	}
-	if err := h.execLocal(
-		`UPDATE booking_hosts SET needs_sync = ? WHERE booking_id = ? AND user_id = ?`,
-		v, bookingID, userID); err != nil {
-		h.logger.Error("set needs_sync", "error", err, "booking_id", bookingID, "host", userID)
+		if h.endMove(now, host.UserID, mark) {
+			h.nudgeCalendarReconcile()
+		}
 	}
 }
 

@@ -196,7 +196,9 @@ Fork-authored, not yet offered upstream.
   email that waited is not sent when the booking was cancelled or moved meanwhile, and a
   reassigned booking that moves meanwhile gets its event at the new time (#130).
 - **`booking.created` carries the meeting link the calendar made.** It left out a generated
-  Google Meet or Teams link.
+  Google Meet or Teams link. When the calendar reconciler made the first host's event before
+  the confirmation did, the emails and the events the confirmation makes for the other hosts
+  have the link too (#161).
 - **A checkout nobody has paid for is no longer put on the calendar.** After five minutes
   the calendar reconciler created the event for it and invited the booker. Paying then
   created a second event and left the first one behind with nothing pointing at it. The
@@ -214,6 +216,34 @@ Fork-authored, not yet offered upstream.
   three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
   that is still running can take bookings while they are built. Start one new instance at a
   time.
+- **A calendar event that cannot be saved is removed again.** Its id is kept in two places,
+  written one after the other. When only one of the writes succeeded, or neither, the
+  calendar reconciler made a second event and the first stayed for good. The same happened
+  when two parts of the server made the event of one host at the same time. The id is now
+  written to both places or to none, and an event the booking does not have is deleted. One
+  case is left: when it is not known whether the save worked, and the deletion cannot be
+  queued either, the event stays (#161).
+- **A booking moved while its calendar events are being made or moved has them corrected.**
+  A calendar call that was under way during the change left that host's event at the old
+  time, and the calls for the other hosts used the old time as well. The booking is now read
+  again before each host's call, and an event that turns out to be late is corrected by the
+  reconciler. So is one that two moves changed at the same time, where the calendar may have
+  applied the older one last. An older version does not repeat a move that was under way when
+  this one stopped (#160).
+- **No reminder is sent once the meeting has started.** A reminder that was still queued
+  after an outage, or while the mail server was down, went out whenever its job ran, even
+  after the meeting. It is dropped now, and `booking.reminder` is not sent for it (#162).
+- **Deleting the old host's calendar event after a reassignment is tried again.** It was one
+  call, so when the calendar did not answer, or the process stopped first, the event stayed
+  on the old host's calendar and nothing knew of it any more. Reassigning now queues a
+  `calendar.delete` worker job in the same transaction. It makes up to ten attempts over
+  about 45 minutes, then ends as failed with the last error. It also fails when the
+  calendar is disconnected, or when new events now go to a calendar of another provider. An
+  older version does not know the job and fails it (#166).
+- **Moving a checkout nobody has paid for yet tells nobody.** The booker got an email about
+  the new time with a manage link, and `booking.rescheduled` was sent, for a booking that
+  had never been confirmed. The confirmation sent after the payment has the new time
+  (#163).
 
 ### Ownership transfer
 

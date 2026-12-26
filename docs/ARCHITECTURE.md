@@ -647,7 +647,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   the primary.
 - **Reassign:** `ReassignHost` swaps the primary host (archive/resolve flow), moves
   the calendar event old→new, and keeps `booking_hosts` in sync so later
-  cancel/notify fan-out targets the right person.
+  cancel/notify fan-out targets the right person. The seat forgets the old host's event in
+  that transaction, so its deletion is queued there too, as a `calendar.delete` worker job
+  that names the event completely. The deletion made at once drops the job; otherwise the
+  job makes up to 10 attempts, also while the calendar is not connected, or one when it is not
+  clear which of the connected CalDAV accounts holds the event. The job leaves an event alone when the booking uses it.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.
@@ -877,7 +881,15 @@ as the desired state:
   to flagged events and clears the flag. So the reconciler covers create, cancel, AND
   time-drift — the last via an explicit flag, since drift can't be inferred from
   booking state without reading Google. Idempotent (re-applying the same time is a
-  no-op).
+  no-op). While a move is under way the column holds a mark with the second it began, and
+  whoever ends a move clears only its own mark: 0 if it was still there and the booking
+  has the time that was applied, 1 otherwise, so two moves at once are followed by
+  another, provided that both end. The reconciler asks for no further sweep after its own
+  moves, or two instances could keep each other busy. It leaves a mark younger than a minute
+  alone, also one up to a minute ahead (the clocks of two instances differ), and treats any
+  other as a move that a stopped process never ended. An event made
+  for a time the booking no longer has is flagged in the transaction that saves its id
+  (`host_event.go`).
 
 ---
 
@@ -1011,13 +1023,13 @@ as the desired state:
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
   `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
-  package: `notetaker.*`, `stripe.refund` (§21) and `zoom.delete` (§9). Also purges expired manage tokens +
-  sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
+  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete` and `calendar.delete` (§9).
+  Also purges expired manage tokens + sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3 (`stripe.refund` and `zoom.delete`: 10). Atomic claim via
-  `UPDATE … WHERE status='pending'` + RowsAffected.
+  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete` and
+  `calendar.delete`: 10). Atomic claim via `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /
   `notes.ready`
@@ -1036,7 +1048,7 @@ as the desired state:
   would deliver it twice for one reminder. Conversely an *enqueue* failure does **not** fail the
   job: the email has already gone and a retry would send a second one, so it is logged and
   dropped. `sendReminder`'s early returns (booking deleted, no longer confirmed, host has
-  reminder emails off) are all "no reminder happened", so none of them fires it either.
+  reminder emails off, meeting already started) are all "no reminder happened", so none of them fires it either.
   ⚠️ The event needs the **booking's** `host_id`, not the event type's owner — a rotation or a
   reassignment moves it, and `Enqueue` selects a subscriber's webhooks by that id.
 - **Per-webhook payload fields:** each webhook chooses which fields land in the `data`
