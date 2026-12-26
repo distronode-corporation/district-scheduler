@@ -44,3 +44,14 @@ regexes = [
   '''^replacement-secret-0123456789$''',
   '''^sk_test_secretvalue$''',
 ]
+
+# The event-type editor shows the shape of a generated room URL with a fixed sample token.
+# It is not a credential; the real token is random per booking. The line is upstream's, and
+# upstream's own configuration allows it too. `condition` and `targetRules` make it that value
+# in that file only: gitleaks 8.30.1 allows every finding in the file without them.
+[[allowlists]]
+description = "Sample room token in the event-type preview, not a secret"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexes = ["9f3a6c01d2b84e57"]
+paths = ["^frontend/src/routes/event-types/\\[slug\\]/\\+page\\.svelte$"]
