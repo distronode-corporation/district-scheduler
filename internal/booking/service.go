@@ -615,9 +615,11 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE bookings SET start_at = ?, end_at = ?, updated_at = ? WHERE id = ?`,
-		startStr, endStr, now, bookingID); err != nil {
+	// The payment is read with the move: one recorded before it was for the old time, and one
+	// after it finds the new time.
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE bookings SET start_at = ?, end_at = ?, updated_at = ? WHERE id = ? RETURNING payment_status`,
+		startStr, endStr, now, bookingID).Scan(&b.PaymentStatus); err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
 		}

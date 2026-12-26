@@ -19,12 +19,16 @@ import (
 type flakyCalendar struct {
 	fakeCalendar
 	err     error
+	during  func()   // runs while a delete is under way, if set
 	deletes []string // "user calendar event"
 }
 
 func (p *flakyCalendar) ForDB(*db.DB) calendar.Provider { return p }
 func (p *flakyCalendar) CancelEvent(_ context.Context, user, cal, event string) error {
 	p.deletes = append(p.deletes, user+" "+cal+" "+event)
+	if p.during != nil {
+		p.during()
+	}
 	return p.err
 }
 
@@ -239,6 +243,25 @@ func TestReassign_eventDeletionEndsVisiblyFailed(t *testing.T) {
 	}
 }
 
+// Without a connection a provider reports success and deletes nothing. A calendar that is
+// disconnected just before the call therefore leaves the job waiting, and connecting it again
+// lets the job finish.
+func TestJobDeleteCalendarEvent_disconnectedDuringTheCall(t *testing.T) {
+	f, p, poll := newEventDeleteFixture(t)
+	reassignTo(t, f, "u-nico", false)
+	p.during = func() { mustExec(t, f.h.db, `DELETE FROM calendar_connections WHERE user_id = 'u-hana'`) }
+	poll()
+	if job, reason := deletionJob(t, f); job != "pending" || !strings.Contains(reason, "not connected") {
+		t.Errorf("job %q (%q); want pending, not connected", job, reason)
+	}
+	p.during = nil
+	connectFakeCalendar(t, f)
+	poll()
+	if job, _ := deletionJob(t, f); job != "done" || len(p.deletes) != 2 {
+		t.Errorf("connected again: job %q, deletes %v; want done, 2", job, p.deletes)
+	}
+}
+
 // A payload no retry can fix ends the job, and a database that cannot be read does not.
 func TestJobDeleteCalendarEvent_edges(t *testing.T) {
 	f, p, _ := newEventDeleteFixture(t)
@@ -358,8 +381,8 @@ func TestKeepHostEvent_unknownOutcome(t *testing.T) {
 		f, p, _ := setup(t)
 		loseCommit(t)
 		mustExec(t, f.h.db, `ALTER TABLE jobs RENAME TO unavailable`)
-		if f.h.keepHostEvent(f.h.getCal(), e) || len(p.deletes) != 1 {
-			t.Errorf("deletes %v; want 1, nothing else would remove the event", p.deletes)
+		if f.h.keepHostEvent(f.h.getCal(), e) || len(p.deletes) != 0 {
+			t.Errorf("deletes %v; want none, the booking may have the event", p.deletes)
 		}
 	})
 }

@@ -650,8 +650,8 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   cancel/notify fan-out targets the right person. The seat forgets the old host's event in
   that transaction, so its deletion is queued there too, as a `calendar.delete` worker job
   that names the event completely. The deletion made at once drops the job; otherwise the
-  job makes up to 10 attempts, or one when no single connected CalDAV account holds the
-  event. The job leaves an event alone when the booking uses it.
+  job makes up to 10 attempts, also while the calendar is not connected, or one when it is not
+  clear which of the connected CalDAV accounts holds the event. The job leaves an event alone when the booking uses it.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.

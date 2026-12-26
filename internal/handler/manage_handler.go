@@ -296,12 +296,10 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
 	// Nobody has paid for this booking yet, so nothing was confirmed and there is nothing to
-	// announce: the payment sends the confirmation and queues the reminders, for the time it
-	// finds. Read now, because a payment from here on sees the new time. Only an older
-	// version made an event for an unpaid checkout; that one is moved.
-	if now, err := h.currentBooking(bCopy.ID); err == nil {
-		bCopy.PaymentStatus = now.PaymentStatus
-	}
+	// announce: the payment sends the confirmation and queues the reminders, for the new time,
+	// because Reschedule read the payment with the move. The answer to the request said the same
+	// (willEmailAboutMove). Only an older version made an event for an unpaid checkout; that one
+	// is moved.
 	if bCopy.PaymentStatus == "pending" {
 		h.moveCalendarEvents(bCopy.ID)
 		return

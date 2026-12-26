@@ -37,7 +37,9 @@ var commitHostEvent = func(tx *db.Tx) error { return tx.Commit() }
 // make a second one. It reports whether the event was kept.
 //
 // The event is deleted at once only when it is certain that the booking does not have it.
-// Otherwise the worker does it a minute later, unless the booking has the event by then.
+// Otherwise the worker does it a minute later, unless the booking has the event by then. When
+// that cannot be queued, the event stays: one too many does less harm than a booking whose event
+// is gone.
 func (h *Handler) keepHostEvent(gc *calendar.Service, e hostEvent) bool {
 	err := h.saveHostEvent(e)
 	if err == nil {
@@ -60,7 +62,8 @@ func (h *Handler) keepHostEvent(gc *calendar.Service, e hostEvent) bool {
 		return false
 	}
 	certain := seatTaken || (readErr == nil && !errors.Is(err, errSaveUnknown))
-	if !certain && h.queueEventDeletion(e) {
+	if !certain {
+		h.queueEventDeletion(e)
 		return false
 	}
 	ctx, cancel = networkCtx()
@@ -72,16 +75,14 @@ func (h *Handler) keepHostEvent(gc *calendar.Service, e hostEvent) bool {
 	return false
 }
 
-// queueEventDeletion has the worker delete the event, and reports whether that was queued.
-func (h *Handler) queueEventDeletion(e hostEvent) bool {
+// queueEventDeletion has the worker delete the event.
+func (h *Handler) queueEventDeletion(e hostEvent) {
 	ctx, cancel := localCtx()
 	defer cancel()
 	if err := booking.QueueEventDeletion(ctx, h.db, booking.EventRef{BookingID: e.bookingID, UserID: e.hostID,
 		EventID: e.eventID, CalendarID: e.calendarID, Provider: e.provider}); err != nil {
 		h.logger.Error("queue the deletion of an unsaved calendar event", "error", err, "booking_id", e.bookingID)
-		return false
 	}
-	return true
 }
 
 // saveHostEvent stores the event's id on the host's seat and, for the primary host, on the

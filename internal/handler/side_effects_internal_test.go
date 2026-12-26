@@ -670,8 +670,10 @@ func TestRescheduleSideEffects_unpaidHold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Not the state the booking was read with: what counts is whether it is paid by now.
-			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = '`+tc.payment+`' WHERE id = 'b-1'`)
+			// What counts is what the move found, not a payment that comes later: that one
+			// confirms the new time by itself.
+			f.b.PaymentStatus = tc.payment
+			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'paid' WHERE id = 'b-1'`)
 
 			f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
 

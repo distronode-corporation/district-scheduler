@@ -53,19 +53,28 @@ func (h *Handler) JobDeleteCalendarEvent(ctx context.Context, workspaceID, paylo
 		return errors.New("calendar event deletion: no calendar provider is configured")
 	}
 	provider := gc.EventProvider(ctx, e.UserID, e.EventID, e.Provider)
-	can, err := h.canDeleteEvents(ctx, e.UserID, provider)
-	if err != nil {
-		return fmt.Errorf("calendar event deletion: read connections: %w", err)
+	connected := func() error {
+		can, err := h.canDeleteEvents(ctx, e.UserID, provider)
+		if err != nil {
+			return fmt.Errorf("calendar event deletion: read connections: %w", err)
+		}
+		if !can {
+			return fmt.Errorf("calendar event deletion: the host's %s calendar is not connected, or is no longer "+
+				"the one that new events go to; the event stays on it", cmp.Or(provider, "unknown"))
+		}
+		return nil
 	}
-	if !can {
-		return fmt.Errorf("calendar event deletion: the host's %s calendar is not connected, or is no longer "+
-			"the one that new events go to; the event stays on it", cmp.Or(provider, "unknown"))
+	if err := connected(); err != nil {
+		return err
 	}
 	err = gc.CancelEvent(ctx, e.UserID, e.CalendarID, e.EventID, e.Provider)
 	if errors.Is(err, calendar.ErrEventUnreachable) {
 		return noRetry{err} // the next attempt would read the same connections
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return connected() // without a connection a provider reports success and deletes nothing
 }
 
 // canDeleteEvents reports whether the user has a connection with the provider and, for Google
