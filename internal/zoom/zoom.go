@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +25,10 @@ import (
 	"github.com/calnode/calnode/internal/oauthstore"
 	"github.com/calnode/calnode/internal/secret"
 )
+
+// ErrMeetingNotFound means that Zoom does not find the meeting on the account it was asked with:
+// it is gone, or it is on another account.
+var ErrMeetingNotFound = errors.New("the Zoom account does not have the meeting")
 
 // Client manages Zoom OAuth tokens and meeting API calls for the configured Zoom app.
 type Client struct {
@@ -90,7 +95,8 @@ func (c *Client) Exchange(ctx context.Context, userID, code string) error {
 	if err != nil {
 		return fmt.Errorf("zoom: token exchange: %w", err)
 	}
-	return c.saveToken(ctx, userID, tok)
+	// It may be another Zoom account than before (see Connection).
+	return c.saveToken(ctx, userID, tok, `, created_at = excluded.created_at`)
 }
 
 // SetAPIBase overrides the Zoom API base URL. Intended for testing only.
@@ -104,6 +110,17 @@ func (c *Client) Connected(ctx context.Context, userID string) (bool, error) {
 	return n > 0, err
 }
 
+// Connection reports whether userID has a Zoom connection, and since when. Each time the user
+// connects, that is a new time, so the same time means the same Zoom account.
+func (c *Client) Connection(ctx context.Context, userID string) (since string, connected bool, err error) {
+	err = c.db.QueryRowContext(ctx,
+		`SELECT created_at FROM zoom_connections WHERE user_id = ?`, userID).Scan(&since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return since, err == nil, err
+}
+
 // Disconnect removes userID's Zoom connection.
 func (c *Client) Disconnect(ctx context.Context, userID string) error {
 	_, err := c.db.ExecContext(ctx, `DELETE FROM zoom_connections WHERE user_id = ?`, userID)
@@ -111,8 +128,9 @@ func (c *Client) Disconnect(ctx context.Context, userID string) error {
 }
 
 // saveToken encrypts and upserts a Zoom OAuth token for userID (one row per user). Zoom
-// rotates refresh tokens, so this also runs after a refresh.
-func (c *Client) saveToken(ctx context.Context, userID string, tok *oauth2.Token) error {
+// rotates refresh tokens, so this also runs after a refresh, which keeps created_at. alsoSet is SQL
+// for what else changes on a connection that is there already.
+func (c *Client) saveToken(ctx context.Context, userID string, tok *oauth2.Token, alsoSet string) error {
 	accessEnc, err := secret.Encrypt(c.key, tok.AccessToken)
 	if err != nil {
 		return err
@@ -134,7 +152,7 @@ func (c *Client) saveToken(ctx context.Context, userID string, tok *oauth2.Token
 		ON CONFLICT(user_id) DO UPDATE SET
 		    access_token_enc = excluded.access_token_enc,
 		    refresh_token_enc = excluded.refresh_token_enc,
-		    expiry_at = excluded.expiry_at`,
+		    expiry_at = excluded.expiry_at`+alsoSet,
 		userID, accessEnc, refreshEnc, expiryStr, now); err != nil {
 		return fmt.Errorf("zoom: save token: %w", err)
 	}
@@ -175,7 +193,7 @@ func (c *Client) authedClient(ctx context.Context, userID string) (*http.Client,
 	src := oauth2.ReuseTokenSource(nil, c.config.TokenSource(ctx, tok))
 	saving := &oauthstore.SavingTokenSource{
 		Inner:  src,
-		Save:   func(ctx context.Context, t *oauth2.Token) error { return c.saveToken(ctx, userID, t) },
+		Save:   func(ctx context.Context, t *oauth2.Token) error { return c.saveToken(ctx, userID, t, "") },
 		Logger: c.logger,
 		LogMsg: "zoom: persist refreshed token",
 		UserID: userID,
@@ -258,6 +276,9 @@ func (c *Client) UpdateMeeting(ctx context.Context, userID, meetingID string, st
 		return fmt.Errorf("zoom: update meeting: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("zoom: update meeting: %w", ErrMeetingNotFound)
+	}
 	// 204 No Content on success.
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
@@ -266,8 +287,9 @@ func (c *Client) UpdateMeeting(ctx context.Context, userID, meetingID string, st
 	return nil
 }
 
-// DeleteMeeting cancels a Zoom meeting. Used on booking cancel. Treats a 404 (already gone)
-// as success so cancel stays idempotent.
+// DeleteMeeting cancels a Zoom meeting. Used on booking cancel. ErrMeetingNotFound means that it
+// is gone already only when userID's account is certainly the one it was made on, which the
+// caller has to know.
 func (c *Client) DeleteMeeting(ctx context.Context, userID, meetingID string) error {
 	if meetingID == "" {
 		return nil
@@ -286,7 +308,7 @@ func (c *Client) DeleteMeeting(ctx context.Context, userID, meetingID string) er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil
+		return fmt.Errorf("zoom: delete meeting: %w", ErrMeetingNotFound)
 	}
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))

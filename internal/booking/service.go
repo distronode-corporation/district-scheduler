@@ -743,6 +743,16 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 		}
 	}
 
+	// The Zoom meeting stays on the old host's account, and its link with the booker. A meeting
+	// from before that account was kept is most likely on it too; that zoom_connected_at stays
+	// empty says that this is not certain.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE bookings SET zoom_host_id = ?
+		WHERE id = ? AND zoom_host_id = '' AND COALESCE(zoom_meeting_id, '') <> ''`,
+		b.HostID, bookingID); err != nil {
+		return nil, nil, fmt.Errorf("booking: reassign keep zoom account: %w", err)
+	}
+
 	// Move the primary seat in the same transaction. hostBusy reads booking_hosts, so a
 	// booking whose host_id moved while its seat did not left the new host looking free
 	// (bookable twice at this time) and the old host blocked; this used to run after the

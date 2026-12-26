@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,25 +19,41 @@ import (
 
 const zoomTestKey = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 
-// fakeZoom answers the Zoom API: it records each call and answers a delete with status.
+// fakeZoom answers the Zoom API: it records each call and answers a change or a delete with
+// status. Meeting 987 is on the account of the token owner, and any other gets a 404 for it.
 type fakeZoom struct {
 	mu        sync.Mutex
 	status    int
+	owner     string
 	calls     []string
+	accepted  []string // the calls that were not answered with an error
 	onCreated func()
+	onDelete  func()
 }
 
 func (f *fakeZoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	account := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if r.Method == http.MethodPost {
+		f.owner = account
 		if f.onCreated != nil {
 			f.onCreated()
 		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":987,"join_url":"https://example.zoom.us/j/987"}`))
 		return
+	}
+	if r.Method == http.MethodDelete && f.onDelete != nil {
+		f.onDelete()
+	}
+	if account != f.owner {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if f.status < 300 {
+		f.accepted = append(f.accepted, r.Method+" "+r.URL.Path)
 	}
 	w.WriteHeader(f.status)
 }
@@ -59,23 +76,50 @@ func (f *fakeZoom) deletes() int {
 	return n
 }
 
-// newZoomFixture is a workspace whose booking b-pay has Zoom meeting 987 on the account of
-// its host, and a worker with every job of that workspace.
-func newZoomFixture(t *testing.T) (*Handler, *db.DB, *fakeZoom, func()) {
+// seen returns every call so far.
+func (f *fakeZoom) seen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// done counts the calls of a method that changed the meeting.
+func (f *fakeZoom) done(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.accepted {
+		if c == method+" /meetings/987" {
+			n++
+		}
+	}
+	return n
+}
+
+// connectZoomAccount connects the user to the Zoom account of token, in the place of any other.
+func connectZoomAccount(t *testing.T, database *db.DB, userID, token, at string) {
 	t.Helper()
-	h, database, ownerID := newRefundTestSetup(t)
-	mustExec(t, database, `UPDATE bookings SET payment_status = 'none', stripe_payment_intent_id = '', zoom_meeting_id = '987' WHERE id = 'b-pay'`)
 	key, err := secret.ParseKey(zoomTestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := secret.Encrypt(key, "token")
+	enc, err := secret.Encrypt(key, token)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mustExec(t, database, `DELETE FROM zoom_connections WHERE user_id = ?`, userID)
 	mustExec(t, database, `INSERT INTO zoom_connections (user_id, access_token_enc, refresh_token_enc, expiry_at, created_at)
-		VALUES (?, ?, '', '2099-01-01T00:00:00Z', '2024-01-01T00:00:00Z')`, ownerID, token)
-	fake := &fakeZoom{status: http.StatusNoContent}
+		VALUES (?, ?, '', '2099-01-01T00:00:00Z', ?)`, userID, enc, at)
+}
+
+// newZoomFixture is a workspace whose booking b-pay has Zoom meeting 987 on the account of
+// its host, made by a version that did not keep the account, and a worker with every job of that workspace.
+func newZoomFixture(t *testing.T) (*Handler, *db.DB, *fakeZoom, func()) {
+	t.Helper()
+	h, database, ownerID := newRefundTestSetup(t)
+	mustExec(t, database, `UPDATE bookings SET payment_status = 'none', stripe_payment_intent_id = '', zoom_meeting_id = '987' WHERE id = 'b-pay'`)
+	connectZoomAccount(t, database, ownerID, "token", "2024-01-01T00:00:00Z")
+	fake := &fakeZoom{status: http.StatusNoContent, owner: "token"}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	zc, err := zoom.New(database, "id", "secret", "http://localhost/callback", zoomTestKey)
@@ -216,6 +260,7 @@ func TestJobDeleteZoomMeeting_endsVisiblyFailed(t *testing.T) {
 // A meeting somebody already deleted counts as deleted.
 func TestJobDeleteZoomMeeting_alreadyGone(t *testing.T) {
 	h, database, fake, poll := newZoomFixture(t)
+	mintZoomMeeting(t, h, database)
 	fake.answer(http.StatusNotFound)
 	cancelZoomBooking(t, h)
 	poll()
@@ -289,7 +334,7 @@ func TestSaveZoomMeeting_isAtomicWithTheDeletion(t *testing.T) {
 	h, database, _, _ := newZoomFixture(t)
 	mustExec(t, database, `UPDATE bookings SET status = 'cancelled', zoom_meeting_id = '' WHERE id = 'b-pay'`)
 	mustExec(t, database, `ALTER TABLE jobs RENAME TO jobs_unavailable`)
-	if err := h.saveZoomMeeting("b-pay", "https://example.zoom.us/j/987", "987"); err == nil {
+	if err := h.saveZoomMeeting(zoomMeeting{bookingID: "b-pay", id: "987", joinURL: "https://example.zoom.us/j/987"}); err == nil {
 		t.Error("saved with no job queued")
 	}
 	mustExec(t, database, `ALTER TABLE jobs_unavailable RENAME TO jobs`)

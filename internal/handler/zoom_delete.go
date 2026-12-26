@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/booking"
+	"github.com/calnode/calnode/internal/zoom"
 )
 
 // zoomDeleteTimeout bounds one attempt of JobDeleteZoomMeeting. Saving a renewed token has 10
@@ -37,12 +38,15 @@ func (h *Handler) JobDeleteZoomMeeting(ctx context.Context, workspaceID, payload
 // deleteZoomMeeting deletes the Zoom meeting of a cancelled booking and then clears its id,
 // so that zoom_meeting_id is set only while there is a meeting to delete. A booking that is
 // not cancelled, or has no meeting, needs nothing.
+//
+// A meeting Zoom does not find counts as deleted only when it was certainly made on the account
+// that was asked.
 func (h *Handler) deleteZoomMeeting(ctx context.Context, bookingID string) error {
-	var hostID, meetingID string
+	var hostID, connectedAt, meetingID string
 	err := h.db.QueryRowContext(ctx, `
-		SELECT host_id, zoom_meeting_id FROM bookings
+		SELECT `+zoomHostSQL+`, zoom_connected_at, zoom_meeting_id FROM bookings
 		WHERE id = ? AND status = 'cancelled' AND COALESCE(zoom_meeting_id, '') <> ''`,
-		bookingID).Scan(&hostID, &meetingID)
+		bookingID).Scan(&hostID, &connectedAt, &meetingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -56,7 +60,18 @@ func (h *Handler) deleteZoomMeeting(ctx context.Context, bookingID string) error
 	if zc == nil {
 		return errors.New("zoom: not configured")
 	}
-	if err := zc.DeleteMeeting(ctx, hostID, meetingID); err != nil {
+	err = zc.DeleteMeeting(ctx, hostID, meetingID)
+	if errors.Is(err, zoom.ErrMeetingNotFound) {
+		// Read after the call: a user who connects another account during it does not match.
+		since, connected, readErr := zc.Connection(ctx, hostID)
+		if readErr != nil {
+			return fmt.Errorf("zoom: read connection: %w", readErr)
+		}
+		if !connected || connectedAt == "" || since != connectedAt {
+			return noRetry{fmt.Errorf("%w; it may be on another account, so it does not count as deleted (user %s, meeting %s)",
+				err, hostID, meetingID)}
+		}
+	} else if err != nil {
 		return err
 	}
 	_, err = h.db.ExecContext(ctx,
@@ -64,11 +79,23 @@ func (h *Handler) deleteZoomMeeting(ctx context.Context, bookingID string) error
 	return err
 }
 
+// zoomHostSQL is the user whose Zoom account a booking's meeting is on, as far as that is known.
+// It is not always the host: a reassignment leaves the meeting where it is, because its link is
+// in the booker's email and calendar already. For a meeting older than the column it is the host
+// of the time, or the one the first reassignment since then found (booking.ReassignHost).
+const zoomHostSQL = `COALESCE(NULLIF(zoom_host_id, ''), host_id)`
+
+// zoomMeeting is a meeting just made at Zoom for a booking.
+type zoomMeeting struct {
+	bookingID, id, joinURL string
+	hostID, connectedAt    string // the account it is on, see zoom.Client.Connection
+}
+
 // saveZoomMeeting stores the meeting Zoom made for a booking. The booking can have been
 // cancelled during that call, and its cancellation then found no meeting to delete: the
 // deletion is queued in the same transaction. It has its own time, because the meeting exists
 // by now.
-func (h *Handler) saveZoomMeeting(bookingID, joinURL, meetingID string) error {
+func (h *Handler) saveZoomMeeting(m zoomMeeting) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	tx, err := h.db.BeginTx(ctx, nil)
@@ -77,11 +104,11 @@ func (h *Handler) saveZoomMeeting(bookingID, joinURL, meetingID string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE bookings SET location_value = ?, zoom_meeting_id = ? WHERE id = ?`,
-		joinURL, meetingID, bookingID); err != nil {
+		`UPDATE bookings SET location_value = ?, zoom_meeting_id = ?, zoom_host_id = ?, zoom_connected_at = ? WHERE id = ?`,
+		m.joinURL, m.id, m.hostID, m.connectedAt, m.bookingID); err != nil {
 		return err
 	}
-	if err := booking.QueueZoomDeletion(ctx, tx, bookingID); err != nil {
+	if err := booking.QueueZoomDeletion(ctx, tx, m.bookingID); err != nil {
 		return err
 	}
 	return tx.Commit()

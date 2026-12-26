@@ -19,6 +19,23 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Database.** Migration 00083 runs at the first start: two columns on the bookings for the Zoom
+  account a meeting is on. An older version ignores them.
+
+### Zoom
+
+- **A reassigned booking's Zoom meeting is moved and deleted on the account it was made on.** Both
+  were tried on the new host's account, which does not have the meeting: a move did nothing, and a
+  cancellation took Zoom's "not found" for deleted, so the meeting stayed. The booking now
+  remembers the account. The meeting and its link stay as they are after a reassignment, so the
+  link the booker has keeps working.
+- **A Zoom meeting that is not found counts as deleted only on the account it was made on.** For
+  a meeting made before this version, or after the host has connected Zoom again, that is not
+  certain. The `zoom.delete` job then fails at once, with the reason, and the booking keeps the
+  meeting id: check in Zoom whether the meeting still exists.
+
 ## [0.10.0] - 2026-12-26
 
 A refund or a calendar change that fails is tried again, up to ten times, a time that is offered

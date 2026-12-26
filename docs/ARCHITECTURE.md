@@ -640,7 +640,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   the process stops first: the job is queued in the transaction that cancels the booking
   (`booking.QueueZoomDeletion`), up to 10 attempts. `zoom_meeting_id` is cleared once Zoom
   confirms, so a cancelled booking that still has one still has its meeting. A meeting saved
-  after its booking was cancelled gets the same job.
+  after its booking was cancelled gets the same job. The booking remembers the account its
+  meeting was made on (`zoom_host_id`, and `zoom_connected_at` for the connection of that user),
+  and the meeting is moved and deleted there. A 404 from Zoom counts as deleted only when that is
+  certain. It is not for a meeting older than migration 00083, or when the user has connected Zoom
+  again since: the job then fails at once and the id stays.
 - **Reschedule:** `RescheduleBooking` (admin) + `RescheduleByToken` share
   `moveCalendarEvents` — `Service.UpdateEvent` moves **every** assigned host's event to
   the new time. The overlap re-check covers **all** the booking's hosts, not just
@@ -652,6 +656,8 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   that names the event completely. The deletion made at once drops the job; otherwise the
   job makes up to 10 attempts, also while the calendar is not connected, or one when it is not
   clear which of the connected CalDAV accounts holds the event. The job leaves an event alone when the booking uses it.
+  A **Zoom meeting** stays on the old host's account: its link is in the booker's email and
+  calendar already, and the new host may have no Zoom account.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.

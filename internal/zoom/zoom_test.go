@@ -3,6 +3,7 @@ package zoom
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,7 +117,7 @@ func TestCreateMeeting_notConnected(t *testing.T) {
 	}
 }
 
-func TestDeleteMeeting_idempotentOn404(t *testing.T) {
+func TestMeetingNotFound_isNotTakenForDone(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound) // already gone
 	}))
@@ -125,7 +126,64 @@ func TestDeleteMeeting_idempotentOn404(t *testing.T) {
 	c.apiBase = srv.URL
 	seedUser(t, c.db, "host-3")
 	connectZoom(t, c.db, "host-3", "tok")
-	if err := c.DeleteMeeting(context.Background(), "host-3", "999"); err != nil {
-		t.Errorf("DeleteMeeting should treat 404 as success, got: %v", err)
+	if err := c.DeleteMeeting(context.Background(), "host-3", "999"); !errors.Is(err, ErrMeetingNotFound) {
+		t.Errorf("DeleteMeeting: %v; want ErrMeetingNotFound", err)
+	}
+	if err := c.UpdateMeeting(context.Background(), "host-3", "999", time.Now(), 30, ""); !errors.Is(err, ErrMeetingNotFound) {
+		t.Errorf("UpdateMeeting: %v; want ErrMeetingNotFound", err)
+	}
+}
+
+// Connecting is a new connection each time, because it can be another Zoom account. Renewing a
+// token is not.
+func TestConnection_isNewOnlyWhenTheUserConnects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"a","refresh_token":"r","token_type":"bearer","expires_in":3600}`)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	c := newTestClient(t)
+	c.apiBase = srv.URL
+	c.config.Endpoint.TokenURL = srv.URL + "/token"
+	seedUser(t, c.db, "host")
+	since := func() string {
+		t.Helper()
+		at, connected, err := c.Connection(ctx, "host")
+		if err != nil || !connected {
+			t.Fatalf("Connection = %q, %v, %v", at, connected, err)
+		}
+		return at
+	}
+	if at, connected, err := c.Connection(ctx, "host"); at != "" || connected || err != nil {
+		t.Errorf("before connecting: %q, %v, %v; want none", at, connected, err)
+	}
+	if err := c.Exchange(ctx, "host", "code"); err != nil {
+		t.Fatal(err)
+	}
+	first := since()
+
+	if _, err := c.db.Exec(`UPDATE zoom_connections SET expiry_at = '2020-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteMeeting(ctx, "host", "1"); err != nil {
+		t.Fatal(err)
+	}
+	var expiry string
+	if err := c.db.QueryRow(`SELECT expiry_at FROM zoom_connections`).Scan(&expiry); err != nil || expiry < "2021" {
+		t.Fatalf("the token was not renewed: %q, %v", expiry, err)
+	}
+	if at := since(); at != first {
+		t.Errorf("after a renewal: %q; want %q", at, first)
+	}
+	if err := c.Exchange(ctx, "host", "code"); err != nil {
+		t.Fatal(err)
+	}
+	if at := since(); at == first {
+		t.Error("connecting again kept the time of the first connection")
 	}
 }
