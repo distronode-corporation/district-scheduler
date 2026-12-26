@@ -21,8 +21,8 @@ point at which the API and schema are declared stable.
 
 ## [0.10.0] - 2026-12-26
 
-Refunds and calendar events are retried until they are done, a time that is offered can also be
-booked, and the emails a booker gets say what really happened.
+A refund or a calendar change that fails is tried again, up to ten times, a time that is offered
+can also be booked, and the emails a booker gets say what really happened.
 
 ### Before you upgrade
 
@@ -32,7 +32,10 @@ booked, and the emails a booker gets say what really happened.
 - **Stripe.** Add `refund.updated` and `refund.failed` to the events your Stripe webhook endpoint
   sends (DEPLOY.md section 12).
 - **Old unfinished refunds are only listed.** Read the log lines `worker: refund due (report
-  only)` first, settle what should not be refunded, then set `REFUND_SWEEP_ENABLED=true`.
+  only)` first, settle what should not be refunded, then set `REFUND_SWEEP_ENABLED=true`. Both
+  look back 7 days. The query under `REFUND_SWEEP_ENABLED` in DEPLOY.md finds older ones too.
+- **A refund that could not be completed stays failed.** It is not tried again by itself. DEPLOY.md
+  section 12 says how to start it again.
 - **Clients of the API:**
   - `payment_status` can be `returned_outside_stripe`. Accept values you do not know, in
     webhook receivers too.
