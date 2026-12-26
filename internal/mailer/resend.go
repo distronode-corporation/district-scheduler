@@ -30,6 +30,10 @@ var resendTimeout = 20 * time.Second
 // not bundled into the transport change.
 var ErrEmailRejected = errors.New("email rejected by provider")
 
+// ErrEmailDeferred marks an answer of the provider after which another attempt can succeed: too many
+// requests, or a fault on its side.
+var ErrEmailDeferred = errors.New("email not accepted for now")
+
 // Resend sends email over Resend's HTTPS API instead of SMTP.
 //
 // This exists because SMTP is not universally available. Several hosting platforms block
@@ -138,7 +142,7 @@ func (r *Resend) Send(ctx context.Context, msg Message) error {
 	// 429 and 5xx are worth another attempt; a 4xx means the request itself is wrong and
 	// resending it unchanged will fail identically.
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return fmt.Errorf("mailer: resend api %d: %s", resp.StatusCode, detail)
+		return fmt.Errorf("mailer: resend api %d: %w: %s", resp.StatusCode, ErrEmailDeferred, detail)
 	}
 	return fmt.Errorf("mailer: resend api %d: %w: %s", resp.StatusCode, ErrEmailRejected, detail)
 }

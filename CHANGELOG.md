@@ -363,11 +363,14 @@ Fork-authored, not yet offered upstream.
   meanwhile, and without one they fail: a confirmation is then sent again once and a reminder up
   to twice. During that time a booking does not announce an email, and a test email says that
   the settings could not be read. A read that takes longer than five seconds counts as failed.
+  The same goes for settings that cannot be used, for example a stored key that cannot be opened:
+  the workspace's emails go out through the shared mail server until its own settings work again.
 - **A workspace's saved email settings are used at once on an instance with several workspaces.** The
   server went on sending with those it had read before, until a restart.
 - **`email_sent` in the answer to a new or resent invite is true only when the mail server took the
   email.** It said true whenever email was configured. The Members page then shows the link to pass
-  on by hand, and no longer gives missing SMTP settings as the only reason.
+  on by hand, and no longer gives missing SMTP settings as the only reason. The log names the kind
+  of failure and the invite, not the address.
 
 ### Setup
 

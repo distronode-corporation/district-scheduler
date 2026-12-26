@@ -79,6 +79,9 @@ func NewSMTP(host, port, connectHost, connectPort, username, password string, im
 // that specific advice instead of a generic "failed to send".
 var ErrUnreachable = errors.New("smtp host unreachable")
 
+// ErrAuthFailed marks a mail server that did not accept the username and password.
+var ErrAuthFailed = errors.New("mailer: SMTP authentication failed")
+
 // newDialers builds the dialers Send uses, both bounded by deadline. Extracted so a test
 // can assert the DIAL is bounded and not just the post-connect conversation - see the
 // comment on defaultSMTPTimeout for why an unbounded dial is a real production problem.
@@ -204,7 +207,7 @@ func (s *SMTP) Send(ctx context.Context, msg Message) error {
 		if err := c.Auth(auth); err != nil {
 			// Don't wrap err — SMTP auth responses can contain server-side
 			// detail that may expose credential information in logs.
-			return fmt.Errorf("mailer: SMTP authentication failed")
+			return ErrAuthFailed
 		}
 	}
 

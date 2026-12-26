@@ -112,7 +112,8 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 				"If you weren't expecting this invite, you can safely ignore this email.",
 		})
 		if mailErr != nil {
-			h.logger.ErrorContext(ctx, "invite email", "error", mailErr)
+			// The kind only: the error can repeat the address, which is free text of a request.
+			h.logger.ErrorContext(ctx, "invite email not sent", "kind", mailer.FailureKind(mailErr), "invite_id", id)
 		}
 		sent = mailErr == nil
 	}

@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,6 +372,56 @@ func TestInvite_emailSent(t *testing.T) {
 	back()
 	if !invite("two@example.com") || len(f.cap.recipients()) != 1 {
 		t.Errorf("email_sent is false, or not one email: %v", f.cap.recipients())
+	}
+}
+
+// refusingMailer fails each send with an error that repeats the recipient, as SMTP's does.
+type refusingMailer struct{}
+
+func (refusingMailer) Send(_ context.Context, msg mailer.Message) error {
+	return fmt.Errorf("mailer: RCPT TO %s: %w", msg.To[0], &textproto.Error{Code: 550, Msg: "no such\nmailbox"})
+}
+
+// TestInvite_failedEmailLogsTheKind: the log line of a failed invite names the kind and the invite,
+// and holds nothing of the address or of the error's text. A line break in the address could
+// otherwise pass for a line of its own.
+func TestInvite_failedEmailLogsTheKind(t *testing.T) {
+	const address = "one@example.com\nlevel=INFO msg=forged"
+	for name, handler := range map[string]func(io.Writer) slog.Handler{
+		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCacheHandler(t, false)
+			var logs bytes.Buffer
+			h.logger = slog.New(handler(&logs))
+			h.SetMailer(mailer.NewLive(refusingMailer{}), h.baseURL)
+			mustExec(t, h.db, `INSERT INTO users (id, email, name, is_admin) VALUES ('u-admin', 'admin@example.com', 'Admin', 1)`)
+			body, err := json.Marshal(map[string]string{"email": address})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/invites", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			h.CreateInvite(rec, req.WithContext(context.WithValue(req.Context(), ctxKeyUser,
+				AuthUser{ID: "u-admin", Name: "Admin", IsAdmin: true})))
+			var got struct {
+				ID        string `json:"id"`
+				EmailSent bool   `json:"email_sent"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusCreated || got.ID == "" || got.EmailSent {
+				t.Fatalf("invite: %d %s (%v)", rec.Code, rec.Body.String(), err)
+			}
+			line := logs.String()
+			if strings.Count(line, "\n") != 1 || !strings.Contains(line, "refused") || !strings.Contains(line, got.ID) {
+				t.Errorf("want one line with the kind and the invite: %s", line)
+			}
+			for _, no := range []string{"example.com", "forged", "RCPT", "550", "mailbox"} {
+				if strings.Contains(line, no) {
+					t.Errorf("the log line holds %q: %s", no, line)
+				}
+			}
+		})
 	}
 }
 
