@@ -1466,7 +1466,9 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	h.createHostEvents(b, in, &bData, hosts, meetURL, autoGenMeet, livekitHostURL)
 	if autoGenMeet {
 		// The link may be that of an event another part of the server made first.
-		if now, err := h.currentBooking(b.ID); err == nil && now.LocationValue != "" {
+		if now, err := h.currentBooking(b.ID); err != nil {
+			h.logger.Error("booking confirmation: read the meeting link", "error", err, "booking_id", b.ID)
+		} else if now.LocationValue != "" {
 			bData.LocationValue = now.LocationValue
 		}
 	}

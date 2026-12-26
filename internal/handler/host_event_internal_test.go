@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -493,6 +494,28 @@ func TestReconcileReschedules_leavesAMoveUnderWay(t *testing.T) {
 		if _, moved := p.starts["u-hana"]; moved != tc.moved || (needsSync(t, f) == 0) != tc.moved {
 			t.Errorf("begun at %v, seen at %v: moved %v, needs_sync = %d; want moved %v", tc.began, tc.after, moved, needsSync(t, f), tc.moved)
 		}
+	}
+}
+
+// TestReconcileReschedules_stopsWhenThePassEnds: the time of the pass runs out during the first
+// move. The others are not begun, and wait for the next sweep as they were.
+func TestReconcileReschedules_stopsWhenThePassEnds(t *testing.T) {
+	f, p := newGroupFixture(t)
+	mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav', needs_sync = 1`)
+	var logs bytes.Buffer
+	f.h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	p.hook = cancel
+	f.h.reconcileReschedules(ctx, f.h.getCal())
+	if len(p.starts) != 1 || logs.Len() != 0 {
+		t.Errorf("events moved = %d; want 1 and nothing logged:\n%s", len(p.starts), logs.String())
+	}
+	if n := queryInt(t, f, `SELECT COUNT(*) FROM booking_hosts WHERE needs_sync = 1`); n != 1 {
+		t.Errorf("events left for the next sweep = %d; want 1", n)
+	}
+	f.h.reconcileReschedules(context.Background(), f.h.getCal())
+	if n := queryInt(t, f, `SELECT COUNT(*) FROM booking_hosts WHERE needs_sync != 0`); n != 0 || len(p.starts) != 2 {
+		t.Errorf("after the next sweep: %d events marked, %d moved; want 0 and 2", n, len(p.starts))
 	}
 }
 

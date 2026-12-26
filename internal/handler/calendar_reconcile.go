@@ -138,6 +138,9 @@ func (h *Handler) reconcileReschedules(ctx context.Context, gc *calendar.Service
 	rows.Close() // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
 
 	for _, d := range items {
+		if ctx.Err() != nil {
+			return // the pass ran out of time; the rest stays marked for the next sweep
+		}
 		if moveUnderWay(d.needsSync, moveNow()) {
 			continue // the next sweep sees whether it ended
 		}
