@@ -1,6 +1,11 @@
 package handler
 
-import "sync"
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
 
 // tenantCache holds one lazily-built value per workspace.
 //
@@ -23,10 +28,53 @@ type tenantCache[T any] struct {
 	// drops counts the invalidations of each key, so a build that began before one is not
 	// stored after it.
 	drops map[string]uint64
+	// retryAfter is how long a failed build answers for its key before it is tried again; see
+	// settingsRetryAfter. Zero tries again on each call.
+	retryAfter time.Duration
+	failed     map[string]failedBuild[T]
+	// building is the build that is under way for a key, which other calls for that key wait for.
+	// Only with retryAfter: such a build takes nothing from the call that started it.
+	building map[string]*oneBuild[T]
+}
+
+// oneBuild is a build and, once done is closed, its answer.
+type oneBuild[T any] struct {
+	done  chan struct{}
+	v     T
+	err   error
+	drops uint64 // the invalidations of the key before it began
+}
+
+// failedBuild is what a build that failed returned, and until when that is the answer.
+type failedBuild[T any] struct {
+	v     T
+	err   error
+	until time.Time
+}
+
+// settingsRetryAfter keeps a database that is down from getting one more read for each request
+// and each email: a failed read of a workspace's settings stands for this long, as the failure it
+// is. It is shorter than any wait before an email is sent again.
+const settingsRetryAfter = time.Second
+
+// settingsReadTimeout is how long one read of a workspace's settings may take. Calls that share the
+// read wait for it, so one that hangs must not hold them all. A variable for the test.
+var settingsReadTimeout = 5 * time.Second
+
+func settingsReadContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), settingsReadTimeout)
 }
 
 func newTenantCache[T any]() *tenantCache[T] {
-	return &tenantCache[T]{entries: map[string]T{}, present: map[string]bool{}, drops: map[string]uint64{}}
+	return &tenantCache[T]{entries: map[string]T{}, present: map[string]bool{}, drops: map[string]uint64{},
+		failed: map[string]failedBuild[T]{}, building: map[string]*oneBuild[T]{}}
+}
+
+// newSettingsCache is newTenantCache with settingsRetryAfter between failed builds.
+func newSettingsCache[T any]() *tenantCache[T] {
+	c := newTenantCache[T]()
+	c.retryAfter = settingsRetryAfter
+	return c
 }
 
 // get returns the cached value for key, building it with build if absent.
@@ -43,29 +91,69 @@ func (c *tenantCache[T]) get(key string, build func() T) T {
 }
 
 // getOrErr is get for a builder that can fail. A failed build is returned and not
-// stored, so the next call tries again; a nil value with no error is stored like any
-// other. A value built while its key was invalidated may be from before the change, so it
+// stored, so the next call after retryAfter tries again; a nil value with no error is stored
+// like any other. A value built while its key was invalidated may be from before the change, so it
 // serves this call only.
 func (c *tenantCache[T]) getOrErr(key string, build func() (T, error)) (T, error) {
-	c.mu.RLock()
+	c.mu.Lock()
 	if c.present[key] {
-		v := c.entries[key]
-		c.mu.RUnlock()
-		return v, nil
+		defer c.mu.Unlock()
+		return c.entries[key], nil
+	}
+	if f, ok := c.failed[key]; ok && time.Now().Before(f.until) {
+		defer c.mu.Unlock()
+		return f.v, f.err
 	}
 	drops := c.drops[key]
-	c.mu.RUnlock()
+	if c.retryAfter == 0 {
+		c.mu.Unlock()
+		v, err := build()
+		return c.keep(key, drops, v, err)
+	}
+	if b, ok := c.building[key]; ok && b.drops == drops {
+		c.mu.Unlock()
+		<-b.done
+		return b.v, b.err
+	}
+	b := &oneBuild[T]{done: make(chan struct{}), err: errBuildEnded, drops: drops}
+	c.building[key] = b
+	c.mu.Unlock()
 
-	built, err := build()
+	// In a defer, so that a build that panics leaves nobody waiting.
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.building[key] == b {
+			delete(c.building, key)
+		}
+		close(b.done)
+	}()
+	v, err := build()
+	b.v, b.err = c.keep(key, drops, v, err)
+	return b.v, b.err
+}
 
+// errBuildEnded is what the calls that waited get when the build ended without an answer.
+var errBuildEnded = errors.New("the build ended without an answer")
+
+// keep stores what a build answered, begun after drops invalidations of key, and returns what the
+// call gets.
+func (c *tenantCache[T]) keep(key string, drops uint64, built T, err error) (T, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.present[key] {
 		return c.entries[key], nil // another goroutine got there first; keep one
 	}
-	if err != nil || c.drops[key] != drops {
+	if c.drops[key] != drops {
 		return built, err
 	}
+	if err != nil {
+		if c.retryAfter > 0 {
+			c.failed[key] = failedBuild[T]{built, err, time.Now().Add(c.retryAfter)}
+		}
+		return built, err
+	}
+	delete(c.failed, key)
 	c.entries[key] = built
 	c.present[key] = true
 	return built, nil
@@ -76,6 +164,7 @@ func (c *tenantCache[T]) getOrErr(key string, build func() (T, error)) (T, error
 func (c *tenantCache[T]) set(key string, v T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.failed, key)
 	c.entries[key] = v
 	c.present[key] = true
 }
@@ -87,6 +176,7 @@ func (c *tenantCache[T]) invalidate(key string) {
 	defer c.mu.Unlock()
 	delete(c.entries, key)
 	delete(c.present, key)
+	delete(c.failed, key)
 	c.drops[key]++
 }
 

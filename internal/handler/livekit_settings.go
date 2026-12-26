@@ -25,14 +25,16 @@ type LiveKitConfig struct {
 // the API secret. Returns nil (not an error) when the URL or key is empty (= not configured).
 func LoadLiveKitSettingsFromDB(db *db.DB, encKey [32]byte) (*LiveKitConfig, error) {
 	var url, apiKey, secretEnc string
-	err := db.QueryRow(`
+	ctx, cancel := settingsReadContext()
+	defer cancel()
+	err := db.QueryRowContext(ctx, `
 		SELECT livekit_url, livekit_api_key, livekit_api_secret_enc
 		FROM server_settings WHERE id = 1`).Scan(&url, &apiKey, &secretEnc)
-	if err == sql.ErrNoRows || url == "" || apiKey == "" {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return nil, err
+	}
+	if url == "" || apiKey == "" {
+		return nil, nil
 	}
 	var apiSecret string
 	if secretEnc != "" {

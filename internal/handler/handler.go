@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -67,17 +69,27 @@ func (h *Handler) SetLiveKit(c *livekit.Client) {
 // getLiveKit returns this workspace's LiveKit client, or nil when video is
 // unconfigured for it. Built lazily from the workspace's own settings row.
 func (h *Handler) getLiveKit() *livekit.Client {
-	return h.livekitCache.get(h.cacheKey(), func() *livekit.Client {
+	return fromSettings(h, h.livekitCache, "livekit", func() (*livekit.Client, error) {
 		cfg, err := LoadLiveKitSettingsFromDB(h.db, h.encKey)
-		if err != nil {
-			h.logger.Warn("livekit: could not load settings", "workspace", h.cacheKey(), "error", err)
-			return nil
+		if err != nil || cfg == nil {
+			return nil, err
 		}
-		if cfg == nil {
-			return nil
-		}
-		return livekit.New(cfg.URL, cfg.APIKey, cfg.APISecret, h.encKey)
+		return livekit.New(cfg.URL, cfg.APIKey, cfg.APISecret, h.encKey), nil
 	})
+}
+
+// fromSettings returns what build makes of this workspace's settings, from c once they were read.
+// A failed read is logged and never kept as "not configured": the caller goes on with what build
+// returned beside the error, and c asks again after settingsRetryAfter.
+func fromSettings[T any](h *Handler, c *tenantCache[T], what string, build func() (T, error)) T {
+	v, _ := c.getOrErr(h.cacheKey(), func() (T, error) {
+		v, err := build()
+		if err != nil {
+			h.logger.Warn(what+": could not load settings", "workspace", h.cacheKey(), "error", err)
+		}
+		return v, err
+	})
+	return v
 }
 
 // SetStripe swaps the active Stripe client (nil disables paid bookings). Hot-reloadable
@@ -153,16 +165,12 @@ func (h *Handler) SetLLM(c *llm.Client) {
 // getLLM returns this workspace's LLM client, or nil when AI is off for it —
 // callers MUST nil-check and fall back to the deterministic path.
 func (h *Handler) getLLM() *llm.Client {
-	return h.llmCache.get(h.cacheKey(), func() *llm.Client {
+	return fromSettings(h, h.llmCache, "llm", func() (*llm.Client, error) {
 		cfg, err := LoadLLMSettingsFromDB(h.db, h.encKey)
-		if err != nil {
-			h.logger.Warn("llm: could not load settings", "workspace", h.cacheKey(), "error", err)
-			return nil
+		if err != nil || cfg == nil || !cfg.Enabled || cfg.Endpoint == "" {
+			return nil, err
 		}
-		if cfg == nil || !cfg.Enabled || cfg.Endpoint == "" {
-			return nil
-		}
-		return llm.New(llm.Config{Endpoint: cfg.Endpoint, Model: cfg.Model, APIKey: cfg.APIKey})
+		return llm.New(llm.Config{Endpoint: cfg.Endpoint, Model: cfg.Model, APIKey: cfg.APIKey}), nil
 	})
 }
 
@@ -175,6 +183,27 @@ func (h *Handler) getLLM() *llm.Client {
 // single-tenant instance the live entry SetMailer cached answers every send and the
 // fallback below is never reached.
 func (h *Handler) SetEnvMailer(m mailer.Mailer) { h.envMailer = m }
+
+// unreadMailer stands in when the email settings could not be read just now and there is no shared
+// transport. Its sends fail, so that a confirmation is tried again and a failure is recorded; Noop
+// would report success.
+type unreadMailer struct{ err error }
+
+func (m unreadMailer) Send(context.Context, mailer.Message) error {
+	return fmt.Errorf("%w: %w", errEmailUnread, m.err)
+}
+
+// errEmailUnread is the error of an unreadMailer. What it wraps is for the log only.
+var errEmailUnread = errors.New("email settings could not be read")
+
+// emailUnreadMessage is what a person is told then.
+const emailUnreadMessage = "The email settings could not be read just now. Try again in a moment."
+
+// emailUnread reports whether email cannot be sent because its settings could not be read.
+func (h *Handler) emailUnread() bool {
+	_, unread := h.getMailer().(unreadMailer)
+	return unread
+}
 
 // getMailer returns this workspace's mailer.
 //
@@ -191,22 +220,26 @@ func (h *Handler) SetEnvMailer(m mailer.Mailer) { h.envMailer = m }
 // that HAS settings still wins: the fallback is only reached when there is nothing to
 // build from.
 func (h *Handler) getMailer() mailer.Mailer {
-	return h.mailerCache.get(h.cacheKey(), func() mailer.Mailer {
+	return fromSettings(h, h.mailerCache, "mailer", func() (mailer.Mailer, error) {
 		cfg, err := LoadEmailSettingsFromDB(h.db, h.encKey)
 		if err != nil {
-			h.logger.Warn("mailer: could not load settings", "workspace", h.cacheKey(), "error", err)
-			return &mailer.Noop{}
+			// Whether the workspace has a transport of its own is unknown for now. An email that
+			// goes out through the shared one beats an email that is lost.
+			if h.multiTenant && h.envMailer != nil {
+				return h.envMailer, err
+			}
+			return unreadMailer{err}, err
 		}
 		if cfg == nil {
 			if h.multiTenant && h.envMailer != nil {
 				h.logger.Debug("mailer: no workspace settings, using the environment transport",
 					"workspace", h.cacheKey())
-				return h.envMailer
+				return h.envMailer, nil
 			}
-			return &mailer.Noop{}
+			return &mailer.Noop{}, nil
 		}
 		m, _ := h.BuildMailer(*cfg)
-		return m
+		return m, nil
 	})
 }
 
@@ -216,12 +249,12 @@ func New(database *db.DB, logger *slog.Logger) *Handler {
 		shared: &shared{
 			logger:        logger,
 			calNudge:      make(chan struct{}, 1),
-			mailerCache:   newTenantCache[mailer.Mailer](),
+			mailerCache:   newSettingsCache[mailer.Mailer](),
 			calCache:      newTenantCache[*calendar.Service](),
-			llmCache:      newTenantCache[*llm.Client](),
+			llmCache:      newSettingsCache[*llm.Client](),
 			zoomCache:     newTenantCache[*zoom.Client](),
 			stripeCache:   newTenantCache[*stripe.Client](),
-			livekitCache:  newTenantCache[*livekit.Client](),
+			livekitCache:  newSettingsCache[*livekit.Client](),
 			settingsCache: newTenantCache[tenantSettings](),
 			appDB:         database,
 		},
@@ -392,15 +425,27 @@ func (h *Handler) SetWebhookSvc(svc *webhook.Service) {
 	h.webhookSvc = svc
 }
 
-// isEmailEnabled reports whether this workspace has a real email sender: the one getMailer sends
-// with, since in multi-tenant mode h.live says nothing about a single workspace.
+// isEmailEnabled reports whether this workspace has a real email sender; see sender.
 func (h *Handler) isEmailEnabled() bool {
+	_, enabled := h.sender()
+	return enabled
+}
+
+// sender returns what this workspace's emails go out with at this moment, and whether it is a real
+// sender. It is getMailer's, since in multi-tenant mode h.live says nothing about a single workspace,
+// without the wrapper that a save of the settings swaps: an email sent with it goes where the check
+// looked. While the settings cannot be read and there is no shared one, there is no real sender:
+// nothing it sends goes out.
+func (h *Handler) sender() (mailer.Mailer, bool) {
 	m := h.getMailer()
 	if live, ok := m.(*mailer.Live); ok {
-		return live.IsEnabled()
+		m = live.Current()
 	}
-	_, isNoop := m.(*mailer.Noop)
-	return !isNoop
+	switch m.(type) {
+	case *mailer.Noop, unreadMailer:
+		return m, false
+	}
+	return m, true
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, status int, msg string) {

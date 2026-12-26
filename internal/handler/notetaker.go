@@ -130,11 +130,11 @@ func (h *Handler) JobNotetakerTranscribe(ctx context.Context, workspaceID, paylo
 	err := h.db.QueryRowContext(ctx,
 		`SELECT booking_id, room, COALESCE(object_key,'') FROM recordings WHERE id = ?`, p.RecordingID).
 		Scan(&bookingID, &room, &objectKey)
-	if err == sql.ErrNoRows || objectKey == "" {
-		return nil // nothing to transcribe
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if objectKey == "" {
+		return nil // nothing to transcribe
 	}
 	key := h.deepgramKey(ctx)
 	if key == "" {

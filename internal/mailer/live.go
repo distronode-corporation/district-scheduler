@@ -33,12 +33,11 @@ func (l *Live) Swap(m Mailer) {
 	l.mu.Unlock()
 }
 
-// IsEnabled reports whether the current inner Mailer is a real sender (not Noop).
-func (l *Live) IsEnabled() bool {
+// Current returns the inner Mailer as it is now. A later Swap does not change it.
+func (l *Live) Current() Mailer {
 	l.mu.RLock()
-	_, noop := l.current.(*Noop)
-	l.mu.RUnlock()
-	return !noop
+	defer l.mu.RUnlock()
+	return l.current
 }
 
 // From delegates to the current transport, so a Live-wrapped mailer answers the

@@ -98,20 +98,22 @@ func BuildMailer(cfg SMTPConfig) (mailer.Mailer, EmailTransport) {
 func LoadEmailSettingsFromDB(db *db.DB, encKey [32]byte) (*SMTPConfig, error) {
 	var host, port, user, passEnc, from, fromName, resendEnc string
 	var smtpTLS, startTLS int
-	err := db.QueryRow(`
+	ctx, cancel := settingsReadContext()
+	defer cancel()
+	err := db.QueryRowContext(ctx, `
 		SELECT smtp_host, smtp_port, smtp_user, smtp_pass_enc,
 		       smtp_tls, smtp_starttls, email_from, email_from_name,
 		       resend_api_key_enc
 		FROM server_settings WHERE id = 1`).
 		Scan(&host, &port, &user, &passEnc, &smtpTLS, &startTLS, &from, &fromName, &resendEnc)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
 	// An API key alone is a complete configuration, so "no smtp_host" no longer means
 	// "email is unconfigured" - checking only the host here would leave an API-key-only
 	// install silently unable to send.
-	if err == sql.ErrNoRows || (host == "" && resendEnc == "") {
+	if host == "" && resendEnc == "" {
 		return nil, nil
-	}
-	if err != nil {
-		return nil, err
 	}
 	var pass string
 	if passEnc != "" {
@@ -383,6 +385,12 @@ func (h *Handler) PatchEmailSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// In multi-tenant mode this workspace's own mailer was built at its first use. Drop it, so that
+	// the next email goes by what was just saved.
+	if h.multiTenant {
+		h.mailerCache.invalidate(h.cacheKey())
+	}
+
 	// Hot-swap the live mailer so changes take effect immediately. Re-read from the DB
 	// rather than rebuilding from the request: the request may legitimately omit secrets,
 	// and this way the running mailer always matches what was actually persisted.
@@ -417,6 +425,9 @@ const testEmailTimeout = 12 * time.Second
 // the cause is an ordinary network or provider outage.
 func testEmailErrorMessage(err error, transport EmailTransport) string {
 	switch {
+	case errors.Is(err, errEmailUnread):
+		return emailUnreadMessage
+
 	case errors.Is(err, mailer.ErrEmailRejected):
 		// The provider understood the request and refused it. Its own explanation is far
 		// more useful than anything we could infer (unverified domain, revoked key, bad
@@ -460,6 +471,10 @@ func (h *Handler) TestEmailConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.emailUnread() {
+		h.writeError(w, http.StatusServiceUnavailable, emailUnreadMessage)
+		return
+	}
 	if !h.isEmailEnabled() {
 		h.writeError(w, http.StatusServiceUnavailable,
 			"Email is not configured — save SMTP settings first")
