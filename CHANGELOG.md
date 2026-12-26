@@ -8,10 +8,10 @@ All notable changes to District Scheduler are recorded here. The format follows
 `ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
 release tags (`vX.Y.Z`, which move `:latest` unless a newer release exists) are cut only on demand by the Release
 workflow, and there are no backports. The
-version headings below are therefore **upstream Calnode's**, kept so the two
-histories line up and so an entry can sit in the release it actually belongs to. Pin
-the digest of the image you tested. `[Unreleased]` is what `district` carries beyond
-upstream's newest release.
+headings `[0.9.1]` and `[0.10.0]` are this repository's own releases. From `[0.9.0]`
+down they are **upstream Calnode's**, kept so the two histories line up and so an entry
+can sit in the release it actually belongs to. Pin the digest of the image you tested.
+`[Unreleased]` is what `district` carries beyond its own newest release.
 
 **Pre-1.0 note:** while the `0.x` series lasts, a **minor** bump (e.g. `0.1` → `0.2`)
 may include breaking changes to the API, schema, or config. `1.0.0` will mark the
@@ -19,80 +19,38 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
-### Fork
+## [0.10.0] - 2026-12-26
 
-Entries below are a mixture, and which is which decides where a patch should go:
+Refunds and calendar events are retried until they are done, a time that is offered can also be
+booked, and the emails a booker gets say what really happened.
 
-- **Fork-authored, merged upstream.** Written here, sent upstream, and merged there,
-  so they also appear in upstream's own changelog. Listed once, here, because on this
-  branch they have never been in a tagged release: duplicating an event type, the
-  empty-day and minimum-notice explanations, `TRUSTED_PROXY_CIDRS`, constraint
-  violations by error code, and the event-type creation fixes (all in upstream's
-  `[0.9.0]`), plus `FRAME_ANCESTORS` ([#40]) and the Zoom setup text ([#52]), which
-  merged upstream after 0.9.0 was tagged.
-- **Fork-authored, merged upstream since 0.9.0** (arrived back with the 2026-09-21 sync,
-  already present here): `fr-CA` ([#39]), sign-out-everywhere ([#41]), the disclosure
-  policy and Dependabot config ([#44]; this fork keeps its own `SECURITY.md` and
-  `dependabot.yml`), booker-address validation ([#45]), Microsoft calendars being
-  writable ([#55]) and moving or cancelling a CalDAV event as the account that holds it
-  ([#56]).
-- **Fork-authored, declined or superseded upstream.** `GET /metrics`, `STT_BASE_URL` and
-  the `booking.reminder` webhook event were offered in [#30], which was stacked on
-  PostgreSQL support and closed with it, so they stay fork-only; no fork pull request is
-  open upstream. Four were closed once upstream [#57] merged a different patch for the
-  same problem: the emailed password reset ([#53]), booking emails naming the booking's
-  host ([#50]; upstream #48), the booking-page honeypot ([#51]; upstream #33) and listing
-  every calendar on a CalDAV account ([#54]; upstream #42). The sync keeps this fork's
-  CalDAV listing (origin-pinned, selection-validated, no migration) and does not take
-  #42's `caldav_home_url` column; it takes #33's API field name (`hp_extra`) under this
-  fork's autofill-proof markup; and #48 and #50 were the same fix.
-- **Fork-only, and staying that way.** PostgreSQL support, `MULTI_TENANT` and
-  everything under it (the platform API, the signed session hand-off, `ADMIN_SPA`,
-  `MEETING_RECORDING`,
-  `PLATFORM_RETURN_ORIGINS`, the neutral tenant root, the booking link that cannot be
-  renamed), crash reporting (`SENTRY_DSN`), and the
-  `Dockerfile.district` image. PostgreSQL ([#29]) and `MULTI_TENANT` ([#31]) were
-  declined upstream in September 2026 on architectural grounds, so these will never
-  appear in an upstream changelog.
-- Anything carrying no note is upstream's, inherited.
+### Before you upgrade
 
-[#29]: https://github.com/Calnode/calnode/pull/29
-[#30]: https://github.com/Calnode/calnode/pull/30
-[#31]: https://github.com/Calnode/calnode/pull/31
-[#39]: https://github.com/Calnode/calnode/pull/39
-[#40]: https://github.com/Calnode/calnode/pull/40
-[#41]: https://github.com/Calnode/calnode/pull/41
-[#44]: https://github.com/Calnode/calnode/pull/44
-[#45]: https://github.com/Calnode/calnode/pull/45
-[#50]: https://github.com/Calnode/calnode/pull/50
-[#51]: https://github.com/Calnode/calnode/pull/51
-[#52]: https://github.com/Calnode/calnode/pull/52
-[#53]: https://github.com/Calnode/calnode/pull/53
-[#54]: https://github.com/Calnode/calnode/pull/54
-[#55]: https://github.com/Calnode/calnode/pull/55
-[#56]: https://github.com/Calnode/calnode/pull/56
-[#57]: https://github.com/Calnode/calnode/pull/57
-
-### Merge queue and code scanning
-
-Fork-only.
-
-- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
-  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
-  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
-  request is tested on the merged result. Docker publish's `build` job, which pull requests
-  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
-  signing and attesting moved to a separate `publish` job that runs only on a branch push
-  or a release tag. Scorecard and the SBOM still run only on the branch.
-- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
-  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
-  `security-extended` queries. Default setup does not analyse a pull request from a fork,
-  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
-  the workflow analyses it like any other. It takes over once default setup is turned off.
+- **Database.** Migrations 00079 to 00082 run at the first start: two columns and an index for
+  refunds, a table for payments returned outside Stripe, and indexes on the tables that belong to
+  a booking. Start one new instance at a time.
+- **Stripe.** Add `refund.updated` and `refund.failed` to the events your Stripe webhook endpoint
+  sends (DEPLOY.md section 12).
+- **Old unfinished refunds are only listed.** Read the log lines `worker: refund due (report
+  only)` first, settle what should not be refunded, then set `REFUND_SWEEP_ENABLED=true`.
+- **Clients of the API:**
+  - `payment_status` can be `returned_outside_stripe`. Accept values you do not know, in
+    webhook receivers too.
+  - The `reason` sent when a booking is cancelled now reaches the booker. Do not put an
+    internal note there.
+  - `from` and `to` in `GET /v1/event-types/{slug}/slots` are days in the request's `tz`.
+  - More requests answer 409: creating, moving or reassigning a booking into another one's
+    buffer, the second of two reassignments at the same moment, transferring ownership to an
+    archived member or as the second of two transfers, and deleting a workspace that owes a
+    refund (`unfinished_refunds`) or has an open checkout (`open_checkouts`).
+  - `POST /v1/availability-rules` answers 400 for a time that is not `HH:MM` (`9:00` has to
+    be `09:00`), an end that is not after the start, and an unknown `event_type_id`.
+    `POST /v1/setup` answers 400 for an owner email that is not a bare address.
+- **Rolling back takes extra steps.** An older version does not know the new jobs for refunds,
+  Zoom meetings and calendar events, and fails them. Before you go back, stop the application
+  and follow DEPLOY.md section 12, or refunds can be lost.
 
 ### Availability and booking conflicts
-
-Fork-authored.
 
 - **Buffers are enforced when a booking is made, not only when times are listed.** A stale
   booking page, a direct API call or an assistant could still book a start inside the
@@ -100,7 +58,7 @@ Fork-authored.
   type's buffers inside the booking transaction, with the same rule the slots page uses:
   the buffers of the event type being booked count, not those of the booking already
   there. Reassigning a booking to a host with another booking inside the buffer now
-  answers 409. Existing bookings are not touched ([#123]).
+  answers 409. Existing bookings are not touched (#123).
 - **A negative buffer is refused, and one already stored counts as none.** It shrank the
   time checked, so two bookings of one host could overlap. An event type that already has
   one can still be saved without changing it. Saving it never writes the negative value
@@ -111,11 +69,11 @@ Fork-authored.
   east of UTC could be shown as free in the morning of the first day asked for, and one
   west of UTC in the late afternoon of the last, although their calendar was busy; the
   booking was then refused. The same window now covers a buffer that reaches in from just
-  outside those days ([#122]).
+  outside those days (#122).
 - **An all-day event on a CalDAV calendar blocks the host's day, not a UTC day.** For a
   host in California a day off used to block the end of the working day before it and leave
   the last hour of the day off open for booking; hosts east of UTC had the mirror of that.
-  Times without a timezone in a CalDAV event are read in the host's timezone too ([#133]).
+  Times without a timezone in a CalDAV event are read in the host's timezone too (#133).
   An event given as a start and a length in days or weeks ends at the same time of day when
   the clocks change in between.
 - **No slot is lost at a month boundary when the booker is far from the host.** `from` and
@@ -123,7 +81,7 @@ Fork-authored.
   read as the host's days, so for a New York host and a Tokyo booker the last afternoon of a
   month appeared in neither month. The response has the same fields; a request with `tz` no
   longer returns slots on days outside the range it asked for, and one without `tz` answers
-  as before ([#136]).
+  as before (#136).
 - **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
   other places the last hour of the day before was counted to the wrong day once a year: it
   could be missing from its own day, or be offered although it was booked.
@@ -132,60 +90,32 @@ Fork-authored.
   every booking page of that host answer 500. Creating a rule now makes the same checks as
   changing one: both times are `HH:MM`, so `9:00` has to be `09:00`, and the end is after the
   start. An `event_type_id` that matches no event type answers 400 instead of 500. A rule
-  stored before this that cannot be read opens no hours and is named in the log ([#129]).
+  stored before this that cannot be read opens no hours and is named in the log (#129).
 - **A CalDAV event blocks its whole length in three more cases.** An event that gives its
   length before its start was read as having no length, or as one day if it was all-day.
   The pause between two alerts of a repeating reminder was taken for the length of the
   event. And a start or end inside the hour that the change to summer time skips, or that the
-  change back repeats, could be read an hour off ([#158]).
-
-[#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
-[#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
-[#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
-[#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
-[#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
-[#158]: https://github.com/distronode-corporation/district-scheduler/issues/158
+  change back repeats, could be read an hour off (#158).
 
 ### Event types and team pages
-
-Fork-authored.
 
 - **A team's public page lists the event types its members host.** It listed only event
   types carrying the team's id, which only the demo data and a copy of such an event type
   have, so the page showed the members and nothing to book. The id no longer counts. Only
-  public, active event types appear, and an archived member does not count ([#131]).
+  public, active event types appear, and an archived member does not count (#131).
 - **A paid event type can still be edited after Stripe is disconnected.** The editor sends
   the price with every save, and any price was refused without Stripe, so such an event
   type could not be renamed or even switched off. Only a changed price is refused now
-  ([#127]).
-
-[#127]: https://github.com/distronode-corporation/district-scheduler/issues/127
-[#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
+  (#127).
 
 ### CalDAV event text
-
-Fork-authored.
 
 - **A long event line no longer splits an accented letter or emoji.** Lines sent to a
   CalDAV server are folded at 75 octets, and a fold could fall inside a multi-octet UTF-8
   character, which a strict client shows as replacement characters or refuses. A fold now
-  moves back to the start of the character (RFC 5545 section 3.1) ([#118]).
-
-[#118]: https://github.com/distronode-corporation/district-scheduler/issues/118
-
-### Signed release tags
-
-Fork-only.
-
-- **Version tags are created and signed by a workflow.** The new Release workflow tags
-  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
-  and starts the image publish, which refuses a version tag that does not verify. The
-  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
-  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+  moves back to the start of the character (RFC 5545 section 3.1) (#118).
 
 ### Booking side effects
-
-Fork-authored, not yet offered upstream.
 
 - **A slow or unreachable mail server no longer costs a booking its reminders, its webhook
   or its failure flag.** Creating, moving, cancelling or reassigning a booking did
@@ -247,8 +177,6 @@ Fork-authored, not yet offered upstream.
 
 ### Ownership transfer
 
-Fork-authored, not yet offered upstream.
-
 - **Ownership can no longer be transferred to an archived member.** An archived member cannot
   sign in, so the workspace was left with an owner nobody could use or restore.
   `POST /v1/users/{id}/transfer-ownership` now answers 409 and changes nothing; restore the
@@ -259,8 +187,6 @@ Fork-authored, not yet offered upstream.
   says that the owner has changed and to reload (#168).
 
 ### Paid booking refunds
-
-Fork-authored, not yet offered upstream.
 
 - **A refund on cancellation is retried for about 45 minutes.** Cancelling a paid
   booking queues a `stripe.refund` worker job, in the transaction that claims the refund
@@ -332,8 +258,6 @@ Fork-authored, not yet offered upstream.
 
 ### Zoom meetings and workspace moves
 
-Fork-authored, not yet offered upstream.
-
 - **Deleting the Zoom meeting of a cancelled booking is retried.** It was one call, so when
   Zoom refused it, or the process stopped before it, the meeting stayed on the host's
   account and its link kept working. Cancelling now queues a `zoom.delete` worker job in the
@@ -353,30 +277,7 @@ Fork-authored, not yet offered upstream.
   its payment. docs/MULTI_TENANT.md, "Export, import, erasure", now says when to stop writes
   before a move (#151).
 
-### Admin app on SvelteKit 3
-
-- **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
-  Svelte 5.59 and TypeScript 6). It clears GHSA-3r8g-jcqq-3p5j and GHSA-6cf5-gc4q-fm3x,
-  which are in SvelteKit's server runtime for remote functions; the admin app is a
-  static single-page app and never ran that code, but the version is no longer flagged.
-- What moved: the configuration from `frontend/svelte.config.js` into the `sveltekit()`
-  plugin in `frontend/vite.config.ts` (the commit-based version name comes with it, and
-  SvelteKit 3's new hourly version polling is turned off, as before); `$lib` imports
-  became `#lib` subpath imports declared in `frontend/package.json`; `$app/stores`
-  became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
-  checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
-- Renaming an event type's slug and then saving again now addresses the new slug: the
-  page reads its slug from the route's typed `params`, which follow the rename, and
-  reloads the event type, so its booking link and embed snippet are the new ones.
-- Building the admin app now needs Node 22.17 or newer.
-- **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
-  development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
-  locally and in the image's build stage, and serves it only on a developer's machine,
-  where `pnpm dev` listens on localhost. The published image does not contain Vite.
-
 ### Stored email settings
-
-Fork-authored, not yet offered upstream.
 
 - **A stored Resend API key that cannot be read no longer gets SMTP settings saved beside
   it.** When a single-tenant instance could not read the key at startup (for example after
@@ -404,8 +305,6 @@ Fork-authored, not yet offered upstream.
 
 ### Setup
 
-Fork-authored, not yet offered upstream.
-
 - **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
   so the owner can sign in through OAuth and magic links, and an invite to the same
   address is recognised as a duplicate. An address that is not a bare address (a display
@@ -414,6 +313,136 @@ Fork-authored, not yet offered upstream.
   capitals, lowercase that `users.email` row by hand, after removing or renaming any
   invited account that already holds the lowercased address (an invite to the owner's
   address created one), since the address is unique within a workspace.
+
+### Cancellation reasons and email notices
+
+- **The reason a host types when cancelling reaches the booker.** It was dropped, and the
+  email said only who cancelled. It now says "Cancelled by <name>: <reason>", in one line of
+  at most 1,000 characters for the reason, and so do the API and the `booking.cancelled`
+  webhook. The name still comes from the signed-in account. The reasons a booker or an
+  assistant gives are cleaned the same way.
+- **For API clients: a `reason` sent to `POST /v1/bookings/{id}/cancel` now reaches the booker.**
+  It was accepted and ignored before. Do not put an internal note there.
+- **The pages no longer promise an email that is not sent.** The booking page, the embedded
+  widget and the manage page said that a confirmation email had been sent even when no mail
+  server was set up or the host had turned that email off. The answers to booking, moving
+  and cancelling carry the new `will_email_attendee`, and the sentence shows only when it is
+  true. The cancel question on the manage page promises an email to the booker and the host
+  only when both get one.
+- **Cancelling an archived member's bookings sends no reason.** The Members page sent "Host is
+  being archived", which the booker would now have read.
+
+### Email invite text
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+### Merge queue and code scanning
+
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
+
+## [0.9.1] - 2026-12-18
+
+What this repository carries beyond upstream's 0.9.0, up to its own release v0.9.1.
+
+### Fork
+
+Entries below are a mixture, and which is which decides where a patch should go:
+
+- **Fork-authored, merged upstream.** Written here, sent upstream, and merged there,
+  so they also appear in upstream's own changelog. Listed once, here, because on this
+  branch they have never been in a tagged release: duplicating an event type, the
+  empty-day and minimum-notice explanations, `TRUSTED_PROXY_CIDRS`, constraint
+  violations by error code, and the event-type creation fixes (all in upstream's
+  `[0.9.0]`), plus `FRAME_ANCESTORS` ([#40]) and the Zoom setup text ([#52]), which
+  merged upstream after 0.9.0 was tagged.
+- **Fork-authored, merged upstream since 0.9.0** (arrived back with the 2026-09-21 sync,
+  already present here): `fr-CA` ([#39]), sign-out-everywhere ([#41]), the disclosure
+  policy and Dependabot config ([#44]; this fork keeps its own `SECURITY.md` and
+  `dependabot.yml`), booker-address validation ([#45]), Microsoft calendars being
+  writable ([#55]) and moving or cancelling a CalDAV event as the account that holds it
+  ([#56]).
+- **Fork-authored, declined or superseded upstream.** `GET /metrics`, `STT_BASE_URL` and
+  the `booking.reminder` webhook event were offered in [#30], which was stacked on
+  PostgreSQL support and closed with it, so they stay fork-only; no fork pull request is
+  open upstream. Four were closed once upstream [#57] merged a different patch for the
+  same problem: the emailed password reset ([#53]), booking emails naming the booking's
+  host ([#50]; upstream #48), the booking-page honeypot ([#51]; upstream #33) and listing
+  every calendar on a CalDAV account ([#54]; upstream #42). The sync keeps this fork's
+  CalDAV listing (origin-pinned, selection-validated, no migration) and does not take
+  #42's `caldav_home_url` column; it takes #33's API field name (`hp_extra`) under this
+  fork's autofill-proof markup; and #48 and #50 were the same fix.
+- **Fork-only, and staying that way.** PostgreSQL support, `MULTI_TENANT` and
+  everything under it (the platform API, the signed session hand-off, `ADMIN_SPA`,
+  `MEETING_RECORDING`,
+  `PLATFORM_RETURN_ORIGINS`, the neutral tenant root, the booking link that cannot be
+  renamed), crash reporting (`SENTRY_DSN`), and the
+  `Dockerfile.district` image. PostgreSQL ([#29]) and `MULTI_TENANT` ([#31]) were
+  declined upstream in September 2026 on architectural grounds, so these will never
+  appear in an upstream changelog.
+- Anything carrying no note is upstream's, inherited.
+
+[#29]: https://github.com/Calnode/calnode/pull/29
+[#30]: https://github.com/Calnode/calnode/pull/30
+[#31]: https://github.com/Calnode/calnode/pull/31
+[#39]: https://github.com/Calnode/calnode/pull/39
+[#40]: https://github.com/Calnode/calnode/pull/40
+[#41]: https://github.com/Calnode/calnode/pull/41
+[#44]: https://github.com/Calnode/calnode/pull/44
+[#45]: https://github.com/Calnode/calnode/pull/45
+[#50]: https://github.com/Calnode/calnode/pull/50
+[#51]: https://github.com/Calnode/calnode/pull/51
+[#52]: https://github.com/Calnode/calnode/pull/52
+[#53]: https://github.com/Calnode/calnode/pull/53
+[#54]: https://github.com/Calnode/calnode/pull/54
+[#55]: https://github.com/Calnode/calnode/pull/55
+[#56]: https://github.com/Calnode/calnode/pull/56
+[#57]: https://github.com/Calnode/calnode/pull/57
+
+### Signed release tags
+
+Fork-only.
+
+- **Version tags are created and signed by a workflow.** The new Release workflow tags
+  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
+  and starts the image publish, which refuses a version tag that does not verify. The
+  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
+  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+
+### Admin app on SvelteKit 3
+
+- **The admin app builds with SvelteKit 3** (3.4.1, with `@sveltejs/adapter-static` 4,
+  Svelte 5.59 and TypeScript 6). It clears GHSA-3r8g-jcqq-3p5j and GHSA-6cf5-gc4q-fm3x,
+  which are in SvelteKit's server runtime for remote functions; the admin app is a
+  static single-page app and never ran that code, but the version is no longer flagged.
+- What moved: the configuration from `frontend/svelte.config.js` into the `sveltekit()`
+  plugin in `frontend/vite.config.ts` (the commit-based version name comes with it, and
+  SvelteKit 3's new hourly version polling is turned off, as before); `$lib` imports
+  became `#lib` subpath imports declared in `frontend/package.json`; `$app/stores`
+  became `$app/state`; `base` from `$app/paths` became `resolve()`, so links are now
+  checked against the app's routes; `goto`'s `replaceState` option is now `replace`.
+- Renaming an event type's slug and then saving again now addresses the new slug: the
+  page reads its slug from the route's typed `params`, which follow the rename, and
+  reloads the event type, so its booking link and embed snippet are the new ones.
+- Building the admin app now needs Node 22.17 or newer.
+- **Vite is 8.3.8**, which clears GHSA-p4f5-76q4-ffq7 (remote code execution through a
+  development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
+  locally and in the image's build stage, and serves it only on a developer's machine,
+  where `pnpm dev` listens on localhost. The published image does not contain Vite.
 
 ### OpenSSF Best Practices, silver
 
@@ -459,38 +488,6 @@ Fork-only. Operators: the first item changes a default.
   (threat model and assurance case).
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
-
-### Cancellation reasons and email notices
-
-Fork-authored, not yet offered upstream.
-
-- **The reason a host types when cancelling reaches the booker.** It was dropped, and the
-  email said only who cancelled. It now says "Cancelled by <name>: <reason>", in one line of
-  at most 1,000 characters for the reason, and so do the API and the `booking.cancelled`
-  webhook. The name still comes from the signed-in account. The reasons a booker or an
-  assistant gives are cleaned the same way.
-- **For API clients: a `reason` sent to `POST /v1/bookings/{id}/cancel` now reaches the booker.**
-  It was accepted and ignored before. Do not put an internal note there.
-- **The pages no longer promise an email that is not sent.** The booking page, the embedded
-  widget and the manage page said that a confirmation email had been sent even when no mail
-  server was set up or the host had turned that email off. The answers to booking, moving
-  and cancelling carry the new `will_email_attendee`, and the sentence shows only when it is
-  true. The cancel question on the manage page promises an email to the booker and the host
-  only when both get one.
-- **Cancelling an archived member's bookings sends no reason.** The Members page sent "Host is
-  being archived", which the booker would now have read.
-
-### Email invite text
-
-Fork-authored, open upstream as [#337]; fork-only until it merges.
-
-- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
-  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
-  multi-octet UTF-8 character in an event type name, host name, location or translated
-  string, which a strict client shows as replacement characters or refuses. A fold now
-  moves back to the start of the character (RFC 5545 section 3.1).
-
-[#337]: https://github.com/Calnode/calnode/pull/337
 
 ### Upstream picks, 2026-11
 
