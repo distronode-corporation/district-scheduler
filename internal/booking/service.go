@@ -626,6 +626,11 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 		}
 		return nil, fmt.Errorf("booking: reschedule update: %w", err)
 	}
+	// Covers a caller that fails to move the Zoom meeting, or stops before that. A meeting that is
+	// still being made is not on the booking yet: whoever saves it compares the times.
+	if err := QueueZoomMove(ctx, tx, bookingID, newStart, newEnd, time.Minute); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("booking: reschedule commit: %w", err)

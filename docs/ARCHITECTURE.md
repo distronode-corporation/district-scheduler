@@ -649,6 +649,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   `moveCalendarEvents` — `Service.UpdateEvent` moves **every** assigned host's event to
   the new time. The overlap re-check covers **all** the booking's hosts, not just
   the primary.
+  A **Zoom meeting** is moved here too, and by the `zoom.move` worker job if that fails or the
+  process stops first: `Service.Reschedule` queues the job in its transaction
+  (`booking.QueueZoomMove`), up to 10 attempts, and a move that works drops it. A booking can move
+  while Zoom makes its meeting: `saveZoomMeeting` compares the times and queues the same job.
+  After each change at Zoom the booking is read again, so overlapping moves end at its last time.
 - **Reassign:** `ReassignHost` swaps the primary host (archive/resolve flow), moves
   the calendar event old→new, and keeps `booking_hosts` in sync so later
   cancel/notify fan-out targets the right person. The seat forgets the old host's event in
@@ -1029,12 +1034,13 @@ as the desired state:
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
   `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
-  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete` and `calendar.delete` (§9).
+  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete`, `zoom.move` and
+  `calendar.delete` (§9).
   Also purges expired manage tokens + sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete` and
+  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete`, `zoom.move` and
   `calendar.delete`: 10). Atomic claim via `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -29,15 +31,22 @@ type fakeZoom struct {
 	accepted  []string // the calls that were not answered with an error
 	onCreated func()
 	onDelete  func()
+	onUpdate  func()
+	at        string // when the meeting is, and for how long
 }
 
 func (f *fakeZoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	var body struct {
+		Start    string `json:"start_time"`
+		Duration int    `json:"duration"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	account := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if r.Method == http.MethodPost {
-		f.owner = account
+		f.owner, f.at = account, fmt.Sprintf("%s, %d min", body.Start, body.Duration)
 		if f.onCreated != nil {
 			f.onCreated()
 		}
@@ -48,12 +57,18 @@ func (f *fakeZoom) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete && f.onDelete != nil {
 		f.onDelete()
 	}
+	if r.Method == http.MethodPatch && f.onUpdate != nil {
+		f.onUpdate()
+	}
 	if account != f.owner {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	if f.status < 300 {
 		f.accepted = append(f.accepted, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPatch {
+			f.at = fmt.Sprintf("%s, %d min", body.Start, body.Duration)
+		}
 	}
 	w.WriteHeader(f.status)
 }
@@ -81,6 +96,13 @@ func (f *fakeZoom) seen() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
+}
+
+// meetingTime is the time the meeting has at Zoom.
+func (f *fakeZoom) meetingTime() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.at
 }
 
 // done counts the calls of a method that changed the meeting.
@@ -131,6 +153,7 @@ func newZoomFixture(t *testing.T) (*Handler, *db.DB, *fakeZoom, func()) {
 
 	wrk := worker.New(database, nil, slog.New(slog.DiscardHandler))
 	wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
+	wrk.RegisterHandler("zoom.move", h.JobMoveZoomMeeting)
 	return h, database, fake, func() {
 		t.Helper()
 		mustExec(t, database, `UPDATE jobs SET run_at = '2020-01-01T00:00:00Z' WHERE status = 'pending'`)

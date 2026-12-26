@@ -23,6 +23,8 @@ point at which the API and schema are declared stable.
 
 - **Database.** Migration 00083 runs at the first start: two columns on the bookings for the Zoom
   account a meeting is on. An older version ignores them.
+- **Rolling back.** An older version does not know the new `zoom.move` jobs and fails them. The
+  meetings they name keep their old time in Zoom, and their links work.
 
 ### Zoom
 
@@ -35,6 +37,12 @@ point at which the API and schema are declared stable.
   a meeting made before this version, or after the host has connected Zoom again, that is not
   certain. The `zoom.delete` job then fails at once, with the reason, and the booking keeps the
   meeting id: check in Zoom whether the meeting still exists.
+- **A booking moved while its Zoom meeting is being made gets the right time in Zoom.** The meeting
+  was made for the time the booking had before, and stayed there. It is now moved as soon as it is
+  saved.
+- **Moving a Zoom meeting is tried again when it fails.** A `zoom.move` job is queued with the
+  reschedule and makes up to ten attempts, also after a restart. Until now a failure was only
+  logged, and the meeting kept its old time.
 
 ## [0.10.0] - 2026-12-26
 

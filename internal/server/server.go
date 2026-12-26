@@ -198,6 +198,8 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 		wrk.RegisterHandler("stripe.refund", h.JobStripeRefund)
 		// Retries of deleting a cancelled booking's Zoom meeting (they need the Zoom client).
 		wrk.RegisterHandler("zoom.delete", h.JobDeleteZoomMeeting)
+		// The same for moving the meeting of a rescheduled booking.
+		wrk.RegisterHandler("zoom.move", h.JobMoveZoomMeeting)
 		// Retries of deleting a reassigned booking's event from the old host's calendar, or an
 		// event that could not be saved.
 		wrk.RegisterHandler("calendar.delete", h.JobDeleteCalendarEvent)

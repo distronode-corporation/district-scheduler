@@ -77,7 +77,7 @@ func TestReassign_zoomMeetingStaysOnItsAccount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.rescheduleZoomMeeting(context.Background(), b)
+			h.rescheduleZoomMeeting(b)
 			if fake.done("PATCH") != 1 {
 				t.Errorf("the meeting was not moved: %v", fake.seen())
 			}

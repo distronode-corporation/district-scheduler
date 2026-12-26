@@ -280,6 +280,7 @@ func TestProof_everyWorkerJobTypeIsCoveredAndScoped(t *testing.T) {
 		"calendar.delete":      "needs a host's calendar account. Its handler is h.JobDeleteCalendarEvent, same workspaceForJob-first shape, same custom-handler test",
 		"stripe.refund":        "needs the workspace's Stripe client. Its handler is h.JobStripeRefund, whose first statement is h = h.workspaceForJob(workspaceID), before any row is read or the Stripe client is loaded; same custom-handler test",
 		"zoom.delete":          "needs the workspace's Zoom app and a host's Zoom account. Its handler is h.JobDeleteZoomMeeting, same workspaceForJob-first shape, same custom-handler test",
+		"zoom.move":            "as zoom.delete. Its handler is h.JobMoveZoomMeeting",
 	}
 
 	types := workerJobTypes(t)

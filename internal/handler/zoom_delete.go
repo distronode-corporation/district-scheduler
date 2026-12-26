@@ -89,12 +89,15 @@ const zoomHostSQL = `COALESCE(NULLIF(zoom_host_id, ''), host_id)`
 type zoomMeeting struct {
 	bookingID, id, joinURL string
 	hostID, connectedAt    string // the account it is on, see zoom.Client.Connection
+	start, end             time.Time
 }
 
 // saveZoomMeeting stores the meeting Zoom made for a booking. The booking can have been
 // cancelled during that call, and its cancellation then found no meeting to delete: the
-// deletion is queued in the same transaction. It has its own time, because the meeting exists
-// by now.
+// deletion is queued in the same transaction. It can also have been moved, which found no meeting
+// to move: then that is queued. A move from then on finds the meeting by itself.
+//
+// It has its own time, because the meeting exists by now.
 func (h *Handler) saveZoomMeeting(m zoomMeeting) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -110,6 +113,20 @@ func (h *Handler) saveZoomMeeting(m zoomMeeting) error {
 	}
 	if err := booking.QueueZoomDeletion(ctx, tx, m.bookingID); err != nil {
 		return err
+	}
+	var startAt, endAt string // read after the UPDATE, which waits for a move under way
+	if err := tx.QueryRowContext(ctx,
+		`SELECT start_at, end_at FROM bookings WHERE id = ?`, m.bookingID).Scan(&startAt, &endAt); err != nil {
+		return err
+	}
+	if !sameTime(startAt, m.start) || !sameTime(endAt, m.end) {
+		start, end, err := parseTimes(startAt, endAt)
+		if err != nil {
+			return err
+		}
+		if err := booking.QueueZoomMove(ctx, tx, m.bookingID, start, end, 0); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
