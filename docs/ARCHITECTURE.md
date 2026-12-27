@@ -1725,3 +1725,70 @@ and nothing below is reachable.
 three layers, the whole environment, what a tenant credential cannot do and why per
 row, route classification, the SSO hand-off, export/import/erasure, and the operator
 checklist. §16 covers how the two shapes deploy.
+
+---
+
+## 26. External interfaces
+
+Everything another program or person can call, and everything the server calls. There
+is no OpenAPI file yet (see [ROADMAP.md](../ROADMAP.md)); the routes are registered in
+`internal/server/server.go`, and the request and response types are in `internal/handler`.
+
+**HTTP, in general.** One plain-HTTP listener on `$PORT` (3000 by default), meant to sit
+behind the operator's TLS proxy. The API is JSON, and its errors are `{"error": "..."}`.
+A signed-in route takes an API key (`X-API-Key`, or `Authorization: Bearer cno_...`) or
+the `calnode_session` cookie, and then applies the caller's role (§6). In multi-tenant
+mode the credential or the host name picks the workspace (§25).
+
+**Public, no credential** (reading slots, booking, the assistant and the manage links are
+rate-limited per client IP):
+
+- Booking: `GET /v1/event-types/{slug}/public`, `/questions` and `/slots` (`from` and `to`
+  as `YYYY-MM-DD`, `tz` as an IANA zone), `POST /v1/bookings` (accepts an
+  `Idempotency-Key` header) and `POST /v1/event-types/{slug}/assistant` (§20).
+- Pages: `/book/{slug}`, `/u/{handle}`, `/team/{slug}`, `/room/{room}`, and
+  `/manage/{token}` with its `reschedule` and `cancel` posts, where the token in the link
+  is the credential. Images come from `/avatars/{userID}` and `/branding/*`.
+- The embed widget: `/embed.js` defines the `<calnode-booking slug="..." lang="...">`
+  element, `data-calnode-popup="<slug>"` on a button, and `window.Calnode.openPopup(slug,
+  lang)`. It fires a `calnode:booked` DOM event with the booking in `detail`.
+- The video room's own calls: `/v1/livekit/*` (§22).
+
+**Signed in** (`/v1/*`):
+
+- People and access: `users`, `invites`, `teams`, `api-keys`, `oauth/connections`.
+- Scheduling: `event-types` (with hosts and questions), `availability-rules`,
+  `availability-overrides`, `bookings` (list, read, cancel, reschedule, reassign, answers,
+  notes, transcript) and `recordings`.
+- Connections: `calendar`, `zoom`, `webhooks` (with their deliveries) and `settings/*`.
+- The admin UI at `/admin/` is a client of these same routes.
+
+**Sign-in**: `/v1/setup` for the first owner, and `/v1/auth/*` for password, magic link,
+Google, Microsoft and the signed hand-off from a platform (`/v1/auth/sso`).
+
+**Platform API**: `/v1/platform/*`, multi-tenant mode only, with its own bearer token.
+[MULTI_TENANT.md](MULTI_TENANT.md) documents each call.
+
+**MCP**: `/mcp` over HTTP, with an API key or an OAuth 2.1 access token
+(`/.well-known/oauth-*`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`), or
+`calnode mcp` over stdio. The tools are those in §19, plus `get_meeting_notes` and
+`get_transcript` unless `MEETING_RECORDING` is off.
+
+**Webhooks in**: `/v1/stripe/webhook`, `/v1/livekit/webhook` and
+`/v1/email/inbound/resend`, each checked by the sender's signature.
+
+**Webhooks out**: signed posts to the subscriber's URL for `booking.created`,
+`booking.cancelled`, `booking.rescheduled`, `booking.reminder`, `booking.rsvp`,
+`recording.completed`, `transcript.ready` and `notes.ready`. Headers, signature and
+payload are in §13.
+
+**Operations**: `/healthz`, `/readyz` and `/version` are open. `/metrics` (Prometheus
+text) answers 404 without `METRICS_TOKEN` or an allowed address. The command line has
+`mcp`, `reset-admin`, `rotate-key` and `recover-key`; with no subcommand the binary
+serves. Configuration is environment variables, listed in [DEPLOY.md](../DEPLOY.md) §1.
+
+**What the server calls**, each only when configured, except the database: SQLite or
+PostgreSQL; SMTP or Resend for email; Google, Microsoft and CalDAV calendars; Zoom;
+Stripe; LiveKit; S3-compatible storage and a speech-to-text service for recorded
+meetings; an OpenAI-compatible language model; Sentry for crash reports; and the
+subscribers' webhook URLs.
