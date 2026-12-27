@@ -13,10 +13,16 @@ name: DCO
 # two parents, as GitHub's "Update branch" makes, adds nothing to sign and is skipped.
 # Like the DCO itself, the check otherwise reads
 # the identities recorded in the commits; it does not authenticate them.
+#
+# In the merge queue the job only reports success, so that `dco` can be a required check:
+# a pull request enters the queue only after its required checks, this one included,
+# passed on its head, and the queue's own commit is made by GitHub.
 on:
   # `edited` too: changing a pull request's base branch changes the commits to check.
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -31,13 +37,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Merge queue
+        if: github.event_name == 'merge_group'
+        run: echo "Each pull request in the queue passed this check on its head commit."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Check sign-offs
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
