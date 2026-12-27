@@ -1735,12 +1735,15 @@ is no OpenAPI file yet (see [ROADMAP.md](../ROADMAP.md)); the routes are registe
 `internal/server/server.go`, and the request and response types are in `internal/handler`.
 
 **HTTP, in general.** One plain-HTTP listener on `$PORT` (3000 by default), meant to sit
-behind the operator's TLS proxy. The API is JSON, and its errors are `{"error": "..."}`.
+behind the operator's TLS proxy. The API is JSON, and its handlers answer an error with
+`{"error": "..."}`. A path or method that is not registered gets the router's plain-text
+404 or 405 instead; that includes the recording, notes and transcript routes with
+`MEETING_RECORDING=off`.
 A signed-in route takes an API key (`X-API-Key`, or `Authorization: Bearer cno_...`) or
 the `calnode_session` cookie, and then applies the caller's role (§6). In multi-tenant
 mode the credential or the host name picks the workspace (§25).
 
-**Public, no credential** (reading slots, booking, the assistant and the manage links are
+**Public, no account or API key** (reading slots, booking, the assistant and the manage links are
 rate-limited per client IP):
 
 - Booking: `GET /v1/event-types/{slug}/public`, `/questions` and `/slots` (`from` and `to`
@@ -1752,7 +1755,8 @@ rate-limited per client IP):
 - The embed widget: `/embed.js` defines the `<calnode-booking slug="..." lang="...">`
   element, `data-calnode-popup="<slug>"` on a button, and `window.Calnode.openPopup(slug,
   lang)`. It fires a `calnode:booked` DOM event with the booking in `detail`.
-- The video room's own calls: `/v1/livekit/*` (§22).
+- The video room's own calls: `/v1/livekit/*`. They need the signed room token from the
+  join link, and the host's calls also check who the host is (§22).
 
 **Signed in** (`/v1/*`):
 
