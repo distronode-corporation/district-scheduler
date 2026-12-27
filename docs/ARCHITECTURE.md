@@ -1368,6 +1368,8 @@ falls back to the deterministic slot picker.
 - **Admin instructions:** the base prompt (`assistantBaseRules`) is **code-owned** (the
   tool-calling contract + safety) and not editable; admins append free-text **"Additional
   instructions"** (tone/business context) shown alongside a read-only view of the base.
+- **Confirmation email:** the result of the `book` tool carries `will_email_attendee`, as the
+  answer to a booking does, and the base prompt allows a mention of the email only when it is true.
 - **UI surfaces:** a floating launcher → **drawer** plus a subtle inline **"Book by chat"**
   link on the booking page (`book.html`), and the **inline link only** on the embed widget
   (`embed.js`) — no global floating button there, to avoid colliding with the host site's

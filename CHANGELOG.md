@@ -55,6 +55,9 @@ point at which the API and schema are declared stable.
 
 - **No reminder for a booking that is not paid yet.** 0.10.0 stopped queueing them when such a
   booking is moved. The ones an older version had queued were still sent, and are now dropped.
+- **The chat assistant promises a confirmation email only when one is sent.** The page and the
+  widget did so already. The assistant writes its own confirmation and was not told that no email
+  follows, when email is not set up or the host has turned off that email.
 
 ## [0.10.0] - 2026-12-26
 
