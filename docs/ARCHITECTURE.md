@@ -880,10 +880,10 @@ as the desired state:
 - **Cancel direction:** cancelled booking with a lingering `external_event_id` →
   delete the event, null the id.
 - **Create direction:** upcoming confirmed booking, host has a destination calendar,
-  no event id → create it, store the id. A **5-minute grace** skips just-created
-  bookings so it can't race/duplicate the inline create. An unpaid checkout hold
-  (`payment_status='pending'`) is never given an event; once paid, its grace runs from the
-  payment (`updated_at`), when its inline create runs.
+  no event id → create it, store the id. A **5-minute grace** skips bookings that were just
+  changed (`updated_at`) so it can't race/duplicate the inline create, which runs when a
+  booking is made, paid or reassigned. An unpaid checkout hold (`payment_status='pending'`)
+  is never given an event.
 - Runs at startup, every 2 min, and on a **nudge** fired when an inline op errors.
   **Idempotent** (re-delete is a 410 no-op; create only fills gaps), so re-running
   is safe. `Service.HasDestination` avoids pointless retries for hosts with no calendar.

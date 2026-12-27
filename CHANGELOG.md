@@ -44,6 +44,13 @@ point at which the API and schema are declared stable.
   reschedule and makes up to ten attempts, also after a restart. Until now a failure was only
   logged, and the meeting kept its old time.
 
+### Calendar
+
+- **Giving a booking to another host makes one calendar event, not two.** The sweep that adds
+  missing events could run at the same moment and make a second one. That one was deleted again,
+  but the booker could already have an invitation to it. The sweep now leaves a booking alone for
+  five minutes after any change to it, not only after it was made.
+
 ## [0.10.0] - 2026-12-26
 
 A refund or a calendar change that fails is tried again, up to ten times, a time that is offered
