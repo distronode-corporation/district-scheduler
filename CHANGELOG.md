@@ -51,6 +51,11 @@ point at which the API and schema are declared stable.
   but the booker could already have an invitation to it. The sweep now leaves a booking alone for
   five minutes after any change to it, not only after it was made.
 
+### Emails
+
+- **No reminder for a booking that is not paid yet.** 0.10.0 stopped queueing them when such a
+  booking is moved. The ones an older version had queued were still sent, and are now dropped.
+
 ## [0.10.0] - 2026-12-26
 
 A refund or a calendar change that fails is tried again, up to ten times, a time that is offered

@@ -577,10 +577,10 @@ func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload stri
 	// The host is bookings.host_id (the primary host), not event_types.user_id: on a
 	// round-robin or multi-host event type the owner may not be attending at all.
 	// Also load that host's notify_reminder pref and the msg_reminder custom note.
-	// Skip if booking is deleted or no longer confirmed.
+	// Skip if booking is deleted, no longer confirmed or not paid yet.
 	var d mailer.BookingData
 	d.BookingID = p.BookingID
-	var startAt, endAt, status string
+	var startAt, endAt, status, paymentStatus string
 	var locVal, msgReminder, subjReminder sql.NullString
 	var notifyReminder int
 	// hostID and createdAt are for the booking.reminder webhook below, not the email:
@@ -590,14 +590,14 @@ func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload stri
 	// deps.DB, not w.db: the reminder job runs bound to its own workspace (B5), and
 	// this read plus the booking.reminder Enqueue below must both stay inside it.
 	err := deps.DB.QueryRowContext(ctx, `
-		SELECT b.status, b.start_at, b.end_at, b.location_value, b.host_id, b.created_at,
+		SELECT b.status, b.payment_status, b.start_at, b.end_at, b.location_value, b.host_id, b.created_at,
 		       et.name, et.slug, et.msg_reminder, et.subj_reminder,
 		       u.name, u.email, COALESCE(u.notify_reminder, 1)
 		FROM bookings b
 		JOIN event_types et ON et.id = b.event_type_id
 		JOIN users u ON u.id = b.host_id
 		WHERE b.id = ?`, p.BookingID).
-		Scan(&status, &startAt, &endAt, &locVal, &hostID, &createdAt,
+		Scan(&status, &paymentStatus, &startAt, &endAt, &locVal, &hostID, &createdAt,
 			&d.EventTypeName, &d.EventTypeSlug, &msgReminder, &subjReminder,
 			&d.HostName, &d.HostEmail, &notifyReminder)
 	if err == sql.ErrNoRows {
@@ -608,6 +608,9 @@ func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload stri
 	}
 	if status != "confirmed" {
 		return nil // cancelled or otherwise; skip silently
+	}
+	if paymentStatus == "pending" {
+		return nil // nobody has been told of it yet; the payment queues its reminders
 	}
 	if notifyReminder == 0 {
 		return nil // host has disabled reminder emails

@@ -626,6 +626,41 @@ func TestWorker_reminderBrandingUsesTheJobWorkspaceHost(t *testing.T) {
 	}
 }
 
+// A booking nobody has paid for yet gets no reminder: no email and no booking.reminder. Its
+// reminders are queued by the payment, but an older version also queued them when it was moved.
+func TestWorker_noReminderForAnUnpaidBooking(t *testing.T) {
+	for payment, want := range map[string]int{"pending": 0, "paid": 1, "none": 1} {
+		t.Run(payment, func(t *testing.T) {
+			database, svc := setup(t)
+			ctx := context.Background()
+			seedReminderBooking(t, database, "unpaid", 24)
+			if _, err := database.ExecContext(ctx, `UPDATE bookings SET payment_status = ? WHERE id = 'bk-unpaid'`, payment); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := svc.Create(ctx, "host-01", "https://hook.example.test/x", []string{"booking.reminder"}); err != nil {
+				t.Fatal(err)
+			}
+			m := &captureMailer{}
+			worker.New(database, svc, slog.Default(), worker.WithMailer(m), worker.WithHTTPClient(&http.Client{})).Poll(ctx)
+
+			var deliveries int
+			if err := database.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries`).Scan(&deliveries); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.sent) != want || deliveries != want {
+				t.Errorf("emails = %d, booking.reminder deliveries = %d; want %d of each", len(m.sent), deliveries, want)
+			}
+			var status string
+			if err := database.QueryRow(`SELECT status FROM jobs WHERE id = 'job-unpaid'`).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != "done" {
+				t.Errorf("job status = %q; want done, not a retry", status)
+			}
+		})
+	}
+}
+
 // A reminder that is still queued when the meeting starts, after an outage or while the mail
 // server was down, is dropped: no email and no booking.reminder.
 func TestWorker_noReminderOnceTheMeetingHasStarted(t *testing.T) {
