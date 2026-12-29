@@ -91,7 +91,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 ## 2. Generic Docker
 
 Create the secrets once, in a file you keep. The function leaves an existing file as it is,
-and writes nothing if `openssl` fails:
+and writes nothing if `openssl` or the write fails:
 
 ```bash
 new_env() (
@@ -103,7 +103,10 @@ new_env() (
     value=$(openssl rand -hex 32) || exit 1
     lines="$lines$name=$value\n"
   done
-  printf "$lines" > "$file"
+  # `ln` publishes the finished file in one step and never replaces one.
+  printf "$lines" > "$file.new" && ln "$file.new" "$file"; done=$?
+  rm -f "$file.new"
+  exit "$done"
 )
 
 # Multi-tenant
