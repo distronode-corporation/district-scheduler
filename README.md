@@ -75,19 +75,9 @@ database roles: the platform role that owns the schema, and the application role
 request runs as. Boot refuses anything less, because a single role would make the
 row-level security policies inert against the very connection they exist to confine.
 
-First create the secrets once, in a file you keep. The command does nothing if the file
-exists. Without `CALNODE_ENCRYPTION_KEY` or the recovery secret, encrypted data cannot be
-recovered.
-
-```bash
-[ -e scheduler.env ] || (umask 077; cat > scheduler.env <<EOF
-CALNODE_ENCRYPTION_KEY=$(openssl rand -hex 32)
-CALNODE_RECOVERY_SECRET=$(openssl rand -hex 32)
-CALNODE_PLATFORM_TOKEN=$(openssl rand -hex 32)
-CALNODE_SSO_SHARED_SECRET=$(openssl rand -hex 32)
-EOF
-)
-```
+First create `scheduler.env`, the file with the secrets, as in
+[DEPLOY.md, section 2](DEPLOY.md#2-generic-docker), and keep a copy of it. Without
+`CALNODE_ENCRYPTION_KEY` or the recovery secret, encrypted data cannot be recovered.
 
 ```bash
 docker run -p 3000:3000 \
@@ -256,7 +246,7 @@ model, the environment, the platform API, and the operator checklist.
 
 ## Deploy for real
 
-Both commands read the secrets from the `scheduler.env` made in [Quick start](#quick-start).
+Each command reads its secrets from a file made in [DEPLOY.md, section 2](DEPLOY.md#2-generic-docker).
 
 This fork, multi-tenant, which is the shape District AI runs:
 
@@ -271,12 +261,12 @@ docker run -d -p 3000:3000 \
   ghcr.io/distronode-corporation/district-scheduler:sha-abc1234
 ```
 
-Single-tenant, on SQLite, from upstream's image (delete the last two lines of the file first):
+Single-tenant, on SQLite, from upstream's image:
 
 ```bash
 docker run -d -p 3000:3000 \
   -e BASE_URL=https://booking.example.com \
-  --env-file scheduler.env \
+  --env-file scheduler-single.env \
   -e DATABASE_URL=sqlite:///data/calnode.db \
   -v calnode-data:/data \
   ghcr.io/calnode/calnode:latest

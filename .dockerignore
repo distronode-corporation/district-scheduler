@@ -17,6 +17,7 @@ calnode.exe
 **/.env
 **/.env.local
 **/.env.*.local
+**/scheduler*.env
 
 # Go
 **/vendor

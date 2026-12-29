@@ -90,21 +90,33 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 
 ## 2. Generic Docker
 
-Create the secrets once, in a file you keep. The command does nothing if the file exists:
+Create the secrets once, in a file you keep. The function leaves an existing file as it is,
+and writes nothing if `openssl` fails:
 
 ```bash
-[ -e scheduler.env ] || (umask 077; cat > scheduler.env <<EOF
-CALNODE_ENCRYPTION_KEY=$(openssl rand -hex 32)
-CALNODE_RECOVERY_SECRET=$(openssl rand -hex 32)
-CALNODE_PLATFORM_TOKEN=$(openssl rand -hex 32)
-CALNODE_SSO_SHARED_SECRET=$(openssl rand -hex 32)
-EOF
+new_env() (
+  file=$1; shift
+  [ ! -e "$file" ] || exit 0
+  umask 077
+  lines=
+  for name do
+    value=$(openssl rand -hex 32) || exit 1
+    lines="$lines$name=$value\n"
+  done
+  printf "$lines" > "$file"
 )
+
+# Multi-tenant
+new_env scheduler.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET \
+  CALNODE_PLATFORM_TOKEN CALNODE_SSO_SHARED_SECRET
+
+# Single-tenant: no platform API, so no token for it
+new_env scheduler-single.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET
 ```
 
 Start every later container with the same file, and keep a copy of it somewhere else.
 Losing `CALNODE_ENCRYPTION_KEY` makes encrypted data unrecoverable unless you have the
-recovery secret. For a single-tenant instance, delete the last two lines from the file.
+recovery secret. Never commit it.
 
 This fork's image, multi-tenant (see §11 for the variables):
 
@@ -128,7 +140,7 @@ Upstream's image, single-tenant on SQLite:
 ```bash
 docker run -d -p 3000:3000 \
   -e BASE_URL=https://booking.example.com \
-  --env-file scheduler.env \
+  --env-file scheduler-single.env \
   -e DATABASE_URL=sqlite:///data/calnode.db \
   -v calnode-data:/data \
   ghcr.io/calnode/calnode:latest
