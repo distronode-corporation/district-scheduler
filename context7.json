@@ -1,0 +1,32 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "district-scheduler",
+  "description": "A self-hostable scheduling and booking engine with a REST API, webhooks and an MCP server. It is Distronode Corporation's fork of Calnode (Apache-2.0) and adds a PostgreSQL multi-tenant mode, a PostgreSQL-only container image, a switch that removes meeting recording, and District AI branding.",
+  "folders": [
+    "docs"
+  ],
+  "excludeFiles": [
+    "ACCESSIBILITY.md",
+    "ARCHITECTURE.md",
+    "AUDIT.md",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "REPRODUCIBLE-BUILDS.md",
+    "REVIEW.md",
+    "ROADMAP.md",
+    "SECURITY-MODEL.md",
+    "SECURITY.md",
+    "TESTING-COVERAGE.md",
+    "TRADEMARK.md"
+  ],
+  "rules": [
+    "Set `MULTI_TENANT` to `1` or `true`: `yes` and `on` cannot be parsed and silently leave the mode off. `ADMIN_SPA` and `MEETING_RECORDING` are the other way round: they take only `on` or `off`, and any other value stops the start.",
+    "`MULTI_TENANT` needs PostgreSQL and two different database roles: `DATABASE_URL` for the application (`NOBYPASSRLS`, owns no table) and `DATABASE_ADMIN_URL` for the platform (schema owner, `BYPASSRLS`). Do not use one role for both: startup refuses it, because the row-level security policies would not apply.",
+    "Keep the `calnode` names: `CALNODE_*` variables, `X-Calnode-*` headers, the `cno_` API key prefix and the `<calnode-booking>` embed element are compatibility surfaces of this fork, so do not rename them. The binary in the fork's image is `/district-scheduler`.",
+    "Use the image `ghcr.io/distronode-corporation/district-scheduler`, pinned by digest or by `:sha-<short>`. `:latest`, `:edge` and `:dev` move. `ghcr.io/calnode/calnode` is upstream's SQLite image, not this fork's.",
+    "`BASE_URL` must include the scheme. With an https `BASE_URL` the app refuses to start without `CALNODE_ENCRYPTION_KEY`. Generate that key once and store it: if it is lost, encrypted data cannot be recovered unless `CALNODE_RECOVERY_SECRET` was set. A reverse proxy must forward the original `Host` header, or admin writes return 403.",
+    "In multi-tenant mode create workspaces with `POST /v1/platform/workspaces` and the bearer `CALNODE_PLATFORM_TOKEN`, not in the admin console. While the token is unset these routes return 404. The response shows `api_key` and `webhook_secret` once, so store both.",
+    "The MCP server over stdio (`docker run -i ... mcp`) is refused under `MULTI_TENANT`; use `POST /mcp` with a workspace's `cno_` API key or OAuth. `get_meeting_notes` and `get_transcript` are not offered there unless `MEETING_RECORDING=on`.",
+    "To book over REST, send `POST /v1/bookings` with `event_type_slug`, `start_at`, `name` and `email`. `start_at` must be RFC 3339, such as `2026-06-17T21:00:00Z`; put the booker's IANA zone in `timezone`. Send an `Idempotency-Key` header so that a retry does not book twice."
+  ]
+}

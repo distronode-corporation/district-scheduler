@@ -15,16 +15,17 @@ shell entrypoint. This is what District AI runs.
 | `…:sha-<short>` | one commit, immutably | **every real deploy.** Pin this, or the digest |
 | `…:edge` | the tip of `district` | tracking the default branch |
 | `…:dev` | the tip of `dev` | a pre-release branch on a real instance |
+| `…:X.Y.Z` | one release | running a release |
+| `…:X.Y` / `…:latest` | the newest patch of that minor / the newest release | trying the newest release |
 
-⛔ **There is no `:latest` on this package and there will not be.** The fork
-publishes no release lines and no backports, so `:latest` (which the workflow emits
-only from a `vX.Y.Z` tag) is never written. `:edge` and `:dev` move under you, and
-then nothing records which commit an instance is running. Pin the digest.
+⛔ **`:latest`, `:X.Y`, `:edge` and `:dev` move under you**, and then nothing records
+which commit an instance is running. `:latest` and `:X.Y` are written only from a
+signed `vX.Y.Z` tag, never by a push to a branch. Pin the digest.
 
 ## Upstream's image: SQLite, single-tenant
 
-`ghcr.io/calnode/calnode`, built from the repo `Dockerfile`, which this fork keeps
-byte-identical to upstream's. A **single Go binary** that embeds the admin SPA and
+`ghcr.io/calnode/calnode`, built from upstream's `Dockerfile`. This fork keeps a copy
+of it with the base images pinned by digest. A **single Go binary** that embeds the admin SPA and
 serves the public booking pages, with **SQLite** on a persistent volume. No separate
 database, cache, or web server.
 
@@ -60,7 +61,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `PLATFORM_RETURN_ORIGINS` | no | — | Comma-separated origins that `GET /v1/calendar/connect?provider=…&return_to=…` may finish the OAuth round trip on, so a platform that replaced the admin SPA with its own pages can land the person back on its own console. Each entry is `scheme://host[:port]` with no path, query or fragment, `https` unless the host is `localhost`/`127.0.0.1`, and **a malformed one is fatal at boot** rather than a silently dead allowlist. Empty ⇒ a `return_to` is a **400**, not a no-op, so a platform pointed at an instance nobody configured for it finds out on the first attempt. The match is the whole origin byte for byte: a prefix match would accept `https://console.example.com.evil.test`, and an open redirect out of an OAuth callback is a better prize than most bugs in a scheduler. |
 | `CALNODE_PLATFORM_TOKEN` | no | — | Bearer for `/v1/platform/*`, compared in constant time. Unset, or on a single-tenant instance, every one of those routes **404s** rather than 401ing, so a prober cannot tell a control plane from an instance that has none. A wrong token is 401. |
 | `BASE_URL` | **yes (prod)** | `http://localhost:3000` | Identity host — admin UI, OAuth callbacks, invite links. **Must include the scheme** (`https://booking.example.com`). The `https://` prefix flips the app into production mode (secure cookies, encryption-key enforcement). |
-| `PUBLIC_BASE_URL` | no | = `BASE_URL` | Booker-facing host for booking links/emails, if different from the identity host. |
+| `PUBLIC_BASE_URL` | no | = `BASE_URL` | Booker-facing host for booking links/emails, if different from the identity host. Ignored in multi-tenant mode, where each workspace's `public_host` is used. |
 | `DATABASE_URL` | no | `sqlite://./data/calnode.db` | Point at the persistent volume, e.g. `sqlite:///data/calnode.db`. A `postgres://user:pass@host:5432/dbname` URL selects PostgreSQL instead; anything else is SQLite. In multi-tenant mode this is the **application** role. |
 | `REFUND_SWEEP_ENABLED` | no | off | Lets the worker queue a `stripe.refund` job for a cancelled booking changed in the last 7 days that is still `paid` or `refunding` with no such job (a refund the cancel path claimed but never queued). Off, it queues nothing and logs each such booking, once while it stays due and again after a restart, as `worker: refund due (report only)` with `booking_id`, `workspace`, `amount_paid_cents`, `currency` and `updated_at` (the booking's last change). Review that list before turning it on, from the logs or with `SELECT b.id, b.workspace_id, b.amount_paid_cents, b.amount_paid_currency, b.updated_at FROM bookings b WHERE b.status = 'cancelled' AND b.payment_status IN ('paid', 'refunding') AND COALESCE(b.stripe_payment_intent_id, '') <> '' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = 'stripe.refund:' \|\| b.id)` (the worker looks back 7 days; the query does not; in multi-tenant mode run it as the platform role, `DATABASE_ADMIN_URL`, because the application role sees no rows and reports no error), then set `true` and restart. A booking cancelled through the app or API queues its own refund job at once either way. ⚠️ Parsed as a Go boolean, so use `1` or `true`: anything `strconv.ParseBool` cannot read means **off**. |
 | `MULTI_TENANT` | no | off | Turns on multi-tenant mode: one process, many isolated workspaces, PostgreSQL row-level security as the boundary. ⚠️ Parsed as a Go boolean, so use `1` or `true`: a value `strconv.ParseBool` cannot read falls back to **off**, silently. Everything this mode adds is in §11. |
@@ -81,13 +82,29 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `SENTRY_DSN` | no | unset | **Fork only.** Sends recovered panics (HTTP handlers, background jobs, the main goroutine) to this Sentry project, with the stack and the tags method, redacted path, request id, job type and workspace id. The request is never given to the SDK, so no headers, cookies, query strings, bodies or IP addresses leave the process. Unset ⇒ the SDK is never initialised and nothing is sent. A malformed DSN is logged and leaves reporting off; it never stops the server. Code: `internal/crashreport`. |
 | `SENTRY_ENVIRONMENT` | no | `production` | The `environment` events carry. Only read when `SENTRY_DSN` is set. |
 | `SENTRY_RELEASE` | no | the build's commit | The `release` events carry. The image stamps the commit (`COMMIT` build arg), so this needs no setting there; a build with no commit reports `district-scheduler@<version>`. |
-| `STT_BASE_URL` | no | `https://api.deepgram.com` | Speech-to-text endpoint **host** for meeting transcription, e.g. a regional endpoint so recording audio stays in one jurisdiction. Host only — the path, model and options are fixed. Shown read-only in Settings → Notetaker as `stt_base_url`. |
+| `STT_BASE_URL` | no | `https://api.deepgram.com` | Speech-to-text endpoint **host** for meeting transcription, e.g. a regional endpoint so recording audio stays in one jurisdiction. Host only — the path, model and options are fixed. On a single-tenant instance, `GET /v1/settings/notetaker` returns it as `stt_base_url`. |
 
 ¹ Email is optional to boot, but bookings won't send confirmations until it is configured: on a single-tenant instance SMTP (env **or** the admin UI) or Resend (the admin UI); in multi-tenant mode SMTP only, from the environment or per workspace through the platform API (`defaults.smtp` in `POST /v1/platform/workspaces`), because Settings → Email is not available there. Precedence is **DB setting > env var > default**: once an SMTP host or a Resend API key is stored, the stored email settings are used and changing `EMAIL_SMTP_*` or `EMAIL_FROM_*` has no effect. The exception is `EMAIL_SMTP_CONNECT_*`, which is never stored and always comes from the environment. In multi-tenant mode the same order applies per workspace: its own stored settings first, and the environment settings for a workspace that has none. If a single-tenant instance cannot read its stored settings at startup (for example after the encryption key changed), it logs a warning and uses the environment values for that run.
 
 ---
 
 ## 2. Generic Docker
+
+Create the secrets once, in a file you keep. The command does nothing if the file exists:
+
+```bash
+[ -e scheduler.env ] || (umask 077; cat > scheduler.env <<EOF
+CALNODE_ENCRYPTION_KEY=$(openssl rand -hex 32)
+CALNODE_RECOVERY_SECRET=$(openssl rand -hex 32)
+CALNODE_PLATFORM_TOKEN=$(openssl rand -hex 32)
+CALNODE_SSO_SHARED_SECRET=$(openssl rand -hex 32)
+EOF
+)
+```
+
+Start every later container with the same file, and keep a copy of it somewhere else.
+Losing `CALNODE_ENCRYPTION_KEY` makes encrypted data unrecoverable unless you have the
+recovery secret. For a single-tenant instance, delete the last two lines from the file.
 
 This fork's image, multi-tenant (see §11 for the variables):
 
@@ -97,10 +114,7 @@ docker run -d -p 3000:3000 \
   -e BASE_URL=https://scheduling.example.com \
   -e DATABASE_URL=postgres://app:PASS@db:5432/scheduler \
   -e DATABASE_ADMIN_URL=postgres://platform:PASS@db:5432/scheduler \
-  -e CALNODE_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e CALNODE_RECOVERY_SECRET="$(openssl rand -hex 32)" \
-  -e CALNODE_PLATFORM_TOKEN="$(openssl rand -hex 32)" \
-  -e CALNODE_SSO_SHARED_SECRET="$(openssl rand -hex 32)" \
+  --env-file scheduler.env \
   ghcr.io/distronode-corporation/district-scheduler:sha-abc1234
 ```
 
@@ -114,8 +128,7 @@ Upstream's image, single-tenant on SQLite:
 ```bash
 docker run -d -p 3000:3000 \
   -e BASE_URL=https://booking.example.com \
-  -e CALNODE_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e CALNODE_RECOVERY_SECRET="$(openssl rand -hex 32)" \
+  --env-file scheduler.env \
   -e DATABASE_URL=sqlite:///data/calnode.db \
   -v calnode-data:/data \
   ghcr.io/calnode/calnode:latest
@@ -318,8 +331,7 @@ an answer on GCP. The two real options:
   pair as `LITESTREAM_ACCESS_KEY_ID` / `LITESTREAM_SECRET_ACCESS_KEY`,
   `LITESTREAM_ENDPOINT=https://storage.googleapis.com`, and an `s3://` replica URL. That is
   the ordinary S3-compatible route with GCS as the provider, not the native `gcs://` one.
-  ⚠️ We have not exercised recording this way — we run native `gcs://` with recordings off —
-  so it is stated as the shape of the answer, not as a configuration we have verified.
+  ⚠️ Recording has not been tested this way.
 
 `docs/VIDEO.md` §2 lists exactly what recording needs from either route.
 
@@ -379,7 +391,7 @@ Full setup guide, including recording consent, the AI notetaker, and host contro
   The built-in video location then becomes selectable on an event type.
 - **Recording reuses your Litestream bucket.** If `LITESTREAM_*` (§6) is configured,
   meeting recordings are written to that same bucket under a `recordings/` prefix — no
-  extra storage to set up. Turn recording on in **Settings → Video / Storage**; downloads
+  extra storage to set up. Turn recording on in **Settings → Storage**; downloads
   appear on the **Recordings** page (presigned, short-lived URLs).
 - **Register the webhook (recommended).** In **Settings → Video**, copy the webhook URL
   (`https://<your-domain>/v1/livekit/webhook`) into **LiveKit Cloud → Project → Settings →
@@ -481,7 +493,7 @@ fatal; the third is logged.
 
 Workspaces are created through `POST /v1/platform/workspaces`, not through the
 console. One transaction writes the workspace, its settings row, the owner, the
-first API key, a webhook subscribed to every event the codebase emits, and a default
+first API key, a webhook subscribed to every event except `booking.rsvp`, and a default
 event type with availability. The response carries `api_key` and `webhook_secret`
 and shows them **once**. `docs/MULTI_TENANT.md` has the request body, the rest of
 the platform routes (get, patch, delete, export, import, attendee erasure, the
@@ -506,16 +518,12 @@ fires, earlier, and carries that other answer.
 `/admin`.** The default destination is `/admin/`, which now 404s, so a hand-off
 without one answers 404 **before** minting the session rather than seating a session
 and landing the person on a dead end. An explicit `next` **under** `/admin` is
-refused for the same reason: native clients send `next=/admin/` on every hand-off,
-so deferring to the caller would have made the guard fire for nobody.
+refused for the same reason.
 
 ### Scraping `/metrics` from a cluster
 
-`GET /metrics` is bearer-gated on `METRICS_TOKEN` and 404s without it, which is
-right for a publicly reachable endpoint and wrong for the one caller that has to
-read it: a Prometheus collector using annotation autodiscovery sends **one** bearer
-token file to every target it scrapes, so pointing it at this token would present
-this instance's secret to every other scraped pod on the cluster. Set
+`GET /metrics` is bearer-gated on `METRICS_TOKEN` and 404s without it. For a
+collector that cannot send that token, set
 `METRICS_ALLOW_UNAUTHENTICATED_FROM` to the networks the collector dials from (on
 Kubernetes, the cluster's pod CIDR) and those requests are served with no bearer.
 ⛔ It matches the TCP peer, so the endpoint must not be reachable through a proxy
@@ -607,7 +615,7 @@ COMMIT;
 
 When the list is empty, remove the copy with `DROP TABLE refunds_before_rollback;`.
 
-A version without `stripe.refund` jobs (#124) uses up their attempts without calling Stripe,
+A version without `stripe.refund` jobs uses up their attempts without calling Stripe,
 with `worker: unknown job type` as the error, and then marks them failed. It also deletes
 finished jobs after 30 days, failed refunds included.
 

@@ -75,14 +75,27 @@ database roles: the platform role that owns the schema, and the application role
 request runs as. Boot refuses anything less, because a single role would make the
 row-level security policies inert against the very connection they exist to confine.
 
+First create the secrets once, in a file you keep. The command does nothing if the file
+exists. Without `CALNODE_ENCRYPTION_KEY` or the recovery secret, encrypted data cannot be
+recovered.
+
+```bash
+[ -e scheduler.env ] || (umask 077; cat > scheduler.env <<EOF
+CALNODE_ENCRYPTION_KEY=$(openssl rand -hex 32)
+CALNODE_RECOVERY_SECRET=$(openssl rand -hex 32)
+CALNODE_PLATFORM_TOKEN=$(openssl rand -hex 32)
+CALNODE_SSO_SHARED_SECRET=$(openssl rand -hex 32)
+EOF
+)
+```
+
 ```bash
 docker run -p 3000:3000 \
   -e MULTI_TENANT=1 \
   -e BASE_URL=https://scheduling.example.com \
   -e DATABASE_URL=postgres://app:PASS@db:5432/scheduler \
   -e DATABASE_ADMIN_URL=postgres://platform:PASS@db:5432/scheduler \
-  -e CALNODE_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e CALNODE_PLATFORM_TOKEN="$(openssl rand -hex 32)" \
+  --env-file scheduler.env \
   ghcr.io/distronode-corporation/district-scheduler:edge
 ```
 
@@ -169,13 +182,15 @@ curl -s -X POST "$BASE/v1/bookings" -H "Authorization: Bearer $API_KEY" \
 
 Wire booking lifecycle events (`booking.created` / `.rescheduled` / `.cancelled`)
 to n8n / Make / your own service with HMAC-signed webhooks — all configured through
-the API, not buried in a UI.
+the API, not buried in a UI. [docs/API.md](docs/API.md) describes the endpoints and how to
+verify a webhook.
 
 **Native MCP server.** A Model Context Protocol server is compiled *into* the binary
 (official Go SDK), exposing ten first-class tools: `list_event_types`,
 `get_event_type`, `get_available_slots`, `create_booking`, `get_booking`,
 `reschedule_booking`, `cancel_booking`, `list_bookings`, `get_meeting_notes` and
-`get_transcript`. The MCP tools call the same internal services as
+`get_transcript`. The last two are offered only while `MEETING_RECORDING` is on, so under
+`MULTI_TENANT` there are eight by default. The MCP tools call the same internal services as
 the REST API (no parallel code path), so booking side effects — calendar events,
 confirmation emails, webhooks, reminders — fire identically.
 
@@ -241,6 +256,8 @@ model, the environment, the platform API, and the operator checklist.
 
 ## Deploy for real
 
+Both commands read the secrets from the `scheduler.env` made in [Quick start](#quick-start).
+
 This fork, multi-tenant, which is the shape District AI runs:
 
 ```bash
@@ -249,21 +266,17 @@ docker run -d -p 3000:3000 \
   -e BASE_URL=https://scheduling.example.com \
   -e DATABASE_URL=postgres://app:PASS@db:5432/scheduler \
   -e DATABASE_ADMIN_URL=postgres://platform:PASS@db:5432/scheduler \
-  -e CALNODE_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e CALNODE_RECOVERY_SECRET="$(openssl rand -hex 32)" \
-  -e CALNODE_PLATFORM_TOKEN="$(openssl rand -hex 32)" \
-  -e CALNODE_SSO_SHARED_SECRET="$(openssl rand -hex 32)" \
+  --env-file scheduler.env \
   -e ADMIN_SPA=off \
   ghcr.io/distronode-corporation/district-scheduler:sha-abc1234
 ```
 
-Single-tenant, on SQLite, from upstream's image:
+Single-tenant, on SQLite, from upstream's image (delete the last two lines of the file first):
 
 ```bash
 docker run -d -p 3000:3000 \
   -e BASE_URL=https://booking.example.com \
-  -e CALNODE_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e CALNODE_RECOVERY_SECRET="$(openssl rand -hex 32)" \
+  --env-file scheduler.env \
   -e DATABASE_URL=sqlite:///data/calnode.db \
   -v calnode-data:/data \
   ghcr.io/calnode/calnode:latest
@@ -310,7 +323,7 @@ domains, Resend email, Google & Microsoft OAuth, Litestream backups, troubleshoo
 - Public booking + self-serve **reschedule/cancel** via signed manage links
 - HTML branded email (logo, banner, business name, size/opacity) with add-to-calendar links
 - REST API + API keys; **HMAC webhooks** with per-webhook payloads + delivery log
-- **Native MCP server** (10 tools incl. meeting notes + transcript; stdio via `calnode mcp` + Streamable HTTP at `/mcp`)
+- **Native MCP server** (10 tools incl. meeting notes + transcript, 8 with `MEETING_RECORDING` off; stdio via `calnode mcp` + Streamable HTTP at `/mcp`)
 - **Conversational booking** ("Book by chat" on the booking page + embed widget; BYO-LLM, off by default)
 - **Paid bookings** — Stripe Checkout (pay-then-book: the slot is held, confirmed on the payment webhook, auto-refunded on cancel)
 - **Zoom** — per-host OAuth; a Zoom-located booking mints a meeting under the assigned host's account
@@ -386,6 +399,7 @@ due-diligence accelerator.
 | Doc | What it covers |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | **Start here.** How the pieces fit and why: persistence, auth, slot generation, the booking lifecycle, calendars, webhooks, MCP, video, i18n |
+| [docs/API.md](docs/API.md) | Using the REST API: authentication, the public booking endpoints, webhooks, the platform API, errors and idempotency |
 | [docs/MULTI_TENANT.md](docs/MULTI_TENANT.md) | This fork's `MULTI_TENANT` mode: the isolation model, the two roles, route classification, the platform API, the SSO hand-off, the operator checklist |
 | [DEPLOY.md](DEPLOY.md) | Deploying either image: environment variables, reverse proxy requirements, email, OAuth, Litestream backups, troubleshooting |
 | [docs/DOMAINS.md](docs/DOMAINS.md) | `BASE_URL` against `PUBLIC_BASE_URL`, and custom domains |
@@ -401,7 +415,7 @@ due-diligence accelerator.
 | [ROADMAP.md](ROADMAP.md) | What the next twelve months hold, and what this fork will not do |
 | [CHANGELOG.md](CHANGELOG.md) | What changed, and which entries are this fork's |
 
-There are no screenshots here on purpose. To see the booking surface, run either image
+The only screenshot here is the booking page at the top. To see the booking surface live, run either image
 above and open a booking page; to see the embed widget, open
 [docs/embed-local.html](docs/embed-local.html) in a browser against a running instance.
 
