@@ -42,6 +42,9 @@ This is *what your customers see*. It drives everything a **booker** touches:
 **`PUBLIC_BASE_URL` defaults to `BASE_URL` when unset.** So a single-domain
 deploy never has to set it.
 
+With `MULTI_TENANT` on, `PUBLIC_BASE_URL` is ignored: booker links use the workspace's
+own `public_host`. See [MULTI_TENANT.md](MULTI_TENANT.md).
+
 ## Why two settings at all?
 
 For a single-domain deploy they'd be identical, and one variable would do. The

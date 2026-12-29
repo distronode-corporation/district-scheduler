@@ -38,7 +38,7 @@ magic link), and every route says which of the two it uses.
 
 | key | meaning |
 |---|---|
-| `MULTI_TENANT` | `1`, `true`, `t`, `yes` is NOT accepted: the value is parsed with `strconv.ParseBool`, and anything it rejects (`yes`, `on`) silently means off |
+| `MULTI_TENANT` | `1`, `t` or `true` turns it on. The value is parsed with `strconv.ParseBool`, and anything it rejects (`yes`, `on`) silently means off |
 | `DATABASE_URL` / `DATABASE_ADMIN_URL` | the pair above |
 | `CALNODE_PLATFORM_TOKEN` | bearer for `/v1/platform/*`. Unset ⇒ those routes 404 |
 | `CALNODE_SSO_SHARED_SECRET` | HMAC key for the session hand-off. **Required** if Google or Microsoft login is configured: the callbacks hand off through it |
@@ -53,20 +53,12 @@ magic link), and every route says which of the two it uses.
 
 ### `METRICS_ALLOW_UNAUTHENTICATED_FROM`
 
-`GET /metrics` is bearer-gated on `METRICS_TOKEN` and answers **404** without it, which is
-right for a publicly reachable endpoint and wrong for the one caller that has to read it.
-A Prometheus collector cannot hold this kind of secret: Grafana Alloy's annotation
-autodiscovery sends **one** bearer token file to every target it scrapes, so pointing it
-at `METRICS_TOKEN` would present this instance's token to every other annotation-scraped
-pod on the cluster. Measured consequence before this existed: the scrape 404'd about
-**5,755 times a day** fleet-wide and the fork published no metrics in any region.
+`GET /metrics` is bearer-gated on `METRICS_TOKEN` and answers **404** without it. This
+setting is for a collector that cannot send that token.
 
-Set it to the networks the collector dials from and those requests are served without a
-bearer. On a Kubernetes origin that is the **cluster's pod CIDR** — the value the
-`district-scheduler` manifest passes is the pod network of the cluster the pod runs in
-(k3s default `10.42.0.0/16`; the manifest is the manager's to set). Everything else about
-the route is unchanged: the bearer still works, and outside these networks the answer is
-the 404 it always was.
+Set it to the networks the collector dials from, as a comma-separated list of CIDRs or
+single IP addresses, and those requests are served without a bearer. The bearer still
+works, and outside these networks the answer is still the 404.
 
 ⛔ **Matched against the TCP peer, never a forwarded header** — not `X-Forwarded-For`, not
 `CF-Connecting-IP`, and not the trusted-proxy-resolved client IP that
@@ -77,14 +69,12 @@ limiter can afford the opposite trade because the worst outcome of a forged valu
 a shared bucket.
 
 ⚠️ **So the endpoint must not be reachable THROUGH a proxy inside the allowed range**, or
-every request arrives wearing that proxy's address. On this fleet the scrape is a pod
-dialling the pod IP on `:3000` directly, and public traffic reaches the booking hosts
-through Caddy on the node, which is a different path.
+every request arrives wearing that proxy's address. Let the collector dial the instance
+directly, and keep the proxy's own address out of the list.
 
 An unparseable entry is logged and dropped rather than fatal, following
-`TRUSTED_PROXY_CIDRS`: the consequence is that that network cannot scrape anonymously,
-which is the safe direction. The boot log names the list when it is in use, so "why is
-`/metrics` answering without a token" is readable without reading the environment.
+`TRUSTED_PROXY_CIDRS`: that network cannot scrape anonymously, and the other entries stay
+in use. When every entry parses, the boot log names the list.
 
 ### `ADMIN_SPA`
 
@@ -95,7 +85,7 @@ booking pages, the embed widget, the LiveKit room and the whole `/v1` tree are u
 and the routes stay **registered** — the 404 is served through the same middleware chain
 as every other response, so request ids, logging and the security headers are unchanged.
 
-⚠️ **The bare root is the exception, and it changed in M9.** `GET /{$}` used to redirect
+⚠️ **The bare root is the exception.** `GET /{$}` used to redirect
 to `/admin/`, so with the console off it was a bare 404 — on a tenant's own public host,
 where a 404 says "no such path" and what is true is "the console that used to be here is
 gone". Trimming a booking link back to the domain is a thing people do, and it read as a
@@ -129,11 +119,9 @@ retried. The calendar connect round trip
 (`?next=/v1/calendar/connect?provider=…&return_to=…`) is unaffected, and so is any other
 explicit `next` that lands outside the console.
 
-⛔ **An explicit `next` under `/admin` is refused too, and this said the opposite until
-F6.** The old rule — "the caller said where to land" — read as deference and was a
-bypass: native clients send `next=/admin/` on every hand-off, so with the console off the
-guard fired for nobody, and the person got the exact failure it exists to prevent one
-step later, with the token spent and the session already seated. The comparison is on the
+⛔ **An explicit `next` under `/admin` is refused too.** A client that sends `next=/admin/`
+would otherwise pass the guard, and the person would land on the 404 with the token spent
+and the session already seated. The comparison is on the
 normalised path (percent-decoded, `..` resolved, case-sensitive because `ServeMux`
 matches bytes), so `/%61dmin/` is refused and `/admin/../book/x` is allowed — it lands
 outside the console, which is what the browser would do with it too.
@@ -301,16 +289,14 @@ The reasoning, per row:
   message on a password already sent. `server_url` is a bring-your-own-server
   field, so single-tenant keeps the narrow metadata-only block: a Nextcloud or Radicale on
   the operator's LAN is the intended configuration. Here the string is a tenant's and the
-  private network it reaches is the operator's — the pod network, the node's exporters, the
-  media plane — so every dial and every redirect hop goes through `netutil.ResolveSafe`, the
+  private network it reaches is the operator's, so every dial and every redirect hop goes through `netutil.ResolveSafe`, the
   guard webhook delivery already uses. ⛔ The error text is part of the fix: connect-success
   versus connect-failure, times a hostname the caller controls, is a port scan, so a refused
   dial produces the same sentence an unreachable server produces and names no address.
 - **A booking link is never renamed.** Upstream lets an event type's slug change until its
   first booking, because a booking is the first evidence the URL reached anyone. Here the
   platform is that evidence from the moment the event type exists: it addresses each
-  tenant's event types by slug and builds booking URLs from them (the voice agent books
-  `phone-consultation` by name), so a rename breaks booking with no booking row to have
+  tenant's event types by slug and builds booking URLs from them, so a rename breaks booking with no booking row to have
   warned about it. ⚠️ The refusal is on a CHANGE, not on the field: the embedded editor
   submits every field on every save, so the current slug (or a spelling slugify maps onto
   it) is accepted and ignored. The admin SPA still shows the field, because nothing it
@@ -334,9 +320,8 @@ carries none.
 
 The address is the right identity for an anonymous booker and the wrong one for an API
 caller. A platform reaches every tenant host from a small number of egress addresses, so
-keyed on the address alone an entire region's authenticated traffic to one tenant shared a
-single 20-per-minute budget, and the busiest caller spent it on everyone else. That is the
-failure the `(workspace, IP)` pair was introduced to prevent, one dimension over.
+keyed on the address alone all of its authenticated traffic to one tenant would share a
+single budget, and the busiest caller would spend it for everyone else.
 
 The credential is hashed and read straight off the request: the limiter runs **before**
 `RequireAuth`, so it must not do a database read to decide whether to reject, and a raw
@@ -359,7 +344,7 @@ control plane from an instance that has none. A wrong token is 401.
   "defaults": {
     "embed_allowed_origins": ["https://acme.example"],
     "webhook": { "url": "https://hooks.acme.example/in", "secret": "<optional hex>",
-                 "fields": ["booking_id", "start_at"] },
+                 "fields": ["id", "start_at"] },
     "event_type": { "slug": "intro", "name": "Intro call", "duration_minutes": 30,
                     "min_notice_minutes": 60, "max_future_days": 60,
                     "availability": [{ "day_of_week": 1, "start_time": "09:00", "end_time": "17:00" }] },
@@ -377,7 +362,7 @@ Response: `{"api_key": "cno_…", "webhook_secret": "…"}` — **shown once**. 
 the workspace row, its `server_settings` row (`id = 1` per workspace, so existing `WHERE id = 1`
 reads need no change), the owner (with `iana_timezone = owner_timezone`, because availability is
 local `HH:MM` and defaulting the zone would move the workspace's hours), the first API key, the
-webhook subscribed to **every** event the codebase emits, the default event type, and the owner's
+webhook subscribed to every event except `booking.rsvp`, the default event type, and the owner's
 working hours. Either the tenant exists complete or it does not exist.
 
 `defaults.smtp.starttls` left out means on unless `tls` is true, the same default as
@@ -387,13 +372,10 @@ choice while `smtp_host` and `smtp_tls` stay the same.
 
 ⛔ **`defaults.event_type.availability` becomes the OWNER's working hours, not the event type's.**
 The rules are written as global rules (`event_type_id` NULL) belonging to the owner, despite where
-the field sits in the body; the name is the website client's and is kept. Slot generation offers
-the union of a host's global rules and the event type's own, and the District dashboard's Working
-Hours editor (and its overview) reads and writes global rules only, with no surface for
-per-event-type hours. Seeded against the event type, the defaults stacked invisibly under whatever
-the owner set there and could not be removed from it: a tenant that set 09:00-13:00 kept selling
-afternoons. The owner is created in the same transaction, so there are never existing global rules
-for these to collide with.
+the field sits in the body. Slot generation offers the union of a host's global rules and the event
+type's own, so hours seeded against the event type would stay on offer whatever the owner sets as
+their working hours. The owner is created in the same transaction, so there are never existing
+global rules for these to collide with.
 
 `defaults.embed_allowed_origins` and `defaults.stt_base_url` are per workspace and are READ: the public
 booking endpoints' CORS allowlist is the one stored for the workspace whose host the request names (an
@@ -789,8 +771,8 @@ and nothing is disclosed either way. Single-tenant keeps the original verify-the
 ## Response headers
 
 Every response from this instance carries four headers, set by one middleware at the mux
-root (M9) rather than by the handlers — which is where they used to live, so `/embed.js`,
-`/booking.css`, every JSON error and every 404 carried none at all:
+root rather than by the handlers, so `/embed.js`, `/booking.css`, every JSON error and
+every 404 carry them too:
 
 | header | value |
 |---|---|
@@ -818,10 +800,9 @@ header that browsers honour only over https, i.e. only where it was true anyway,
 requiring the allowlist would leave HSTS off on every deployment that has not set one.
 
 The public booking pages additionally set their own `Content-Security-Policy` and
-`X-Frame-Options: DENY` — those are per surface and unchanged. The strict policy now
-carries `'self'` in `script-src`, which it did not before M9: without it every same-origin
-script was refused, which is why Cloudflare's injected
-`/cdn-cgi/challenge-platform/scripts/jsd/main.js` was a console error on every booking page.
+`X-Frame-Options: DENY`; those are per surface. The strict policy carries `'self'` in
+`script-src`, so a same-origin script, such as one a CDN in front of the instance injects,
+is not refused.
 
 ## Operator checklist
 
