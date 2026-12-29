@@ -116,7 +116,8 @@ new_env scheduler-single.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET
 
 Start every later container with the same file, and keep a copy of it somewhere else.
 Losing `CALNODE_ENCRYPTION_KEY` makes encrypted data unrecoverable unless you have the
-recovery secret. Never commit it.
+recovery secret, and that works only if `CALNODE_RECOVERY_SECRET` was set when the vault was first
+created. Never commit it.
 
 This fork's image, multi-tenant (see §11 for the variables):
 
