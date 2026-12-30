@@ -31,7 +31,7 @@ func newRecordingHandler(t *testing.T) (*Handler, *db.DB) {
 	database := dbtest.Open(t)
 	h := New(database, slog.New(slog.DiscardHandler))
 	// Before any recording row is seeded: SetLiveKit sweeps 'active' rows to 'complete'.
-	h.SetLiveKit(livekit.New("https://lk.example.test", "lk-key", recordingTestSecret, [32]byte{}))
+	h.SetLiveKit(livekit.New("https://lk.example.test", "lk-key", recordingTestSecret, [32]byte{}, h.Workspace().ID))
 	return h, database
 }
 

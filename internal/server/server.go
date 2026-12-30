@@ -326,7 +326,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	if dbLK, dbLKErr := loadIfSingleTenant(primeFromDB, func() (*handler.LiveKitConfig, error) { return handler.LoadLiveKitSettingsFromDB(db, encKey) }); dbLKErr != nil {
 		logger.Warn("livekit settings: could not load from database", "error", dbLKErr)
 	} else if dbLK != nil {
-		h.SetLiveKit(livekit.New(dbLK.URL, dbLK.APIKey, dbLK.APISecret, encKey))
+		h.SetLiveKit(livekit.New(dbLK.URL, dbLK.APIKey, dbLK.APISecret, encKey, h.Workspace().ID))
 		logger.Info("LiveKit video configured", "url", dbLK.URL)
 	} else {
 		logger.Info("LiveKit not configured — add a server in Settings → Video")

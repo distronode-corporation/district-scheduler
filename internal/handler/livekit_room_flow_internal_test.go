@@ -88,7 +88,7 @@ func newRoomFixture(t *testing.T) (*Handler, *livekit.Client, *fakeLiveKitServer
 	fake := &fakeLiveKitServer{fail: map[string]bool{}}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
-	lk := livekit.New(srv.URL, "key", "secret", [32]byte{9})
+	lk := livekit.New(srv.URL, "key", "secret", [32]byte{9}, h.Workspace().ID)
 	h.SetLiveKit(lk)
 	seedLiveKitBooking(t, h, time.Now().Add(time.Hour), "booking-b1", "")
 	return h, lk, fake
@@ -153,6 +153,48 @@ func TestLiveKitToken_rolesNamesAndSingleHost(t *testing.T) {
 	h.SetLiveKit(nil)
 	if code, _ := roomPost(t, h.LiveKitToken, map[string]string{"t": guest}); code != http.StatusNotFound {
 		t.Errorf("LiveKit off: %d, want 404", code)
+	}
+}
+
+// A room capability belongs to both its issuing workspace and a scoped booking. Even when two
+// workspaces share provider credentials and the room name collides, replay must stop before the
+// destination workspace spends provider authority or records meeting state.
+func TestLiveKitCapabilities_areWorkspaceAndBookingBound(t *testing.T) {
+	h, lk, fake := newRoomFixture(t)
+	exp := time.Now().Add(time.Hour)
+	foreign := livekit.New(lk.ClientURL(), "key", "secret", [32]byte{9}, "workspace-a")
+	foreignGuest := foreign.SignRoomToken("booking-b1", "attendee", exp)
+	foreignHost := foreign.SignRoomToken("booking-b1", "host", exp)
+	foreignAccess, _, err := foreign.AccessToken("booking-b1", "Foreign", "attendee", false, exp)
+	if err != nil {
+		t.Fatalf("mint foreign access token: %v", err)
+	}
+
+	if code, _ := roomPost(t, h.LiveKitToken, map[string]string{"t": foreignGuest}); code != http.StatusForbidden {
+		t.Errorf("foreign attendee exchange: %d, want 403", code)
+	}
+	if code, _ := roomPost(t, h.RecordStart, map[string]string{"t": foreignHost}); code != http.StatusForbidden {
+		t.Errorf("foreign host recording: %d, want 403", code)
+	}
+	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"t": foreignGuest, "at": foreignAccess}); code != http.StatusForbidden {
+		t.Errorf("foreign recording consent: %d, want 403", code)
+	}
+
+	unknown := lk.SignRoomToken("booking-missing", "attendee", exp)
+	if code, _ := roomPost(t, h.LiveKitToken, map[string]string{"t": unknown}); code != http.StatusForbidden {
+		t.Errorf("unscoped room exchange: %d, want 403", code)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("rejected capabilities reached LiveKit: %v", fake.calls)
+	}
+	var consents int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM meeting_consents`).Scan(&consents); err != nil || consents != 0 {
+		t.Errorf("rejected consent changed state: count=%d err=%v", consents, err)
+	}
+
+	local := lk.SignRoomToken("booking-b1", "attendee", exp)
+	if code, _ := roomPost(t, h.LiveKitToken, map[string]string{"t": local}); code != http.StatusOK {
+		t.Errorf("same-workspace attendee exchange: %d, want 200", code)
 	}
 }
 
@@ -285,16 +327,16 @@ func TestRecordingConsent_isLoggedAndListedPerRecording(t *testing.T) {
 	}
 
 	for _, c := range []map[string]string{
-		{"at": ada, "decision": "continue", "name": " Ada "},
-		{"at": bo, "decision": "continue", "name": strings.Repeat("B", 130)},
-		{"at": bo, "decision": "leave", "name": "Bo"}, // changed their mind
-		{"at": ada, "decision": "maybe", "name": "Ada"},
+		{"t": guest, "at": ada, "decision": "continue", "name": " Ada "},
+		{"t": guest, "at": bo, "decision": "continue", "name": strings.Repeat("B", 130)},
+		{"t": guest, "at": bo, "decision": "leave", "name": "Bo"}, // changed their mind
+		{"t": guest, "at": ada, "decision": "maybe", "name": "Ada"},
 	} {
 		if code, out := roomPost(t, h.RecordConsent, c); code != http.StatusNoContent {
 			t.Fatalf("consent %v: %d %v", c, code, out)
 		}
 	}
-	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"at": "forged.token.value"}); code != http.StatusForbidden {
+	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"t": guest, "at": "forged.token.value"}); code != http.StatusForbidden {
 		t.Errorf("a forged access token logged consent: %d", code)
 	}
 

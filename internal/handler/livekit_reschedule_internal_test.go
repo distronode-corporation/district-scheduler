@@ -20,7 +20,7 @@ func newLiveKitTestHandler(t *testing.T, withLiveKit bool) *Handler {
 	h := New(database, slog.Default())
 	h.baseURL = "https://calnode.example.com"
 	if withLiveKit {
-		h.SetLiveKit(livekit.New("wss://lk.example.com", "key", "secret", [32]byte{1, 2, 3}))
+		h.SetLiveKit(livekit.New("wss://lk.example.com", "key", "secret", [32]byte{1, 2, 3}, h.Workspace().ID))
 	}
 	ctx := context.Background()
 	database.ExecContext(ctx,
@@ -78,7 +78,7 @@ func TestRemintLiveKitLinks_refreshesExpiredURLs(t *testing.T) {
 	if !strings.HasPrefix(u.Path, "/room/booking-b1") {
 		t.Errorf("URL path = %q; want the same room", u.Path)
 	}
-	lc := livekit.New("wss://lk.example.com", "key", "secret", [32]byte{1, 2, 3})
+	lc := livekit.New("wss://lk.example.com", "key", "secret", [32]byte{1, 2, 3}, h.Workspace().ID)
 	_, _, exp, err := lc.VerifyRoomToken(u.Query().Get("t"))
 	if err != nil {
 		t.Fatalf("fresh token does not verify: %v", err)

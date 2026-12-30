@@ -156,7 +156,7 @@ func (h *Handler) PatchLiveKitSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if resolvedSecret != "" {
-		h.SetLiveKit(livekit.New(req.URL, req.APIKey, resolvedSecret, h.encKey))
+		h.SetLiveKit(livekit.New(req.URL, req.APIKey, resolvedSecret, h.encKey, h.Workspace().ID))
 		h.logger.Info("livekit settings: updated and client hot-reloaded")
 	}
 

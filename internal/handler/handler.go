@@ -74,7 +74,7 @@ func (h *Handler) getLiveKit() *livekit.Client {
 		if err != nil || cfg == nil {
 			return nil, err
 		}
-		return livekit.New(cfg.URL, cfg.APIKey, cfg.APISecret, h.encKey), nil
+		return livekit.New(cfg.URL, cfg.APIKey, cfg.APISecret, h.encKey, h.Workspace().ID), nil
 	})
 }
 

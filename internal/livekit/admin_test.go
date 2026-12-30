@@ -53,7 +53,7 @@ func fakeTwirp(t *testing.T, replies map[string]string, status map[string]int) (
 	t.Cleanup(srv.Close)
 	var key [32]byte
 	// An http:// server URL normalises to ws:// and back to http:// for the API.
-	c := New(srv.URL, "APIabc", "topsecret", key)
+	c := New(srv.URL, "APIabc", "topsecret", key, "workspace-a")
 	return c, func() []twirpCall {
 		mu.Lock()
 		defer mu.Unlock()
@@ -199,7 +199,7 @@ func TestAdminCalls_errors(t *testing.T) {
 		t.Errorf("RoomMetadata(no room) = %q, %v", md, err)
 	}
 
-	unconfigured := New("wss://lk.example.com", "", "", [32]byte{})
+	unconfigured := New("wss://lk.example.com", "", "", [32]byte{}, "workspace-a")
 	if _, err := unconfigured.ListParticipants(ctx, "r"); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Errorf("an unconfigured client called out: %v", err)
 	}
@@ -211,12 +211,12 @@ func TestAdminCalls_errors(t *testing.T) {
 	}
 
 	// A server that is not there is an error, not a hang.
-	down := New("http://127.0.0.1:1", "APIabc", "topsecret", [32]byte{})
+	down := New("http://127.0.0.1:1", "APIabc", "topsecret", [32]byte{}, "workspace-a")
 	if err := down.StopEgress(ctx, "EG_1"); err == nil {
 		t.Error("StopEgress against a closed port returned no error")
 	}
 	// A URL that cannot form a request is reported.
-	bad := New("http://bad host", "APIabc", "topsecret", [32]byte{})
+	bad := New("http://bad host", "APIabc", "topsecret", [32]byte{}, "workspace-a")
 	if err := bad.StopEgress(ctx, "EG_1"); err == nil {
 		t.Error("StopEgress with an unparseable URL returned no error")
 	}

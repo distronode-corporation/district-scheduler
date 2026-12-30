@@ -7,8 +7,8 @@
 //   - AccessToken: the real LiveKit JWT (video grants) the browser SDK uses to join a room.
 //     Short-lived, minted on demand by the room page's token-exchange endpoint.
 //   - room token: a small opaque HMAC token embedded in a booking's join URL. It names the
-//     room and an expiry but carries no LiveKit grant, so the API secret never leaves the
-//     server and the join link can't be replayed past the booking window.
+//     workspace, room, and expiry but carries no LiveKit grant, so the API secret never leaves
+//     the server and the join link can't be replayed across tenants or past the booking window.
 package livekit
 
 import (
@@ -30,22 +30,28 @@ import (
 
 // Client mints tokens for one configured LiveKit server.
 type Client struct {
-	wsURL     string   // browser-facing signalling URL (wss://… or ws://…)
-	apiKey    string   // LiveKit API key (JWT issuer)
-	apiSecret string   // LiveKit API secret (JWT HMAC key)
-	roomKey   [32]byte // instance key for signing opaque room tokens (not the LiveKit secret)
-	hc        *http.Client
+	wsURL        string   // browser-facing signalling URL (wss://… or ws://…)
+	apiKey       string   // LiveKit API key (JWT issuer)
+	apiSecret    string   // LiveKit API secret (JWT HMAC key)
+	roomAudience string   // immutable workspace id for opaque room tokens
+	roomKey      [32]byte // workspace-derived key for opaque room tokens (not the LiveKit secret)
+	hc           *http.Client
 }
 
 // New builds a Client. serverURL may be given as https:// or wss:// (LiveKit Cloud hands out
 // wss://<project>.livekit.cloud); it's normalised to a ws(s):// URL for the browser SDK.
-// roomKey is the instance encryption key, used only to sign the opaque join tokens.
-func New(serverURL, apiKey, apiSecret string, roomKey [32]byte) *Client {
+// instanceKey is the process encryption key; workspaceID scopes the derived room-token key and
+// is also signed into every token as its audience.
+func New(serverURL, apiKey, apiSecret string, instanceKey [32]byte, workspaceID string) *Client {
+	if workspaceID == "" {
+		panic("livekit: workspace id is required")
+	}
 	return &Client{
-		wsURL:     normalizeWS(serverURL),
-		apiKey:    apiKey,
-		apiSecret: apiSecret,
-		roomKey:   roomKey,
+		wsURL:        normalizeWS(serverURL),
+		apiKey:       apiKey,
+		apiSecret:    apiSecret,
+		roomAudience: workspaceID,
+		roomKey:      deriveRoomKey(instanceKey, workspaceID),
 		// serverURL is operator-configured and, per the package doc, legitimately
 		// self-hosted on a private network — only block cloud-metadata addresses,
 		// not private ranges (see netutil.MetadataSafeTransport).
@@ -54,6 +60,16 @@ func New(serverURL, apiKey, apiSecret string, roomKey [32]byte) *Client {
 			Transport: netutil.MetadataSafeTransport(slog.Default(), "livekit: SSRF block"),
 		},
 	}
+}
+
+// deriveRoomKey separates every workspace's room capabilities even when provider credentials
+// are shared. The workspace id is public context; the process key remains the HMAC secret.
+func deriveRoomKey(instanceKey [32]byte, workspaceID string) [32]byte {
+	mac := hmac.New(sha256.New, instanceKey[:])
+	mac.Write([]byte("lk-room-key:" + workspaceID))
+	var key [32]byte
+	copy(key[:], mac.Sum(nil))
+	return key
 }
 
 // ClientURL returns the ws(s):// URL the browser LiveKit SDK should connect to.
@@ -149,20 +165,24 @@ type roomTokenPayload struct {
 	R    string `json:"r"`              // room name
 	E    int64  `json:"e"`              // expiry (unix)
 	Role string `json:"role,omitempty"` // "host" for the host's link; empty for attendees
+	Aud  string `json:"aud"`            // immutable workspace id
 }
 
-// SignRoomToken returns an opaque token binding a room name + expiry (+ optional role), signed
-// with the instance key. It carries no LiveKit grant; the room page exchanges it for a real
-// AccessToken, and host-gated endpoints check the role.
+// SignRoomToken returns an opaque token binding a workspace, room name, expiry, and optional
+// role. It carries no LiveKit grant; the room page exchanges it for a real AccessToken, and
+// host-gated endpoints check the role.
 func (c *Client) SignRoomToken(room, role string, exp time.Time) string {
-	p, _ := json.Marshal(roomTokenPayload{R: room, E: exp.Unix(), Role: role})
+	p, _ := json.Marshal(roomTokenPayload{R: room, E: exp.Unix(), Role: role, Aud: c.roomAudience})
 	payload := base64.RawURLEncoding.EncodeToString(p)
 	return payload + "." + c.roomMAC(payload)
 }
 
-// VerifyRoomToken validates an opaque room token and returns its room, role, and expiry. Errors
-// if the signature is bad or the token has expired.
+// VerifyRoomToken validates an opaque room token for this client's workspace and returns its
+// room, role, and expiry. Errors if the signature, audience, or expiry is invalid.
 func (c *Client) VerifyRoomToken(tok string) (room, role string, exp time.Time, err error) {
+	if c.roomAudience == "" {
+		return "", "", time.Time{}, errors.New("livekit: room token audience is not configured")
+	}
 	dot := strings.IndexByte(tok, '.')
 	if dot < 0 {
 		return "", "", time.Time{}, errors.New("livekit: malformed room token")
@@ -178,6 +198,9 @@ func (c *Client) VerifyRoomToken(tok string) (room, role string, exp time.Time, 
 	var p roomTokenPayload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("livekit: parse room token: %w", err)
+	}
+	if !hmac.Equal([]byte(p.Aud), []byte(c.roomAudience)) {
+		return "", "", time.Time{}, errors.New("livekit: room token workspace mismatch")
 	}
 	exp = time.Unix(p.E, 0)
 	if time.Now().After(exp) {

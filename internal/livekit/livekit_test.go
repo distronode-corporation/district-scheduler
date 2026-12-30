@@ -12,9 +12,13 @@ import (
 )
 
 func testClient() *Client {
+	return testClientForWorkspace("workspace-a")
+}
+
+func testClientForWorkspace(workspaceID string) *Client {
 	var key [32]byte
 	copy(key[:], []byte("0123456789abcdef0123456789abcdef"))
-	return New("https://demo.livekit.cloud", "APIabc", "topsecret", key)
+	return New("https://demo.livekit.cloud", "APIabc", "topsecret", key, workspaceID)
 }
 
 func TestNormalizeWS(t *testing.T) {
@@ -94,7 +98,7 @@ func TestVerifyAccessToken_roundTripAndTamper(t *testing.T) {
 	}
 	// A token signed with a different API secret can't validate.
 	var k [32]byte
-	other := New("https://x.livekit.cloud", "APIabc", "different-secret", k)
+	other := New("https://x.livekit.cloud", "APIabc", "different-secret", k, "workspace-a")
 	if _, _, err := other.VerifyAccessToken(tok); err == nil {
 		t.Error("access token from a different secret should fail")
 	}
@@ -118,6 +122,18 @@ func TestRoomToken_roundTripAndTamper(t *testing.T) {
 	if gotExp.Unix() != exp.Unix() {
 		t.Errorf("exp = %v, want %v", gotExp, exp)
 	}
+	parts := strings.Split(tok, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("decode room token payload: %v", err)
+	}
+	var payload roomTokenPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("parse room token payload: %v", err)
+	}
+	if payload.Aud != "workspace-a" {
+		t.Errorf("audience = %q, want workspace-a", payload.Aud)
+	}
 
 	// Tampered signature is rejected.
 	if _, _, _, err := c.VerifyRoomToken(tok + "x"); err == nil {
@@ -126,9 +142,19 @@ func TestRoomToken_roundTripAndTamper(t *testing.T) {
 	// A different instance key can't validate it.
 	var otherKey [32]byte
 	copy(otherKey[:], []byte("ffffffffffffffffffffffffffffffff"))
-	other := New("https://x", "APIabc", "topsecret", otherKey)
+	other := New("https://x", "APIabc", "topsecret", otherKey, "workspace-a")
 	if _, _, _, err := other.VerifyRoomToken(tok); err == nil {
 		t.Error("token signed by a different key should fail")
+	}
+	// The same process key and provider credentials cannot cross a workspace boundary.
+	otherWorkspace := testClientForWorkspace("workspace-b")
+	if _, _, _, err := otherWorkspace.VerifyRoomToken(tok); err == nil {
+		t.Error("token issued for another workspace should fail")
+	}
+	// Audience comparison independently rejects a mismatch even if keys are made identical.
+	otherWorkspace.roomKey = c.roomKey
+	if _, _, _, err := otherWorkspace.VerifyRoomToken(tok); err == nil {
+		t.Error("token carrying another workspace audience should fail")
 	}
 }
 
