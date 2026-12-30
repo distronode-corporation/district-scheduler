@@ -56,10 +56,17 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 	}
 	next := c.apiBase + "/me/calendars?$select=id,name,isDefaultCalendar,canEdit&$top=100"
 	var out []calendar.CalendarInfo
+	var budget graphPageBudget
 	for next != "" {
+		if err := budget.startPage(); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, err
+		}
+		if err := c.validateGraphURL(req.URL); err != nil {
+			return nil, fmt.Errorf("microsoft: refusing calendars page: %w", err)
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
@@ -76,6 +83,9 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: list calendars decode: %w", derr)
 		}
+		if err := budget.addObjects(len(lr.Value)); err != nil {
+			return nil, err
+		}
 		for _, it := range lr.Value {
 			name := it.Name
 			if name == "" {
@@ -85,8 +95,8 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 				ID: it.ID, Name: name, Primary: it.IsDefaultCalendar, Writable: it.CanEdit,
 			})
 		}
-		// The nextLink is a complete Graph URL (same host, skiptoken query) — follow
-		// it verbatim, the way calendarView follows its NextLink.
+		// The nextLink is a complete Graph URL. The next iteration validates its
+		// exact origin before the authorized client can send it.
 		next = lr.NextLink
 	}
 	return out, nil

@@ -86,10 +86,17 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 	next := base + "?" + q.Encode()
 
 	var out []slots.Interval
+	var budget graphPageBudget
 	for next != "" {
+		if err := budget.startPage(); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, fmt.Errorf("microsoft: calendarView request: %w", err)
+		}
+		if err := c.validateGraphURL(req.URL); err != nil {
+			return nil, fmt.Errorf("microsoft: refusing calendarView page: %w", err)
 		}
 		req.Header.Set("Prefer", `outlook.timezone="UTC"`)
 
@@ -107,6 +114,9 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: calendarView decode: %w", derr)
+		}
+		if err := budget.addObjects(len(cv.Value)); err != nil {
+			return nil, err
 		}
 		for _, ev := range cv.Value {
 			response := ""
