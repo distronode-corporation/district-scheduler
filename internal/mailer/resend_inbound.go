@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Resend delivers received email ("inbound") as an email.received webhook, signed the Svix
@@ -106,10 +109,45 @@ func (e ReceivedEmail) SenderAuthenticated() bool {
 	return e.DMARC == "pass" || e.DKIM == "pass"
 }
 
+// newResendRawClient builds the client for the response-selected raw-message URL.
+// Resend's signed URL may have a storage-provider origin, so the network boundary is
+// enforced at dial time instead of by assuming one hostname: private, loopback, and
+// link-local addresses are refused, and the checked address is the one actually dialled.
+// Redirects are disabled so an accepted URL cannot hand the client a second destination.
+func newResendRawClient() *http.Client {
+	return &http.Client{
+		Timeout: resendTimeout,
+		Transport: netutil.SafeTransport(
+			slog.Default(), "resend inbound: raw download SSRF block"),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func newResendRawRequest(ctx context.Context, rawURL string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resend inbound: download raw email: invalid URL: %w", err)
+	}
+	// A signed query is expected, but credentials and fragments are not part of an HTTP
+	// origin and must not be silently stripped or reinterpreted on this trust boundary.
+	if req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil || req.URL.Fragment != "" {
+		return nil, errors.New("resend inbound: download raw email: invalid HTTPS URL")
+	}
+	return req, nil
+}
+
 // FetchReceived retrieves a received email: one API call for its metadata and the
 // short-lived raw download URL, one GET for the message. Needs a full-access API key;
 // a sending-only key fails with ErrResendRestrictedKey.
 func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, error) {
+	return fetchReceived(ctx, apiKey, emailID, newResendRawClient())
+}
+
+// fetchReceived accepts the raw-message client as an unexported test seam. Production
+// callers always enter through FetchReceived and therefore cannot replace its dial guard.
+func fetchReceived(ctx context.Context, apiKey, emailID string, rawClient *http.Client) (ReceivedEmail, error) {
 	var meta struct {
 		From           string `json:"from"`
 		Authentication *struct {
@@ -132,11 +170,11 @@ func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, 
 		got.SPF, got.DKIM, got.DMARC = a.SPF, a.DKIM, a.DMARC
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, meta.Raw.DownloadURL, nil)
+	req, err := newResendRawRequest(ctx, meta.Raw.DownloadURL)
 	if err != nil {
 		return ReceivedEmail{}, err
 	}
-	resp, err := (&http.Client{Timeout: resendTimeout}).Do(req)
+	resp, err := rawClient.Do(req)
 	if err != nil {
 		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", err)
 	}

@@ -15,6 +15,7 @@ func TestIsPrivateIP(t *testing.T) {
 		// Loopback
 		{"127.0.0.1", true},
 		{"::1", true},
+		{"::ffff:127.0.0.1", true},
 		// Unspecified
 		{"0.0.0.0", true},
 		// Link-local
@@ -22,6 +23,7 @@ func TestIsPrivateIP(t *testing.T) {
 		{"fe80::1", true},
 		// RFC 1918
 		{"10.0.0.1", true},
+		{"::ffff:10.0.0.1", true},
 		{"10.255.255.255", true},
 		{"172.16.0.1", true},
 		{"172.31.255.255", true},
