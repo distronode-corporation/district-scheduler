@@ -1767,8 +1767,12 @@ rate-limited per client IP):
 - Connections: `calendar`, `zoom`, `webhooks` (with their deliveries) and `settings/*`.
 - The admin UI at `/admin/` is a client of these same routes.
 
-**Sign-in**: `/v1/setup` for the first owner, and `/v1/auth/*` for password, magic link,
-Google, Microsoft and the signed hand-off from a platform (`/v1/auth/sso`).
+**Sign-in**: `/v1/setup` and `/v1/auth/claim` can create the first privileged user only
+with `Authorization: Bearer $CALNODE_BOOTSTRAP_TOKEN`; unset, both answer 404. The
+existing transaction and per-workspace bootstrap lock make the capability single-use by
+committing the first user before another request can pass the empty-users check. The rest
+of `/v1/auth/*` covers password, magic link, Google, Microsoft and the signed hand-off
+from a platform (`/v1/auth/sso`).
 
 **Platform API**: `/v1/platform/*`, multi-tenant mode only, with its own bearer token.
 [MULTI_TENANT.md](MULTI_TENANT.md) documents each call.

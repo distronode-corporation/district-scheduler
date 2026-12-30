@@ -288,9 +288,12 @@ When this fork cuts a release, a workflow creates its `vX.Y.Z` tag and signs it 
 with gitsign, the image publish moves `:latest` to it unless a newer release exists, and
 the same document shows how to verify the tag.
 
-Open `/` → it redirects to `/admin/` and walks you through first-run setup (create
-the owner account, connect a calendar, add an event type). Put a TLS-terminating
-proxy in front that forwards the original `Host` header. In multi-tenant mode with
+For a single-tenant binary built from this repository, generate
+`CALNODE_BOOTSTRAP_TOKEN` out of band before exposing it. Open `/` → it redirects
+to `/admin/` and asks for that token during first-run setup (create the owner
+account, connect a calendar, add an event type). Remove the token and restart once
+the owner exists. Put a TLS-terminating proxy in front that forwards the original
+`Host` header. In multi-tenant mode with
 `ADMIN_SPA=off` there is no console to redirect to, and `/` serves a neutral index of
 that workspace's public event types instead.
 

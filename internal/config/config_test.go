@@ -91,6 +91,41 @@ func TestLoad_encryptionKeyFromEnv(t *testing.T) {
 	}
 }
 
+func TestLoad_bootstrapTokenFromEnv(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	t.Setenv("CALNODE_BOOTSTRAP_TOKEN", token)
+
+	cfg := config.Load()
+	if cfg.BootstrapToken != token {
+		t.Errorf("BootstrapToken = %q; want configured out-of-band token", cfg.BootstrapToken)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() = %v; want a generated bootstrap token to be accepted", err)
+	}
+}
+
+func TestValidate_bootstrapTokenFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token string
+		ok    bool
+	}{
+		{name: "unset disables bootstrap", token: "", ok: true},
+		{name: "short secret refused", token: "guessable", ok: false},
+		{name: "minimum length accepted", token: strings.Repeat("a", 32), ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&config.Config{BootstrapToken: tc.token}).Validate()
+			if tc.ok && err != nil {
+				t.Errorf("Validate() = %v; want nil", err)
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "CALNODE_BOOTSTRAP_TOKEN")) {
+				t.Errorf("Validate() = %v; want an error naming CALNODE_BOOTSTRAP_TOKEN", err)
+			}
+		})
+	}
+}
+
 func TestLoad_demoModeDefaults(t *testing.T) {
 	os.Unsetenv("DEMO_MODE")
 	os.Unsetenv("DEMO_RESET_INTERVAL")
