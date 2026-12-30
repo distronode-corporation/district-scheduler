@@ -17,6 +17,22 @@ var validUserID = regexp.MustCompile(`^[0-9a-f-]{1,64}$`)
 // avatarServePath is the served path for a member's avatar; the user id follows it.
 const avatarServePath = "/avatars/"
 
+// avatarProcessingSlot is process-wide rather than per credential, user, workspace, or
+// Handler copy. A member can mint several credentials and multi-tenant requests use copied
+// Handlers, so only a package-level slot bounds their aggregate decoded-image memory.
+var avatarProcessingSlot = make(chan struct{}, 1)
+
+func tryAcquireAvatarProcessingSlot() bool {
+	select {
+	case avatarProcessingSlot <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseAvatarProcessingSlot() { <-avatarProcessingSlot }
+
 // UploadAvatar handles POST /v1/users/me/avatar.
 // Accepts multipart/form-data with an "avatar" file field (JPEG/PNG/GIF/WebP, ≤5 MB).
 // The image is decoded, resized to at most 400×400, re-encoded as JPEG 88%, and stored
@@ -37,10 +53,19 @@ func (h *Handler) UploadAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
+	// Do not wait and accumulate decoded images behind the active upload. Reject before
+	// DecodeConfig/image.Decode, and hold the process-wide slot through resize and encoding.
+	if !tryAcquireAvatarProcessingSlot() {
+		w.Header().Set("Retry-After", "1")
+		h.writeError(w, http.StatusTooManyRequests, "avatar processing is busy; please retry")
+		return
+	}
+	defer releaseAvatarProcessingSlot()
+
 	// Shared with the branding uploaders, which is the point: this endpoint is the one
 	// that most needs the dimension guard, because it is the only image upload NOT
 	// restricted to admins - any authenticated member can reach it.
-	img, userMsg, err := decodeUploadedImage(file, "avatar")
+	img, userMsg, err := decodeUploadedImageWithLimit(file, "avatar", maxAvatarPixels)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "avatar: read body", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")

@@ -83,6 +83,53 @@ func TestDecodeUploadedImage_acceptsCameraSizedPhoto(t *testing.T) {
 	}
 }
 
+// Avatar sources have a lower decoded-memory budget than admin-only branding uploads.
+func TestDecodeUploadedImage_avatarLimitRejectsExcessPixels(t *testing.T) {
+	img, userMsg, err := decodeUploadedImageWithLimit(
+		bytes.NewReader(pngOfSize(t, 2500, 2000)), "avatar", maxAvatarPixels,
+	)
+	if err != nil {
+		t.Fatalf("unexpected internal error: %v", err)
+	}
+	if img != nil {
+		t.Error("the 5 MP avatar was decoded despite the 4 MP avatar limit")
+	}
+	if !strings.Contains(userMsg, "too large") {
+		t.Errorf("userMsg = %q, want an explanation that the avatar is too large", userMsg)
+	}
+}
+
+func TestDecodeUploadedImage_avatarLimitAcceptsOrdinarySource(t *testing.T) {
+	img, userMsg, err := decodeUploadedImageWithLimit(
+		bytes.NewReader(pngOfSize(t, 1200, 1200)), "avatar", maxAvatarPixels,
+	)
+	if err != nil {
+		t.Fatalf("unexpected internal error: %v", err)
+	}
+	if userMsg != "" || img == nil {
+		t.Fatalf("ordinary avatar rejected: image=%v message=%q", img != nil, userMsg)
+	}
+}
+
+// One process-wide slot prevents credentials and workspace-scoped Handler copies from
+// multiplying the number of simultaneous avatar decodes.
+func TestAvatarProcessingSlotAllowsOnlyOneUpload(t *testing.T) {
+	if !tryAcquireAvatarProcessingSlot() {
+		t.Fatal("first avatar processing slot acquisition was refused")
+	}
+	if tryAcquireAvatarProcessingSlot() {
+		releaseAvatarProcessingSlot()
+		releaseAvatarProcessingSlot()
+		t.Fatal("a second simultaneous avatar processing slot was granted")
+	}
+	releaseAvatarProcessingSlot()
+
+	if !tryAcquireAvatarProcessingSlot() {
+		t.Fatal("avatar processing slot was not reusable after release")
+	}
+	releaseAvatarProcessingSlot()
+}
+
 // Non-images are refused on content type, before any decode is attempted.
 func TestDecodeUploadedImage_rejectsNonImage(t *testing.T) {
 	_, userMsg, err := decodeUploadedImage(strings.NewReader("<html><body>not an image</body></html>"), "logo")
@@ -123,7 +170,7 @@ func TestDecodeUploadedImage_shortInputDoesNotMisclassify(t *testing.T) {
 // preamble.
 func TestDecodeUploadedImage_avatarPathIsGuarded(t *testing.T) {
 	bomb := pngOfSize(t, 12000, 12000)
-	img, userMsg, err := decodeUploadedImage(bytes.NewReader(bomb), "avatar")
+	img, userMsg, err := decodeUploadedImageWithLimit(bytes.NewReader(bomb), "avatar", maxAvatarPixels)
 	if err != nil {
 		t.Fatalf("unexpected internal error: %v", err)
 	}

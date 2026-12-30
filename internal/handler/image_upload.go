@@ -30,13 +30,25 @@ import (
 // 25 megapixels covers any camera or phone photo someone might reasonably use as a banner
 // (25 MP is about 6000x4167) and costs at most ~100 MB to decode at 4 bytes per pixel. The
 // result is resized to at most 1600x800 regardless, so nothing larger is ever useful.
-const maxUploadPixels = 25_000_000
+const maxUploadPixels int64 = 25_000_000
+
+// Avatars only produce a 400x400 image, so accepting the branding limit there would spend
+// roughly 100 MB on pixels that are immediately discarded. Four megapixels still permits a
+// 2000x2000 source while bounding the member-accessible decode to roughly 16 MB.
+const maxAvatarPixels int64 = 4_000_000
 
 // decodeUploadedImage validates and decodes an uploaded image.
 //
 // Returns (img, "", nil) on success; (nil, msg, nil) when the upload should be rejected
 // with 400 and msg shown to the admin; (nil, "", err) for an internal failure.
 func decodeUploadedImage(file io.Reader, label string) (image.Image, string, error) {
+	return decodeUploadedImageWithLimit(file, label, maxUploadPixels)
+}
+
+// decodeUploadedImageWithLimit applies an operation-specific decoded-pixel limit before
+// allocating the image. Callers exposed to different trust levels can therefore share all
+// format validation without inheriting the largest operation's memory budget.
+func decodeUploadedImageWithLimit(file io.Reader, label string, maxPixels int64) (image.Image, string, error) {
 	sniff := make([]byte, 512)
 	// io.ReadFull rather than a bare Read: Read is permitted to return fewer bytes than
 	// requested with no error, which would hand DetectContentType a short prefix and
@@ -66,9 +78,9 @@ func decodeUploadedImage(file io.Reader, label string) (image.Image, string, err
 	if err != nil {
 		return nil, "could not decode image", nil
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > maxUploadPixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width) > maxPixels/int64(cfg.Height) {
 		return nil, fmt.Sprintf("image is too large to process (%dx%d); please resize it below %d megapixels",
-			cfg.Width, cfg.Height, maxUploadPixels/1_000_000), nil
+			cfg.Width, cfg.Height, maxPixels/1_000_000), nil
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(data))
