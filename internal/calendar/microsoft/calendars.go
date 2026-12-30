@@ -3,11 +3,11 @@ package microsoft
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // clientForAccount builds an authorized Graph client for one connected account
@@ -34,15 +34,28 @@ func (c *Client) clientForAccount(ctx context.Context, userID, accountEmail stri
 // TestListCalendars_selectNamesEveryDecodedProperty holds the two together.
 // NextLink is exempt: @odata.nextLink is response metadata, returned regardless of
 // $select, and the guard test only inspects the Value item struct.
+type msCalendar struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	IsDefaultCalendar bool   `json:"isDefaultCalendar"`
+	// Graph reports this per calendar; false for one shared with the user read-only.
+	CanEdit bool `json:"canEdit"`
+}
+
+type msCalendars []msCalendar
+
+func (calendars *msCalendars) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[msCalendar](data, maxGraphCalendarsPerPage)
+	if err != nil {
+		return err
+	}
+	*calendars = items
+	return nil
+}
+
 type msCalListResp struct {
-	Value []struct {
-		ID                string `json:"id"`
-		Name              string `json:"name"`
-		IsDefaultCalendar bool   `json:"isDefaultCalendar"`
-		// Graph reports this per calendar; false for one shared with the user read-only.
-		CanEdit bool `json:"canEdit"`
-	} `json:"value"`
-	NextLink string `json:"@odata.nextLink"`
+	Value    msCalendars `json:"value"`
+	NextLink string      `json:"@odata.nextLink"`
 }
 
 // ListCalendars returns the calendars in the account (Graph GET /me/calendars),
@@ -56,7 +69,11 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 	}
 	next := c.apiBase + "/me/calendars?$select=id,name,isDefaultCalendar,canEdit&$top=100"
 	var out []calendar.CalendarInfo
-	for next != "" {
+	retainedBytes := 0
+	for page := 0; next != ""; page++ {
+		if page >= maxGraphCalendarPages {
+			return nil, fmt.Errorf("microsoft: list calendars exceeded page limit")
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, err
@@ -71,15 +88,25 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: list calendars status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&lr)
+		derr := netutil.DecodeJSONResponse(resp.Body, maxGraphCalendarListResponseBytes, &lr)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: list calendars decode: %w", derr)
+		}
+		if len(lr.Value) > maxGraphCalendarsPerPage {
+			return nil, fmt.Errorf("microsoft: list calendars returned too many calendars in one page")
+		}
+		if len(lr.NextLink) > maxGraphNextLinkBytes {
+			return nil, fmt.Errorf("microsoft: list calendars returned an oversized next link")
 		}
 		for _, it := range lr.Value {
 			name := it.Name
 			if name == "" {
 				name = it.ID
+			}
+			retainedBytes += len(it.ID) + len(name)
+			if retainedBytes > maxGraphCalendarMetadataBytes {
+				return nil, fmt.Errorf("microsoft: list calendar metadata exceeds limit")
 			}
 			out = append(out, calendar.CalendarInfo{
 				ID: it.ID, Name: name, Primary: it.IsDefaultCalendar, Writable: it.CanEdit,

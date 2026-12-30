@@ -23,6 +23,7 @@ import (
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/connstore"
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/oauthstore"
 	"github.com/calnode/calnode/internal/secret"
 	"github.com/calnode/calnode/internal/uid"
@@ -188,7 +189,7 @@ func (c *Client) fetchAccountEmail(ctx context.Context, tok *oauth2.Token) strin
 	var out struct {
 		ID string `json:"id"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+	if netutil.DecodeJSONResponse(resp.Body, maxGoogleAccountResponseBytes, &out) != nil {
 		return ""
 	}
 	return out.ID

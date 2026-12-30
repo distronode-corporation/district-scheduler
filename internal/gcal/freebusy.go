@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -17,14 +18,51 @@ type freeBusyReq struct {
 	Items   []map[string]string `json:"items"`
 }
 
+type freeBusyInterval struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+type freeBusyIntervals []freeBusyInterval
+
+func (intervals *freeBusyIntervals) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[freeBusyInterval](data, maxGoogleFreeBusyIntervals)
+	if err != nil {
+		return err
+	}
+	*intervals = items
+	return nil
+}
+
+type freeBusyErrors []json.RawMessage
+
+func (errors *freeBusyErrors) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[json.RawMessage](data, maxGoogleFreeBusyErrors)
+	if err != nil {
+		return err
+	}
+	*errors = items
+	return nil
+}
+
+type freeBusyCalendar struct {
+	Errors freeBusyErrors    `json:"errors"`
+	Busy   freeBusyIntervals `json:"busy"`
+}
+
+type freeBusyCalendars map[string]freeBusyCalendar
+
+func (calendars *freeBusyCalendars) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONObject[freeBusyCalendar](data, maxGoogleFreeBusyCalendars)
+	if err != nil {
+		return err
+	}
+	*calendars = items
+	return nil
+}
+
 type freeBusyResp struct {
-	Calendars map[string]struct {
-		Errors []json.RawMessage `json:"errors"`
-		Busy   []struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
-		} `json:"busy"`
-	} `json:"calendars"`
+	Calendars freeBusyCalendars `json:"calendars"`
 }
 
 func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time) ([]slots.Interval, error) {
@@ -37,6 +75,9 @@ func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time
 		intervals, err := c.freeBusyForConn(ctx, conn, from, to)
 		if err != nil {
 			return nil, err
+		}
+		if len(out)+len(intervals) > maxGoogleFreeBusyIntervals {
+			return nil, fmt.Errorf("gcal: freeBusy returned too many intervals")
 		}
 		out = append(out, intervals...)
 	}
@@ -75,8 +116,20 @@ func (c *Client) freeBusyForConn(ctx context.Context, conn fbConn, from, to time
 	}
 
 	var fbr freeBusyResp
-	if err := json.NewDecoder(resp.Body).Decode(&fbr); err != nil {
+	if err := netutil.DecodeJSONResponse(resp.Body, maxGoogleFreeBusyResponseBytes, &fbr); err != nil {
 		return nil, fmt.Errorf("gcal: freeBusy decode: %w", err)
+	}
+	if len(fbr.Calendars) > maxGoogleFreeBusyCalendars {
+		return nil, fmt.Errorf("gcal: freeBusy returned too many calendars")
+	}
+	totalIntervals := 0
+	totalErrors := 0
+	for _, cal := range fbr.Calendars {
+		totalIntervals += len(cal.Busy)
+		totalErrors += len(cal.Errors)
+		if totalIntervals > maxGoogleFreeBusyIntervals || totalErrors > maxGoogleFreeBusyErrors {
+			return nil, fmt.Errorf("gcal: freeBusy response contains too many entries")
+		}
 	}
 	var out []slots.Interval
 	for _, id := range conn.calIDs {

@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Segment is one diarized utterance — a speaker label (0,1,…; Deepgram diarization doesn't know
@@ -33,6 +35,61 @@ type Result struct {
 	Segments []Segment `json:"segments"`
 }
 
+type deepgramAlternative struct {
+	Transcript string `json:"transcript"`
+}
+
+type deepgramAlternatives []deepgramAlternative
+
+func (alternatives *deepgramAlternatives) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[deepgramAlternative](data, maxDeepgramAlternatives)
+	if err != nil {
+		return err
+	}
+	*alternatives = items
+	return nil
+}
+
+type deepgramChannel struct {
+	Alternatives deepgramAlternatives `json:"alternatives"`
+}
+
+type deepgramChannels []deepgramChannel
+
+func (channels *deepgramChannels) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[deepgramChannel](data, maxDeepgramChannels)
+	if err != nil {
+		return err
+	}
+	*channels = items
+	return nil
+}
+
+type deepgramUtterance struct {
+	Start      float64 `json:"start"`
+	End        float64 `json:"end"`
+	Transcript string  `json:"transcript"`
+	Speaker    int     `json:"speaker"`
+}
+
+type deepgramUtterances []deepgramUtterance
+
+func (utterances *deepgramUtterances) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[deepgramUtterance](data, maxDeepgramUtterances)
+	if err != nil {
+		return err
+	}
+	*utterances = items
+	return nil
+}
+
+type deepgramResponse struct {
+	Results struct {
+		Channels   deepgramChannels   `json:"channels"`
+		Utterances deepgramUtterances `json:"utterances"`
+	} `json:"results"`
+}
+
 // Deepgram transcribes via the Deepgram pre-recorded API.
 type Deepgram struct {
 	apiKey  string
@@ -47,6 +104,15 @@ const DefaultBaseURL = "https://api.deepgram.com"
 // Kept separate from the base URL so pointing at a regional or self-hosted deployment
 // changes the host and nothing about the request.
 const listenPath = "/v1/listen?model=nova-2&smart_format=true&punctuate=true&diarize=true&utterances=true"
+
+const (
+	maxDeepgramResponseBytes   int64 = 16 << 20
+	maxDeepgramErrorBytes            = 2 << 10
+	maxDeepgramChannels              = 8
+	maxDeepgramAlternatives          = 8
+	maxDeepgramUtterances            = 50000
+	maxDeepgramTranscriptBytes       = 8 << 20
+)
 
 // NewDeepgram builds a client for the given API key. An empty baseURL means
 // DefaultBaseURL; a trailing slash is trimmed so `https://api.eu.deepgram.com/` and the
@@ -94,32 +160,41 @@ func (d *Deepgram) TranscribeURL(ctx context.Context, audioURL string) (*Result,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		var b bytes.Buffer
-		_, _ = b.ReadFrom(resp.Body)
-		return nil, fmt.Errorf("stt: deepgram status %d: %s", resp.StatusCode, strings.TrimSpace(b.String()))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxDeepgramErrorBytes))
+		return nil, fmt.Errorf("stt: deepgram status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return parseDeepgram(resp.Body)
 }
 
 // parseDeepgram is split out so it's unit-testable against a captured payload.
 func parseDeepgram(r io.Reader) (*Result, error) {
-	var dg struct {
-		Results struct {
-			Channels []struct {
-				Alternatives []struct {
-					Transcript string `json:"transcript"`
-				} `json:"alternatives"`
-			} `json:"channels"`
-			Utterances []struct {
-				Start      float64 `json:"start"`
-				End        float64 `json:"end"`
-				Transcript string  `json:"transcript"`
-				Speaker    int     `json:"speaker"`
-			} `json:"utterances"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(r).Decode(&dg); err != nil {
+	var dg deepgramResponse
+	if err := netutil.DecodeJSONResponse(r, maxDeepgramResponseBytes, &dg); err != nil {
 		return nil, fmt.Errorf("stt: decode deepgram response: %w", err)
+	}
+	if len(dg.Results.Channels) > maxDeepgramChannels {
+		return nil, fmt.Errorf("stt: deepgram response contains too many channels")
+	}
+	if len(dg.Results.Utterances) > maxDeepgramUtterances {
+		return nil, fmt.Errorf("stt: deepgram response contains too many utterances")
+	}
+	transcriptBytes := 0
+	for _, ch := range dg.Results.Channels {
+		if len(ch.Alternatives) > maxDeepgramAlternatives {
+			return nil, fmt.Errorf("stt: deepgram response contains too many alternatives")
+		}
+		for _, alt := range ch.Alternatives {
+			transcriptBytes += len(alt.Transcript)
+			if transcriptBytes > maxDeepgramTranscriptBytes {
+				return nil, fmt.Errorf("stt: deepgram transcripts exceed limit")
+			}
+		}
+	}
+	for _, u := range dg.Results.Utterances {
+		transcriptBytes += len(u.Transcript)
+		if transcriptBytes > maxDeepgramTranscriptBytes {
+			return nil, fmt.Errorf("stt: deepgram transcripts exceed limit")
+		}
 	}
 	out := &Result{}
 	for _, u := range dg.Results.Utterances {

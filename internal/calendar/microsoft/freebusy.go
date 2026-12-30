@@ -2,13 +2,13 @@ package microsoft
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -25,17 +25,30 @@ func (g graphDateTime) parse() (time.Time, error) {
 	return time.Parse("2006-01-02T15:04:05.999999999", g.DateTime)
 }
 
+type calendarViewEvent struct {
+	Start          graphDateTime `json:"start"`
+	End            graphDateTime `json:"end"`
+	ShowAs         string        `json:"showAs"`
+	IsCancelled    bool          `json:"isCancelled"`
+	ResponseStatus *struct {
+		Response string `json:"response"`
+	} `json:"responseStatus"`
+}
+
+type calendarViewEvents []calendarViewEvent
+
+func (events *calendarViewEvents) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[calendarViewEvent](data, maxGraphEventsPerPage)
+	if err != nil {
+		return err
+	}
+	*events = items
+	return nil
+}
+
 type calendarViewResp struct {
-	Value []struct {
-		Start          graphDateTime `json:"start"`
-		End            graphDateTime `json:"end"`
-		ShowAs         string        `json:"showAs"`
-		IsCancelled    bool          `json:"isCancelled"`
-		ResponseStatus *struct {
-			Response string `json:"response"`
-		} `json:"responseStatus"`
-	} `json:"value"`
-	NextLink string `json:"@odata.nextLink"`
+	Value    calendarViewEvents `json:"value"`
+	NextLink string             `json:"@odata.nextLink"`
 }
 
 func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time) ([]slots.Interval, error) {
@@ -48,6 +61,9 @@ func (c *Client) FreeBusy(ctx context.Context, userID string, from, to time.Time
 		intervals, err := c.freeBusyForConn(ctx, fc, from, to)
 		if err != nil {
 			return nil, err
+		}
+		if len(out)+len(intervals) > maxGraphBusyIntervals {
+			return nil, fmt.Errorf("microsoft: freeBusy returned too many intervals")
 		}
 		out = append(out, intervals...)
 	}
@@ -68,6 +84,9 @@ func (c *Client) freeBusyForConn(ctx context.Context, fc msFBConn, from, to time
 		if err != nil {
 			return nil, err
 		}
+		if len(out)+len(iv) > maxGraphBusyIntervals {
+			return nil, fmt.Errorf("microsoft: freeBusy returned too many intervals")
+		}
 		out = append(out, iv...)
 	}
 	return out, nil
@@ -86,7 +105,10 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 	next := base + "?" + q.Encode()
 
 	var out []slots.Interval
-	for next != "" {
+	for page := 0; next != ""; page++ {
+		if page >= maxGraphCalendarViewPages {
+			return nil, fmt.Errorf("microsoft: calendarView exceeded page limit")
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, fmt.Errorf("microsoft: calendarView request: %w", err)
@@ -103,10 +125,16 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: calendarView status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&cv)
+		derr := netutil.DecodeJSONResponse(resp.Body, maxGraphCalendarViewResponseBytes, &cv)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: calendarView decode: %w", derr)
+		}
+		if len(cv.Value) > maxGraphEventsPerPage {
+			return nil, fmt.Errorf("microsoft: calendarView returned too many events in one page")
+		}
+		if len(cv.NextLink) > maxGraphNextLinkBytes {
+			return nil, fmt.Errorf("microsoft: calendarView returned an oversized next link")
 		}
 		for _, ev := range cv.Value {
 			response := ""
@@ -121,6 +149,9 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			if err1 != nil || err2 != nil {
 				c.logger.Warn("microsoft: skipping unparseable busy interval", "start", ev.Start.DateTime, "end", ev.End.DateTime)
 				continue
+			}
+			if len(out) >= maxGraphBusyIntervals {
+				return nil, fmt.Errorf("microsoft: calendarView returned too many busy intervals")
 			}
 			out = append(out, slots.Interval{Start: s.UTC(), End: e.UTC()})
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -50,11 +51,22 @@ type calEntryPoint struct {
 	URI            string `json:"uri"`
 }
 
+type calEntryPoints []calEntryPoint
+
+func (points *calEntryPoints) UnmarshalJSON(data []byte) error {
+	items, err := netutil.DecodeJSONArray[calEntryPoint](data, maxGoogleConferenceEndpoints)
+	if err != nil {
+		return err
+	}
+	*points = items
+	return nil
+}
+
 type calEventResp struct {
 	ID             string `json:"id"`
 	HangoutLink    string `json:"hangoutLink"`
 	ConferenceData *struct {
-		EntryPoints []calEntryPoint `json:"entryPoints"`
+		EntryPoints calEntryPoints `json:"entryPoints"`
 	} `json:"conferenceData"`
 }
 
@@ -134,8 +146,11 @@ func (c *Client) CreateEvent(ctx context.Context, userID string, p calendar.Crea
 	}
 
 	var evResp calEventResp
-	if err := json.NewDecoder(resp.Body).Decode(&evResp); err != nil {
+	if err := netutil.DecodeJSONResponse(resp.Body, maxGoogleEventResponseBytes, &evResp); err != nil {
 		return "", "", "", fmt.Errorf("gcal: create event decode: %w", err)
+	}
+	if evResp.ConferenceData != nil && len(evResp.ConferenceData.EntryPoints) > maxGoogleConferenceEndpoints {
+		return "", "", "", fmt.Errorf("gcal: create event returned too many conference endpoints")
 	}
 	return evResp.ID, evResp.meetLink(), calID, nil
 }

@@ -1,11 +1,44 @@
 package netutil_test
 
 import (
+	"errors"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/calnode/calnode/internal/netutil"
 )
+
+func TestDecodeJSONResponse_enforcesByteLimit(t *testing.T) {
+	var got struct {
+		Value string `json:"value"`
+	}
+	if err := netutil.DecodeJSONResponse(strings.NewReader(`{"value":"ok"}`), 64, &got); err != nil {
+		t.Fatalf("ordinary response: %v", err)
+	}
+	if got.Value != "ok" {
+		t.Fatalf("value = %q; want ok", got.Value)
+	}
+
+	oversized := `{"value":"` + strings.Repeat("x", 64) + `"}`
+	err := netutil.DecodeJSONResponse(strings.NewReader(oversized), 64, &got)
+	if !errors.Is(err, netutil.ErrResponseTooLarge) {
+		t.Fatalf("oversized response error = %v; want ErrResponseTooLarge", err)
+	}
+}
+
+func TestDecodeJSONCollections_enforceItemLimits(t *testing.T) {
+	items, err := netutil.DecodeJSONArray[int]([]byte(`[1,2]`), 2)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("ordinary array = %v, %v; want two items", items, err)
+	}
+	if _, err := netutil.DecodeJSONArray[int]([]byte(`[1,2,3]`), 2); !errors.Is(err, netutil.ErrTooManyJSONItems) {
+		t.Fatalf("oversized array error = %v; want ErrTooManyJSONItems", err)
+	}
+	if _, err := netutil.DecodeJSONObject[int]([]byte(`{"a":1,"b":2}`), 1); !errors.Is(err, netutil.ErrTooManyJSONItems) {
+		t.Fatalf("oversized object error = %v; want ErrTooManyJSONItems", err)
+	}
+}
 
 func TestIsPrivateIP(t *testing.T) {
 	cases := []struct {

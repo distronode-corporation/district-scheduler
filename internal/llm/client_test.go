@@ -3,11 +3,14 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 func TestChat_sendsRequestAndParsesReply(t *testing.T) {
@@ -135,5 +138,37 @@ func TestChat_surfacesEndpointError(t *testing.T) {
 	c := New(Config{Endpoint: srv.URL, Model: "m", APIKey: "nope"})
 	if err := c.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("Ping err = %v; want a 401 error", err)
+	}
+}
+
+func TestChat_rejectsOversizedReply(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"`)
+		_, _ = io.WriteString(w, strings.Repeat("x", int(maxLLMResponseBytes)))
+		_, _ = io.WriteString(w, `"}}]}`)
+	}))
+	defer srv.Close()
+
+	c := New(Config{Endpoint: srv.URL, Model: "m"})
+	_, err := c.Chat(context.Background(), ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if !errors.Is(err, netutil.ErrResponseTooLarge) {
+		t.Fatalf("oversized reply error = %v; want ErrResponseTooLarge", err)
+	}
+}
+
+func TestChatStream_rejectsOversizedCumulativeStream(t *testing.T) {
+	padding := strings.Repeat("x", 64<<10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 70; i++ {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{}}],"padding":"`+padding+`"}`+"\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{Endpoint: srv.URL, Model: "m"})
+	_, err := c.ChatStream(context.Background(), ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}}, nil)
+	if !errors.Is(err, netutil.ErrResponseTooLarge) {
+		t.Fatalf("oversized stream error = %v; want ErrResponseTooLarge", err)
 	}
 }

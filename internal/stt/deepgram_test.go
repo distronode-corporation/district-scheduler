@@ -1,8 +1,11 @@
 package stt
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 func TestParseDeepgram(t *testing.T) {
@@ -34,6 +37,15 @@ func TestParseDeepgram_fallbackText(t *testing.T) {
 	}
 	if res.Text != "one two" {
 		t.Errorf("fallback text = %q", res.Text)
+	}
+}
+
+func TestParseDeepgram_rejectsOversizedResponse(t *testing.T) {
+	body := `{"results":{"channels":[{"alternatives":[{"transcript":"` +
+		strings.Repeat("x", int(maxDeepgramResponseBytes)) + `"}]}]}}`
+	_, err := parseDeepgram(strings.NewReader(body))
+	if !errors.Is(err, netutil.ErrResponseTooLarge) {
+		t.Fatalf("oversized response error = %v; want ErrResponseTooLarge", err)
 	}
 }
 

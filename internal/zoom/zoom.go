@@ -21,6 +21,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/oauthstore"
 	"github.com/calnode/calnode/internal/secret"
 )
@@ -191,6 +192,8 @@ type MeetingParams struct {
 	Timezone        string // IANA name, for Zoom's display
 }
 
+const maxZoomMeetingResponseBytes int64 = 1 << 20
+
 // CreateMeeting schedules a Zoom meeting under userID's account and returns its join URL
 // and meeting id. Returns an error (joinURL empty) when userID has no Zoom connection.
 func (c *Client) CreateMeeting(ctx context.Context, userID string, p MeetingParams) (joinURL, meetingID string, err error) {
@@ -227,7 +230,7 @@ func (c *Client) CreateMeeting(ctx context.Context, userID string, p MeetingPara
 		ID      json.Number `json:"id"`
 		JoinURL string      `json:"join_url"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := netutil.DecodeJSONResponse(resp.Body, maxZoomMeetingResponseBytes, &out); err != nil {
 		return "", "", fmt.Errorf("zoom: decode meeting: %w", err)
 	}
 	return out.JoinURL, out.ID.String(), nil
