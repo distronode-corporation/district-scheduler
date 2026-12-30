@@ -46,6 +46,44 @@ func TestRateLimiter_separateKeysAreIndependent(t *testing.T) {
 	}
 }
 
+func TestRateLimiter_rejectsNewKeysAtCapacity(t *testing.T) {
+	rl := &rateLimiter{
+		windows:    make(map[string]*rlWindow),
+		limit:      2,
+		period:     time.Minute,
+		maxWindows: 2,
+	}
+	if !rl.allow("first") || !rl.allow("second") {
+		t.Fatal("callers within the bucket cap should be allowed")
+	}
+	if !rl.allow("first") {
+		t.Error("an existing caller under its request limit should still be allowed at capacity")
+	}
+	if rl.allow("third") {
+		t.Error("an unseen caller should be rejected when the bucket map is full")
+	}
+	if got := len(rl.windows); got != 2 {
+		t.Errorf("bucket count = %d; want hard cap 2", got)
+	}
+}
+
+func TestRateLimiter_reclaimsExpiredCapacity(t *testing.T) {
+	rl := &rateLimiter{
+		windows: map[string]*rlWindow{
+			"expired": {count: 1, expiresAt: time.Now().Add(-time.Minute)},
+		},
+		limit:      1,
+		period:     time.Minute,
+		maxWindows: 1,
+	}
+	if !rl.allow("replacement") {
+		t.Fatal("a new caller should reuse an expired bucket's capacity")
+	}
+	if _, ok := rl.windows["expired"]; ok {
+		t.Error("expired bucket was not reclaimed")
+	}
+}
+
 func TestRateLimiter_windowResets(t *testing.T) {
 	rl := &rateLimiter{
 		windows: make(map[string]*rlWindow),
