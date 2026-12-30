@@ -149,6 +149,15 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 	if s, p := state(paidID); s != "confirmed" || p != "pending" {
 		t.Errorf("held booking = %s/%s, want confirmed/pending", s, p)
 	}
+	var expectedAmount int
+	var expectedCurrency string
+	if err := database.QueryRow(`SELECT stripe_expected_amount_cents, stripe_expected_currency FROM bookings WHERE id = ?`, paidID).
+		Scan(&expectedAmount, &expectedCurrency); err != nil {
+		t.Fatal(err)
+	}
+	if expectedAmount != 2500 || expectedCurrency != "cad" {
+		t.Errorf("stored checkout price = %d %q, want 2500 cad", expectedAmount, expectedCurrency)
+	}
 	code2, again := postPaidBooking(t, h, slug, at("10:00"), "payer@example.com", "idem-paid-1")
 	if code2 != http.StatusOK || again["booking_id"] != paidID || len(fake.forms) != 1 {
 		t.Errorf("idempotent replay: %d %v, checkout calls %d", code2, again, len(fake.forms))
@@ -160,7 +169,26 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		t.Errorf("an over-long Idempotency-Key: %d, want 400", code)
 	}
 
-	// A forged event is refused and writes nothing; a signed one marks it paid once.
+	// A separately created but validly signed session cannot select this booking through
+	// attacker-controlled metadata, and the authoritative session cannot alter its price.
+	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.completed", "cs_attacker", paidID, "paid"), false); code != http.StatusOK {
+		t.Errorf("unowned completed session: %d, want 200 and ignore", code)
+	}
+	wrongAmount := strings.Replace(checkoutEvent("checkout.session.completed", "cs_test_1", paidID, "paid"),
+		`"amount_total":2500`, `"amount_total":1`, 1)
+	if code := signedStripeEvent(t, h, wrongAmount, false); code != http.StatusOK {
+		t.Errorf("wrong checkout amount: %d, want 200 and ignore", code)
+	}
+	wrongCurrency := strings.Replace(checkoutEvent("checkout.session.completed", "cs_test_1", paidID, "paid"),
+		`"currency":"cad"`, `"currency":"usd"`, 1)
+	if code := signedStripeEvent(t, h, wrongCurrency, false); code != http.StatusOK {
+		t.Errorf("wrong checkout currency: %d, want 200 and ignore", code)
+	}
+	if _, p := state(paidID); p != "pending" {
+		t.Errorf("an unbound or repriced session changed the payment to %s", p)
+	}
+
+	// A forged event is refused and writes nothing; the exact signed session marks it paid once.
 	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.completed", "cs_test_1", paidID, "paid"), true); code != http.StatusBadRequest {
 		t.Errorf("forged event: %d, want 400", code)
 	}
@@ -199,6 +227,12 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		t.Errorf("an unpaid completion changed the payment to %s", p)
 	}
 	_ = signedStripeEvent(t, h, `{"type":"invoice.paid","data":{"object":{}}}`, false)
+	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.expired", "cs_attacker", heldID, "unpaid"), false); code != http.StatusOK {
+		t.Errorf("unowned expiry: %d, want 200 and ignore", code)
+	}
+	if s, _ := state(heldID); s != "confirmed" {
+		t.Errorf("an unbound expiry released the hold: %s", s)
+	}
 	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.expired", "cs_test_2", heldID, "unpaid"), false); code != http.StatusOK {
 		t.Errorf("expiry: %d", code)
 	}

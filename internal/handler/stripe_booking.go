@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/calnode/calnode/internal/booking"
@@ -26,6 +27,7 @@ func (h *Handler) startBookingCheckout(ctx context.Context, sc *stripe.Client, b
 	if currency == "" {
 		currency = "usd"
 	}
+	currency = strings.ToLower(currency)
 	base := h.publicURL()
 	paid := "?paid=1"
 	if !*h.willEmailAttendee(ctx, b.ID, b.HostID, confirmationPref) {
@@ -46,8 +48,10 @@ func (h *Handler) startBookingCheckout(ctx context.Context, sc *stripe.Client, b
 		return "", err
 	}
 	res, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'pending', stripe_session_id = ? WHERE id = ?`,
-		sess.ID, b.ID)
+		`UPDATE bookings SET payment_status = 'pending', stripe_session_id = ?,
+		     stripe_expected_amount_cents = ?, stripe_expected_currency = ?
+		 WHERE id = ?`,
+		sess.ID, priceCents, currency, b.ID)
 	if err != nil {
 		return "", err
 	}
@@ -117,7 +121,7 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		if sess.PaymentStatus == "paid" {
 			if id := sess.Metadata["booking_id"]; id != "" {
-				if err := scoped.confirmPaidBooking(context.Background(), id, sess.PaymentIntent, int(sess.AmountTotal), sess.Currency); err != nil {
+				if err := scoped.confirmPaidBooking(context.Background(), id, sess.ID, sess.PaymentIntent, int(sess.AmountTotal), sess.Currency); err != nil {
 					// The payment is not in the database. Anything but a 2xx makes Stripe
 					// deliver the event again.
 					h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -128,7 +132,7 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	case "checkout.session.expired":
 		if sess, perr := ev.Session(); perr == nil {
 			if id := sess.Metadata["booking_id"]; id != "" {
-				scoped.releaseUnpaidHold(context.Background(), id)
+				scoped.releaseUnpaidHold(context.Background(), id, sess.ID)
 			}
 		}
 	case "refund.updated", "refund.failed", "charge.refund.updated":
@@ -156,15 +160,19 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 // It returns an error only when the payment was not recorded, which another delivery can
 // repair. Once it is recorded a failure is logged and nil is returned: the same UPDATE
 // makes a redelivery a no-op, so asking for one would not send the confirmation either.
-func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) error {
+func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int, currency string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	currency = strings.ToLower(currency)
 
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
 		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
-		 WHERE id = ? AND status = 'confirmed' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID)
+		 WHERE id = ? AND stripe_session_id = ?
+		   AND stripe_expected_amount_cents = ? AND stripe_expected_currency = ?
+		   AND status = 'confirmed' AND payment_status = 'pending'`,
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano),
+		bookingID, sessionID, amountCents, currency)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
 		return err
@@ -177,7 +185,7 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 	if n == 0 {
 		// Already processed, or not a pending paid booking: don't double-dispatch.
 		// A hold released before the payment arrived is refunded, never confirmed.
-		return h.refundReleasedHold(ctx, bookingID, paymentIntentID, amountCents, currency)
+		return h.refundReleasedHold(ctx, bookingID, sessionID, paymentIntentID, amountCents, currency)
 	}
 
 	b, err := h.bookingSvc.Get(ctx, bookingID)
@@ -211,7 +219,7 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 // saved in one transaction: with neither saved, the error returned makes Stripe deliver
 // the event again, and once both are, the conditional UPDATE makes a redelivery a no-op.
 // updated_at moves with it, which brings an old booking into the worker's 7-day backstop.
-func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) error {
+func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int, currency string) error {
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: begin", "error", err, "booking_id", bookingID)
@@ -221,8 +229,11 @@ func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentInte
 	res, err := tx.ExecContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
 		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
-		 WHERE id = ? AND status = 'cancelled' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID)
+		 WHERE id = ? AND stripe_session_id = ?
+		   AND stripe_expected_amount_cents = ? AND stripe_expected_currency = ?
+		   AND status = 'cancelled' AND payment_status = 'pending'`,
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano),
+		bookingID, sessionID, amountCents, currency)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: record payment for released hold", "error", err, "booking_id", bookingID)
 		return err
@@ -252,12 +263,13 @@ func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, paymentInte
 // the slot. No-op if the booking already paid or was otherwise resolved. A failure is only
 // logged: no money is involved, and the worker releases any hold still pending after 45
 // minutes (worker.Poll).
-func (h *Handler) releaseUnpaidHold(ctx context.Context, bookingID string) {
+func (h *Handler) releaseUnpaidHold(ctx context.Context, bookingID, sessionID string) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET status = 'cancelled', cancellation_reason = 'payment not completed'
-		 WHERE id = ? AND status = 'confirmed' AND payment_status = 'pending'`, bookingID)
+		 WHERE id = ? AND stripe_session_id = ?
+		   AND status = 'confirmed' AND payment_status = 'pending'`, bookingID, sessionID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "stripe: release unpaid hold", "error", err, "booking_id", bookingID)
 		return

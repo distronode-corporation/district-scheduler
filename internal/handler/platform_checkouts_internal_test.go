@@ -18,8 +18,13 @@ func (p *refundPlatform) heldBooking(t *testing.T, id, status string, age time.D
 	t.Helper()
 	p.booking(t, id, status, "pending", "")
 	created := time.Now().UTC().Add(-age)
-	p.exec(t, `UPDATE bookings SET created_at = ?, stripe_session_id = ? WHERE id = ?`,
-		created.Format(time.RFC3339Nano), "cs_"+id, id)
+	sessionID := "cs_" + id
+	if id == "b-pay" {
+		sessionID = "cs_1"
+	}
+	p.exec(t, `UPDATE bookings SET created_at = ?, stripe_session_id = ?,
+		stripe_expected_amount_cents = 2500, stripe_expected_currency = 'cad' WHERE id = ?`,
+		created.Format(time.RFC3339Nano), sessionID, id)
 	return created
 }
 
