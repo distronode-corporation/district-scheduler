@@ -11,9 +11,15 @@
 # - internal/handler/settings_integrations_test.go (ea3e31d6, stripe-access-token): a
 #   made-up Stripe key, far shorter than any key Stripe issues, saved to prove the
 #   settings response never echoes it.
+#
+# Two more are test fixtures of an open pull request's branch, listed for the same reason: a
+# made-up setup token (7b134157, generic-api-key), the hex digits counted through again and
+# again.
 246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:242
 246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:260
 246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:263
 246a70dc86bb27e8a4d536abc335c38e4884782a:cmd/calnode/cli_test.go:generic-api-key:266
 ea3e31d63c2717283f7209a39c7a52b6b6f59055:internal/handler/settings_integrations_test.go:stripe-access-token:57
 ea3e31d63c2717283f7209a39c7a52b6b6f59055:internal/handler/settings_integrations_test.go:stripe-access-token:61
+7b13415791d251da893a0ef63ed3fdc64286a1fb:internal/config/config_test.go:generic-api-key:95
+7b13415791d251da893a0ef63ed3fdc64286a1fb:internal/handler/bootstrap_auth_test.go:generic-api-key:10

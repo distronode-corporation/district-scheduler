@@ -8,7 +8,7 @@ All notable changes to District Scheduler are recorded here. The format follows
 `ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
 release tags (`vX.Y.Z`, which move `:latest` unless a newer release exists) are cut only on demand by the Release
 workflow, and there are no backports. The
-headings `[0.9.1]` and `[0.10.0]` are this repository's own releases. From `[0.9.0]`
+headings `[0.9.1]`, `[0.10.0]` and `[0.10.1]` are this repository's own releases. From `[0.9.0]`
 down they are **upstream Calnode's**, kept so the two histories line up and so an entry
 can sit in the release it actually belongs to. Pin the digest of the image you tested.
 `[Unreleased]` is what `district` carries beyond its own newest release.
@@ -18,6 +18,47 @@ may include breaking changes to the API, schema, or config. `1.0.0` will mark th
 point at which the API and schema are declared stable.
 
 ## [Unreleased]
+
+## [0.10.1] - 2026-12-31
+
+Rate limits count per signed-in user or per client address, and an image upload has a limit on the
+memory it may take.
+
+### Before you upgrade
+
+- **Several workspaces behind a CDN and a proxy of your own: check that the client's address
+  arrives.** The server needs `X-Forwarded-For: <client>, <CDN address>` and both networks in
+  `TRUSTED_PROXY_CIDRS`. Caddy replaces the header unless the CDN's ranges are in the
+  `trusted_proxies` of its `reverse_proxy` block. Without that, all visitors of a workspace count
+  as one client. That was so before, but now a server of yours that calls the public endpoints
+  for that workspace counts with them, and all sign-ins with a provider count as one client too.
+  docs/MULTI_TENANT.md ("Rate-limit buckets") has the details.
+- **There is no database change and no new setting.** You can go back to 0.10.0 by starting its
+  image again.
+
+### Rate limits
+
+- **A limit on an instance with several workspaces counts per user after sign-in, and per
+  workspace host and client address before it.** All API keys and sessions of one user share one
+  count. On the public endpoints (slots, bookings, the assistant, manage links) an API key makes no
+  difference to the count.
+- **Sign-in with a provider and the MCP client registration and tokens count per client address
+  only.** They answer on every host, so the host is no longer part of the count.
+- **An IPv6 client counts per /64,** on an instance with one workspace too.
+- **Each limit remembers at most 10,000 clients at a time.** When it is full, a new client takes
+  the place of another one, whose count starts again.
+
+### Image uploads
+
+- **An avatar, logo or banner is refused when opening it would take more than 64 MB of memory.**
+  The size is worked out from the start of the file, before the image is opened. The answer is the
+  same 400 as for more than 25 megapixels, and it names the size that would be accepted. The usual
+  JPEG of a camera or phone is still accepted up to 25 megapixels, an 8-bit PNG up to about 14, a
+  16-bit PNG or a lossless WebP up to about 7. A progressive JPEG takes several times more memory
+  and is accepted up to about 7.8 megapixels; the answer says that saving it as a baseline JPEG
+  helps.
+- **Two uploads are opened at the same time.** Another one waits up to five seconds and then gets a
+  503 with `Retry-After`.
 
 ## [0.10.0] - 2026-12-26
 
