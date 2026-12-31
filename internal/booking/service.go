@@ -47,6 +47,8 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		return nil, fmt.Errorf("booking: HostIDs must not be empty")
 	}
 
+	// Whole seconds: the times are compared as text, and a fraction sorts before the second it is in.
+	p.StartAt, p.EndAt = p.StartAt.Truncate(time.Second), p.EndAt.Truncate(time.Second)
 	startStr := p.StartAt.UTC().Format(time.RFC3339Nano)
 	endStr := p.EndAt.UTC().Format(time.RFC3339Nano)
 
@@ -548,6 +550,7 @@ func leastLoadedHost(ctx context.Context, tx *db.Tx, eventTypeID string, candida
 // it is cancelled, and ErrDoubleBooked if the new slot overlaps another
 // confirmed booking for the same host or falls inside the event type's buffers around it.
 func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, newEnd time.Time) (*Booking, error) {
+	newStart, newEnd = newStart.Truncate(time.Second), newEnd.Truncate(time.Second) // as in Create
 	startStr := newStart.UTC().Format(time.RFC3339Nano)
 	endStr := newEnd.UTC().Format(time.RFC3339Nano)
 

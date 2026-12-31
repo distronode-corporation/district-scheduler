@@ -205,6 +205,46 @@ func TestReschedule_success(t *testing.T) {
 	}
 }
 
+// Times are compared as text in the database, where a fraction sorts before the second it is in.
+func TestCreateAndReschedule_saveWholeSeconds(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	hostID := seedHost(t, database)
+	const fraction = 900 * time.Millisecond
+
+	b, err := svc.Create(context.Background(), booking.CreateParams{
+		EventTypeID: seedEventType(t, database, hostID),
+		HostIDs:     []string{hostID},
+		StartAt:     slot(9, 0).Add(fraction),
+		EndAt:       slot(9, 30).Add(fraction),
+		Organizer:   booking.Attendee{Name: "Alice", Email: "alice@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	saved := func(when string, b *booking.Booking, start, end time.Time) {
+		t.Helper()
+		var startText, endText string
+		if err := database.QueryRowContext(context.Background(),
+			`SELECT start_at, end_at FROM bookings WHERE id = ?`, b.ID).Scan(&startText, &endText); err != nil {
+			t.Fatal(err)
+		}
+		if startText != start.Format(time.RFC3339) || endText != end.Format(time.RFC3339) {
+			t.Errorf("%s saved %s to %s; want whole seconds", when, startText, endText)
+		}
+		if !b.StartAt.Equal(start) || !b.EndAt.Equal(end) {
+			t.Errorf("%s returned %v to %v; want what is saved", when, b.StartAt, b.EndAt)
+		}
+	}
+	saved("Create", b, slot(9, 0), slot(9, 30))
+
+	moved, err := svc.Reschedule(context.Background(), b.ID, slot(10, 0).Add(fraction), slot(10, 30).Add(fraction))
+	if err != nil {
+		t.Fatalf("Reschedule: %v", err)
+	}
+	saved("Reschedule", moved, slot(10, 0), slot(10, 30))
+}
+
 func TestReschedule_sameTime(t *testing.T) {
 	// Rescheduling to the same time must succeed (self-exclusion in overlap check).
 	database := newTestDB(t)

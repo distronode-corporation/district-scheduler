@@ -239,7 +239,8 @@ func (h *Handler) recordPayment(ctx context.Context, bookingID, sessionID, payme
 		return "", err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	// end_at is text in whole seconds, as what it is compared with: a fraction would not sort.
+	// end_at is text in whole seconds (booking.Create), as what it is compared with: a fraction
+	// would not sort.
 	now := bookingNow().UTC().Truncate(time.Second).Format(time.RFC3339)
 	err = tx.QueryRowContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,

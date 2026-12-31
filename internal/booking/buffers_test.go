@@ -211,23 +211,22 @@ func TestCreate_concurrentInsideBuffer_postgres(t *testing.T) {
 	}
 }
 
-// Times are stored as text without trailing zeros, so within one second "10:30:00Z" sorts
-// after "10:30:00.5Z". The overlap check has to compare instants, not that text, or a start
-// with a fraction of a second is refused, or accepted, against its neighbour wrongly.
+// Up to 0.10.1 a time was saved with its fraction of a second, as text without trailing zeros, so
+// within one second "10:30:00Z" sorts after "10:30:00.5Z". The overlap check has to compare
+// instants, not that text, or a booking next to such a one is refused, or accepted, wrongly.
 func TestOverlap_comparesInstantsNotText(t *testing.T) {
 	const half = 500 * time.Millisecond
 	for _, tc := range []struct {
 		name       string
 		before     int
 		after      int
-		start, end time.Time // the booking already there
-		at         time.Time // the start asked for
+		start, end time.Time // the booking already there, which somebody wants 11:00 next to
 		wantErr    error
 	}{
-		{"half a second clear of the after buffer", 0, 30, slot(10, 0), slot(10, 30), slot(11, 0).Add(half), nil},
-		{"half a second inside the after buffer", 0, 30, slot(10, 0), slot(10, 30).Add(half), slot(11, 0), booking.ErrDoubleBooked},
-		{"half a second clear of the before buffer", 30, 0, slot(12, 0).Add(half), slot(12, 30), slot(11, 0), nil},
-		{"half a second inside the before buffer", 30, 0, slot(12, 0), slot(12, 30), slot(11, 0).Add(half), booking.ErrDoubleBooked},
+		{"half a second clear of the after buffer", 0, 30, slot(10, 0), slot(10, 30).Add(-half), nil},
+		{"half a second inside the after buffer", 0, 30, slot(10, 0), slot(10, 30).Add(half), booking.ErrDoubleBooked},
+		{"half a second clear of the before buffer", 30, 0, slot(12, 0).Add(half), slot(12, 30), nil},
+		{"half a second inside the before buffer", 30, 0, slot(12, 0).Add(-half), slot(12, 30), booking.ErrDoubleBooked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := newTestDB(t)
@@ -242,23 +241,28 @@ func TestOverlap_comparesInstantsNotText(t *testing.T) {
 					StartAt: start, EndAt: end, Organizer: attendee("a@example.com"),
 				})
 			}
-			if _, err := book(host, tc.start, tc.end); err != nil {
+			there, err := book(host, tc.start, tc.end)
+			if err != nil {
 				t.Fatal(err)
 			}
-			end := tc.at.Add(30 * time.Minute)
+			if _, err := database.ExecContext(ctx, `UPDATE bookings SET start_at = ?, end_at = ? WHERE id = ?`,
+				tc.start.Format(time.RFC3339Nano), tc.end.Format(time.RFC3339Nano), there.ID); err != nil {
+				t.Fatal(err)
+			}
+			at, end := slot(11, 0), slot(11, 30)
 
 			moving, err := book(host, slot(18, 0), slot(18, 30))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.Reschedule(ctx, moving.ID, tc.at, end); !errors.Is(err, tc.wantErr) {
+			if _, err := svc.Reschedule(ctx, moving.ID, at, end); !errors.Is(err, tc.wantErr) {
 				t.Errorf("reschedule: %v; want %v", err, tc.wantErr)
 			}
 			if err := svc.CancelByID(ctx, moving.ID, ""); err != nil {
 				t.Fatal(err)
 			}
 
-			elsewhere, err := book(other, tc.at, end)
+			elsewhere, err := book(other, at, end)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +273,7 @@ func TestOverlap_comparesInstantsNotText(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := book(host, tc.at, end); !errors.Is(err, tc.wantErr) {
+			if _, err := book(host, at, end); !errors.Is(err, tc.wantErr) {
 				t.Errorf("create: %v; want %v", err, tc.wantErr)
 			}
 		})
