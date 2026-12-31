@@ -144,6 +144,39 @@ func TestFreeBusy_skipsEntriesThatDoNotBlockTime(t *testing.T) {
 	}
 }
 
+// A busy entry whose time cannot be read is an error, never a free time, and no part of the
+// calendar is returned with it. One that blocks nothing does not matter.
+func TestFreeBusy_unreadableBusyTimeIsAnError(t *testing.T) {
+	c := newTestClient(t)
+	connect(t, c, "u1")
+	const readable = `{"start":{"dateTime":"2026-06-22T09:00:00.0000000"},"end":{"dateTime":"2026-06-22T09:30:00.0000000"},"showAs":"busy"}`
+	var second string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"value":[%s,%s]}`, readable, second)
+	}))
+	defer srv.Close()
+	c.apiBase = srv.URL
+
+	for _, tc := range []struct {
+		name, start, end, showAs string
+		want                     int // intervals; 0 = an error
+	}{
+		{"no end", "2026-06-22T10:00:00.0000000", "", "busy", 0},
+		{"no start", "", "2026-06-22T10:30:00.0000000", "busy", 0},
+		{"an end that is no time", "2026-06-22T10:00:00.0000000", "later", "busy", 0},
+		{"an end before the start", "2026-06-22T10:00:00.0000000", "2026-06-22T09:45:00.0000000", "busy", 0},
+		{"no length", "2026-06-22T10:00:00.0000000", "2026-06-22T10:00:00.0000000", "busy", 2},
+		{"free, and unreadable", "", "", "free", 1},
+	} {
+		second = fmt.Sprintf(`{"start":{"dateTime":%q},"end":{"dateTime":%q},"showAs":%q}`, tc.start, tc.end, tc.showAs)
+		iv, err := c.FreeBusy(context.Background(), "u1", time.Now(), time.Now().Add(24*time.Hour))
+		if len(iv) != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("%s: %d intervals, error %v; want %d", tc.name, len(iv), err, tc.want)
+		}
+	}
+}
+
 func TestCreateEvent_returnsIDAndTeamsLink(t *testing.T) {
 	c := newTestClient(t)
 	connect(t, c, "u1")

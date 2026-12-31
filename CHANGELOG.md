@@ -61,6 +61,8 @@ links, payments and addresses are checked for what they belong to.
   answer up to 16 MB and a transcript up to 64 MB. A list of calendars ends after 100 pages, and
   Microsoft lists also after 20,000 entries. Whatever is larger is an error. A calendar is never
   read in part.
+- **A busy time in a Microsoft calendar that cannot be read is an error.** It was left out before, so
+  the time was offered as free.
 - **A request with a Microsoft user's token goes to the Graph API only,** also for the next page of
   a list and after a redirect.
 - **When a name has several addresses, the next one is tried if the first does not answer.** This

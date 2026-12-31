@@ -125,9 +125,9 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			}
 			s, err1 := ev.Start.parse()
 			e, err2 := ev.End.parse()
-			if err1 != nil || err2 != nil {
-				c.logger.Warn("microsoft: skipping unparseable busy interval", "start", ev.Start.DateTime, "end", ev.End.DateTime)
-				continue
+			if err1 != nil || err2 != nil || e.Before(s) {
+				// Leaving it out would call the time free.
+				return nil, fmt.Errorf("microsoft: unreadable busy interval %q to %q", ev.Start.DateTime, ev.End.DateTime)
 			}
 			out = append(out, slots.Interval{Start: s.UTC(), End: e.UTC()})
 		}
