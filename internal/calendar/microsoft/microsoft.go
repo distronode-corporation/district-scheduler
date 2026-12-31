@@ -263,7 +263,9 @@ func (c *Client) buildClient(ctx context.Context, userID, accessEnc, refreshEnc,
 		LogMsg: "microsoft: failed to persist refreshed token",
 		UserID: userID,
 	}
-	return oauth2.NewClient(ctx, saving), nil
+	hc := oauth2.NewClient(ctx, saving)
+	hc.CheckRedirect = c.checkGraphRedirect
+	return hc, nil
 }
 
 // httpClient returns an authorized *http.Client for one matching connection (LIMIT 1),
