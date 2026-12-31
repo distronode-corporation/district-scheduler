@@ -35,6 +35,8 @@ jobs:
     # names `refs/heads/district`, so a run from any other ref could not verify anyway.
     if: github.ref == 'refs/heads/district'
     runs-on: ubuntu-latest
+    # Waits for the maintainer to approve the run.
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: write # push the tag
