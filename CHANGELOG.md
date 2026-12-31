@@ -24,8 +24,9 @@ links, payments and addresses are checked for what they belong to.
 
 ### Before you upgrade
 
-- **You take payments: add the event `checkout.session.async_payment_succeeded` to your Stripe
-  webhook endpoint.** DEPLOY.md section 12 lists all five.
+- **You take payments: add the events `checkout.session.async_payment_succeeded` and
+  `checkout.session.async_payment_failed` to your Stripe webhook endpoint.** DEPLOY.md section 12
+  lists all six.
 - **A client of your own that calls `POST /v1/livekit/consent`** has to send the room link's token
   (`t`) as well as the meeting token (`at`), both for the same room. Without `t` it gets a 403. The
   room page has always sent both.
@@ -36,6 +37,12 @@ links, payments and addresses are checked for what they belong to.
 - **A payment method that takes longer, such as a bank debit, works.** When the money arrives within
   the 45 minutes the time is held for, the booking is confirmed. When it arrives later, or when the
   appointment is over, it is given back.
+- **A workspace is not deleted while a bank debit is open.** `DELETE /v1/platform/workspaces/{id}`
+  answers 409 `open_checkouts` until Stripe has said how it ended, at most 21 days after the
+  booking. The new field `payments_under_way` says how many there are. A checkout that has expired
+  no longer holds the delete.
+- **A booking whose checkout expired, or whose bank debit failed, no longer has the
+  `payment_status` `pending`.** It is cancelled, with the reason "payment not completed".
 - **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
   with every paid booking since payments exist, so bookings that wait for a payment during the
   upgrade are confirmed as before.

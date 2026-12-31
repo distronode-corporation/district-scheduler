@@ -110,28 +110,19 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	// context.Background(): they outlive the request, and the scoped handler is safe to carry
 	// into them because a workspace handle pins no connection (D5).
 	switch ev.Type {
-	// A payment that takes longer (a bank debit) is unpaid at the first of these and sends the
-	// second when the money is there.
-	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+	// A payment that takes longer (a bank debit) is unpaid when its checkout completes, and
+	// async_payment_succeeded or async_payment_failed says how it ended, days later sometimes.
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded",
+		"checkout.session.async_payment_failed", "checkout.session.expired":
 		sess, perr := ev.Session()
-		if perr != nil {
+		if perr != nil || sess.Metadata["booking_id"] == "" {
 			break
 		}
-		if sess.PaymentStatus == "paid" {
-			if id := sess.Metadata["booking_id"]; id != "" {
-				if err := scoped.confirmPaidBooking(context.Background(), id, sess.ID, sess.PaymentIntent, int(sess.AmountTotal), sess.Currency); err != nil {
-					// The payment is not in the database. Anything but a 2xx makes Stripe
-					// deliver the event again.
-					h.writeError(w, http.StatusInternalServerError, "internal error")
-					return
-				}
-			}
-		}
-	case "checkout.session.expired":
-		if sess, perr := ev.Session(); perr == nil {
-			if id := sess.Metadata["booking_id"]; id != "" {
-				scoped.releaseUnpaidHold(context.Background(), id, sess.ID)
-			}
+		if err := scoped.checkoutChanged(context.Background(), ev.Type, sess); err != nil {
+			// The change is not in the database. Anything but a 2xx makes Stripe deliver the
+			// event again.
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
 		}
 	case "refund.updated", "refund.failed", "charge.refund.updated":
 		refund, perr := ev.Refund()
@@ -147,6 +138,37 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	// Acknowledge so Stripe stops retrying: a payment is recorded by now, or the event is
 	// one that is ignored or that another delivery would not help.
 	w.WriteHeader(http.StatusOK)
+}
+
+// checkoutChanged records what an event says about a booking's checkout. The error it returns
+// is one another delivery of the event can repair.
+func (h *Handler) checkoutChanged(ctx context.Context, eventType string, sess *stripe.CheckoutSession) error {
+	id := sess.Metadata["booking_id"]
+	switch {
+	case eventType == "checkout.session.expired", eventType == "checkout.session.async_payment_failed":
+		return h.closeCheckout(ctx, id, sess.ID)
+	case sess.PaymentStatus == "paid":
+		return h.confirmPaidBooking(ctx, id, sess.ID, sess.PaymentIntent, int(sess.AmountTotal), sess.Currency)
+	case sess.PaymentStatus == "unpaid":
+		return h.paymentUnderWay(ctx, id, sess.ID, sess.PaymentIntent)
+	}
+	return nil
+}
+
+// paymentUnderWay records the payment intent of a booking whose booker has finished the
+// checkout with a payment that takes longer. A booking still at 'pending' with an intent is one
+// whose money may arrive after the hold is over, which openCheckouts asks about.
+func (h *Handler) paymentUnderWay(ctx context.Context, bookingID, sessionID, paymentIntentID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := h.db.ExecContext(ctx,
+		`UPDATE bookings SET stripe_payment_intent_id = ?
+		 WHERE id = ? AND stripe_session_id = ? AND payment_status = 'pending'`,
+		paymentIntentID, bookingID, sessionID)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "stripe: record a payment under way", "error", err, "booking_id", bookingID)
+	}
+	return err
 }
 
 // confirmPaidBooking records the payment of a held booking and fires the deferred
@@ -199,7 +221,9 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, 
 }
 
 // recordPayment writes a completed payment to the booking that waits for it and returns the
-// booking's status, or "" when none does: a redelivery finds the payment recorded.
+// booking's status, or "" when none does: a redelivery finds the payment recorded. A booking whose
+// checkout was closed (closeCheckout) still takes it, so money that comes against what Stripe
+// said before is not kept.
 //
 // The same statement decides what the payment is for. A hold can be released before it arrives
 // (the worker's backstop sweep, or a cancel), and the slot may belong to someone else by now; and
@@ -223,7 +247,8 @@ func (h *Handler) recordPayment(ctx context.Context, bookingID, sessionID, payme
 		     status = CASE WHEN end_at <= ? THEN 'cancelled' ELSE status END,
 		     cancellation_reason = CASE WHEN status <> 'cancelled' AND end_at <= ?
 		         THEN 'payment came after the appointment' ELSE cancellation_reason END
-		 WHERE id = ? AND stripe_session_id = ? AND payment_status = 'pending'
+		 WHERE id = ? AND stripe_session_id = ?
+		   AND (payment_status = 'pending' OR (payment_status = 'none' AND status = 'cancelled'))
 		 RETURNING status`,
 		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), now, now,
 		bookingID, sessionID).Scan(&status)
@@ -241,24 +266,25 @@ func (h *Handler) recordPayment(ctx context.Context, bookingID, sessionID, payme
 	return status, tx.Commit()
 }
 
-// releaseUnpaidHold cancels a still-pending booking whose Checkout session expired, freeing
-// the slot. No-op if the booking already paid or was otherwise resolved. A failure is only
-// logged: no money is involved, and the worker releases any hold still pending after 45
-// minutes (worker.Poll).
-func (h *Handler) releaseUnpaidHold(ctx context.Context, bookingID, sessionID string) {
+// closeCheckout ends the wait for a payment that will not come: the checkout expired, or a
+// payment that takes longer failed. The booking is cancelled, which frees its time, and no longer
+// waits for money, also when it was cancelled before. No-op once it is paid.
+func (h *Handler) closeCheckout(ctx context.Context, bookingID, sessionID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET status = 'cancelled', cancellation_reason = 'payment not completed'
-		 WHERE id = ? AND stripe_session_id = ?
-		   AND status = 'confirmed' AND payment_status = 'pending'`, bookingID, sessionID)
+		`UPDATE bookings SET payment_status = 'none', status = 'cancelled',
+		     cancellation_reason = CASE WHEN status = 'cancelled' THEN cancellation_reason
+		         ELSE 'payment not completed' END
+		 WHERE id = ? AND stripe_session_id = ? AND payment_status = 'pending'`, bookingID, sessionID)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: release unpaid hold", "error", err, "booking_id", bookingID)
-		return
+		h.logger.ErrorContext(ctx, "stripe: close checkout", "error", err, "booking_id", bookingID)
+		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		h.logger.InfoContext(ctx, "stripe: released unpaid hold", "booking_id", bookingID)
+		h.logger.InfoContext(ctx, "stripe: checkout ended without a payment", "booking_id", bookingID)
 	}
+	return nil
 }
 
 // refundJobType is the worker job that retries a refund until Stripe accepts it.

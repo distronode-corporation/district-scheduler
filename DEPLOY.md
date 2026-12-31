@@ -547,11 +547,13 @@ inside the allowed range, or every request arrives wearing that proxy's address.
 
 ## 12. Refunds: Stripe events, retries and rolling back
 
-**Stripe events.** Your Stripe webhook endpoint has to send these five:
+**Stripe events.** Your Stripe webhook endpoint has to send these six:
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
-`checkout.session.expired`, `refund.updated` and `refund.failed`. The second one is for payment
-methods that take longer, such as a bank debit. A payment within the 45 minutes the time is held
-for confirms the booking, and one that comes later is given back. Without the event it is neither.
+`checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.updated` and
+`refund.failed`. The second and the third are for payment methods that take longer, such as a bank
+debit. A payment within the 45 minutes the time is held for confirms the booking, and one that
+comes later is given back. Without the second event it is neither. Without the third, a workspace
+with a bank debit that failed can only be deleted 21 days after the booking.
 A refund that waits at Stripe is read again every hour without the last two, but a refund that
 succeeded and fails later is only noticed through `refund.failed`.
 

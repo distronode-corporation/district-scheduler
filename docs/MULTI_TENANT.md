@@ -507,18 +507,25 @@ A booker can pay for up to 31 minutes after the checkout opened, also when the b
 cancelled meanwhile, and a payment that arrives after the workspace is gone has no booking to
 be recorded on. With no refund unfinished, `DELETE …/{id}` therefore answers **409** while a
 booking that waits for its payment is less than 45 minutes old (the checkout, and time for
-Stripe's webhook):
+Stripe's webhook), unless Stripe has said that its checkout expired. A bank debit, or another
+payment that takes longer, is waited for until Stripe has said how it ended, at most 21 days after
+the booking:
 
 ```json
 {
   "error": "open_checkouts",
   "message": "This workspace has 1 booking that can still be paid for. Nothing was deleted. Try again after 2026-09-24T10:45:01Z.",
   "count": 1,
+  "payments_under_way": 0,
   "retry_at": "2026-09-24T10:45:01Z"
 }
 ```
 
-`retry_at` is when the newest of them is over. A new paid booking moves it, so suspend the
+`payments_under_way` counts the bookings among them whose payment takes longer. `retry_at` is when
+the last of them is over at the latest: with a payment under way, ask again each day, because the
+delete goes through as soon as it has failed, or has come and was given back. A payment that comes
+after the hold is refunded first, which the delete waits for as well (`unfinished_refunds`). A
+new paid booking moves `retry_at`, so suspend the
 workspace (`PATCH …/{id}` with `{"status": "suspended"}`) or deactivate its paid event types
 first. A booking paid meanwhile is an ordinary paid booking: cancel it if it will not take
 place.
@@ -712,7 +719,8 @@ and the delete then removes it. To move a workspace:
    and admin app answer 503, so nobody can book, cancel or change anything. Stripe's webhook and
    the queued jobs of that workspace still run, on purpose: a payment is still recorded, and a
    refund still goes through.
-2. **Wait 45 minutes**, until every checkout that was open is over (above).
+2. **Wait 45 minutes**, until every checkout that was open is over (above). A bank debit can take
+   days: step 4 is refused until it is decided, and then goes back to step 3.
 3. **Export, and check the document before you delete.** A `stripe.refund`, `zoom.delete` or
    `calendar.delete` job that is `pending` or `running`, or a booking still at `refunding`, can
    finish between the export and the delete, which then goes through while the document says it
