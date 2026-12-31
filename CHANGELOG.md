@@ -19,6 +19,54 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
+Payments that take a few days are handled, replies of connected services have a size limit, and
+links, payments and addresses are checked for what they belong to.
+
+### Before you upgrade
+
+- **You take payments: add the event `checkout.session.async_payment_succeeded` to your Stripe
+  webhook endpoint.** DEPLOY.md section 12 lists all five.
+- **A client of your own that calls `POST /v1/livekit/consent`** has to send the room link's token
+  (`t`) as well as the meeting token (`at`), both for the same room. Without `t` it gets a 403. The
+  room page has always sent both.
+- There is no database change and no new setting.
+
+### Payments
+
+- **A payment method that takes longer, such as a bank debit, works.** When the money arrives within
+  the 45 minutes the time is held for, the booking is confirmed. When it arrives later, it is given
+  back.
+- **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
+  with every paid booking since payments exist, so bookings that wait for a payment during the
+  upgrade are confirmed as before.
+
+### Video rooms
+
+- **A room link works in the workspace of its booking.** Links that were already sent keep working.
+
+### Connected services
+
+- **A JSON reply of a calendar, meeting, sign-in or AI service is read up to 4 MB,** a streamed AI
+  answer up to 16 MB and a transcript up to 64 MB. A list of calendars ends after 100 pages, and
+  Microsoft lists also after 20,000 entries. Whatever is larger is an error. A calendar is never
+  read in part.
+- **A request with a Microsoft user's token goes to the Graph API only,** also for the next page of
+  a list and after a redirect.
+- **When a name has several addresses, the next one is tried if the first does not answer.** This
+  helps a server without IPv6. It applies to webhooks, CalDAV, AI, video and incoming email.
+
+### Incoming email
+
+- **A message is downloaded from a public https address only,** which is what Resend gives. As for
+  webhooks, a proxy set with `HTTPS_PROXY` is not used.
+- **A message over 5 MB is not read, and the log says so.** Its answer to the invitation is not
+  recorded.
+
+### Event types
+
+- **`PATCH /v1/event-types/{slug}` takes `archived` and `is_active` in one request** on PostgreSQL
+  too. An archived event type is never active.
+
 ## [0.10.1] - 2026-12-31
 
 Rate limits count per signed-in user or per client address, and an image upload has a limit on the
