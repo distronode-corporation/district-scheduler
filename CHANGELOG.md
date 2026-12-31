@@ -34,9 +34,11 @@ links, payments and addresses are checked for what they belong to.
 
 ### Payments
 
-- **A payment method that takes longer, such as a bank debit, works.** When the money arrives within
-  the 45 minutes the time is held for, the booking is confirmed. When it arrives later, or when the
-  appointment is over, it is given back.
+- **A payment method that takes longer, such as a bank debit, works.** While the time is still held,
+  the money that arrives confirms the booking. After that, or when the appointment is over, it is
+  given back. The checkout ends after 31 minutes, and a time whose money has not arrived is
+  released about 45 minutes after the booking. A bank debit takes days, so as a rule it is given
+  back: switch such methods off in Stripe if you do not want them.
 - **A workspace is not deleted while a bank debit is open.** `DELETE /v1/platform/workspaces/{id}`
   answers 409 `open_checkouts` until Stripe has said how it ended, at most 21 days after the
   booking. The new field `payments_under_way` says how many there are. A checkout that has expired
@@ -48,8 +50,9 @@ links, payments and addresses are checked for what they belong to.
   The page address with `paid=1` alone shows the calendar. On a phone the page opens on this
   answer, not on the calendar.
 - **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
-  with every paid booking since payments exist, so bookings that wait for a payment during the
-  upgrade are confirmed as before.
+  before the booker gets its address, so bookings that wait for a payment during the upgrade are
+  confirmed as before. A booking without that id, from a restored or edited database, is not:
+  DEPLOY.md section 12 has the query that finds them.
 
 ### Video rooms
 

@@ -551,11 +551,22 @@ inside the allowed range, or every request arrives wearing that proxy's address.
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
 `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.updated` and
 `refund.failed`. The second and the third are for payment methods that take longer, such as a bank
-debit. A payment within the 45 minutes the time is held for confirms the booking, and one that
+debit. The checkout ends after 31 minutes, and a time that is still not paid for is released about
+45 minutes after the booking. A payment that arrives before that confirms the booking, and one that
 comes later is given back. Without the second event it is neither. Without the third, a workspace
 with a bank debit that failed can only be deleted 21 days after the booking.
 A refund that waits at Stripe is read again every hour without the last two, but a refund that
 succeeded and fails later is only noticed through `refund.failed`.
+
+**A booking that waits for a payment without the id of its checkout** is neither confirmed nor
+refunded by these events. The server saves that id before it sends the booker to Stripe, so only a
+restored or edited database can have such a row. Look before you upgrade, and find each one's
+payment in Stripe:
+
+```sql
+SELECT id, status, created_at FROM bookings
+WHERE payment_status = 'pending' AND COALESCE(stripe_session_id, '') = '';
+```
 
 **A refund Stripe could not complete** ends as a failed `stripe.refund` job, with the reason in
 `last_error`, and is not tried again by itself. In multi-tenant mode retry it with the platform
