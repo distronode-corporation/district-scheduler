@@ -2,13 +2,14 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/microsoft"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // SetMicrosoftAuth configures Microsoft (Entra) OAuth sign-in. Identity only —
@@ -170,7 +171,7 @@ func getGraphJSON(client *http.Client, url string, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, out); err != nil {
 		return fmt.Errorf("decode: %w", err)
 	}
 	return nil

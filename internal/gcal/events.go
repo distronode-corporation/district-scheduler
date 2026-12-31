@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -134,7 +135,7 @@ func (c *Client) CreateEvent(ctx context.Context, userID string, p calendar.Crea
 	}
 
 	var evResp calEventResp
-	if err := json.NewDecoder(resp.Body).Decode(&evResp); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &evResp); err != nil {
 		return "", "", "", fmt.Errorf("gcal: create event decode: %w", err)
 	}
 	return evResp.ID, evResp.meetLink(), calID, nil

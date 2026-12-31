@@ -187,3 +187,22 @@ func TestListCalendars_followsNextPageToken(t *testing.T) {
 		t.Errorf("pageToken sequence = %v, want [\"\" page2]", tokens)
 	}
 }
+
+// TestListCalendars_thatDoesNotEnd: a list that always names one more page is an error.
+func TestListCalendars_thatDoesNotEnd(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"items":[{"id":"a@example.com"}],"nextPageToken":"again"}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(t)
+	c.apiBase = srv.URL
+	saveDestinationConnection(t, c, "user-1", "primary")
+	if got, err := c.ListCalendars(context.Background(), "user-1", ""); err == nil || len(got) != 0 {
+		t.Errorf("%d calendars, %v; want an error", len(got), err)
+	}
+	if calls != maxCalendarPages {
+		t.Errorf("%d requests, want %d", calls, maxCalendarPages)
+	}
+}

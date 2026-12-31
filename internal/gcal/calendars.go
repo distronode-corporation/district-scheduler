@@ -3,12 +3,12 @@ package gcal
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // clientForAccount builds an authorized HTTP client for one connected Google account
@@ -41,6 +41,9 @@ type calListResp struct {
 	NextPageToken string `json:"nextPageToken"`
 }
 
+// maxCalendarPages bounds one calendar list, in pages of up to 250.
+const maxCalendarPages = 100
+
 // ListCalendars returns every calendar in the account (calendarList.list), following
 // nextPageToken until every page is read. Without this, accounts subscribed to more
 // than maxResults calendars silently lose the rest. Read-only calendars are included
@@ -52,7 +55,10 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 	}
 	var out []calendar.CalendarInfo
 	pageToken := ""
-	for {
+	for page := 1; ; page++ {
+		if page > maxCalendarPages {
+			return nil, fmt.Errorf("gcal: calendarList does not end (%d pages read)", maxCalendarPages)
+		}
 		endpoint := c.apiBase + "/users/me/calendarList?maxResults=250"
 		if pageToken != "" {
 			endpoint += "&pageToken=" + url.QueryEscape(pageToken)
@@ -70,7 +76,7 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 			resp.Body.Close() // #nosec G104 -- already returning the status; nothing actionable on close error
 			return nil, fmt.Errorf("gcal: calendarList status %d", resp.StatusCode)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&lr)
+		derr := netutil.DecodeReply(resp.Body, netutil.MaxReply, &lr)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("gcal: calendarList decode: %w", derr)

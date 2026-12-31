@@ -21,6 +21,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/oauthstore"
 	"github.com/calnode/calnode/internal/secret"
 )
@@ -227,7 +228,7 @@ func (c *Client) CreateMeeting(ctx context.Context, userID string, p MeetingPara
 		ID      json.Number `json:"id"`
 		JoinURL string      `json:"join_url"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &out); err != nil {
 		return "", "", fmt.Errorf("zoom: decode meeting: %w", err)
 	}
 	return out.JoinURL, out.ID.String(), nil

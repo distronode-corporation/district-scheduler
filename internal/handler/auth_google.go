@@ -2,13 +2,14 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 const (
@@ -157,7 +158,7 @@ func fetchGoogleUserInfo(ctx context.Context, cfg *oauth2.Config, tok *oauth2.To
 		return nil, fmt.Errorf("auth: userinfo status %d", resp.StatusCode)
 	}
 	var info googleUserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &info); err != nil {
 		return nil, fmt.Errorf("auth: decode userinfo: %w", err)
 	}
 	if info.Email == "" {

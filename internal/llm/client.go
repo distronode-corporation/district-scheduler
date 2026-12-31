@@ -138,7 +138,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResult, error)
 			Message Message `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &out); err != nil {
 		return nil, fmt.Errorf("llm decode response: %w", err)
 	}
 	if len(out.Choices) == 0 {
@@ -146,6 +146,10 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResult, error)
 	}
 	return &ChatResult{Message: out.Choices[0].Message}, nil
 }
+
+// maxStream bounds a streamed reply. It is larger than netutil.MaxReply because every few
+// letters arrive in a JSON object of their own.
+const maxStream = 16 << 20
 
 // ChatStream performs a streaming chat-completions call. onContent is invoked with each
 // content fragment as it arrives (may be nil). It returns the fully assembled message
@@ -179,10 +183,18 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onContent func
 	}
 
 	msg := Message{Role: "assistant"}
-	toolAcc := map[int]*ToolCall{}
+	type toolCall struct {
+		ToolCall
+		arguments strings.Builder
+	}
+	// The text and the arguments come in pieces of a few letters. Builders, because adding each
+	// piece to a string copies all that is there already.
+	var content strings.Builder
+	toolAcc := map[int]*toolCall{}
 	var toolOrder []int
 
-	sc := bufio.NewScanner(resp.Body)
+	body := &io.LimitedReader{R: resp.Body, N: maxStream + 1}
+	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20) // tolerate long SSE lines
 	for sc.Scan() {
 		line := sc.Text()
@@ -214,7 +226,7 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onContent func
 		}
 		d := chunk.Choices[0].Delta
 		if d.Content != "" {
-			msg.Content += d.Content
+			content.WriteString(d.Content)
 			if onContent != nil {
 				onContent(d.Content)
 			}
@@ -222,7 +234,7 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onContent func
 		for _, tc := range d.ToolCalls {
 			acc := toolAcc[tc.Index]
 			if acc == nil {
-				acc = &ToolCall{Type: "function"}
+				acc = &toolCall{ToolCall: ToolCall{Type: "function"}}
 				toolAcc[tc.Index] = acc
 				toolOrder = append(toolOrder, tc.Index)
 			}
@@ -235,14 +247,20 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onContent func
 			if tc.Function.Name != "" {
 				acc.Function.Name = tc.Function.Name
 			}
-			acc.Function.Arguments += tc.Function.Arguments
+			acc.arguments.WriteString(tc.Function.Arguments)
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("llm stream read: %w", err)
 	}
+	if body.N == 0 {
+		return nil, fmt.Errorf("llm stream read: %w", netutil.ErrReplyTooLarge)
+	}
+	msg.Content = content.String()
 	for _, idx := range toolOrder {
-		msg.ToolCalls = append(msg.ToolCalls, *toolAcc[idx])
+		call := toolAcc[idx]
+		call.Function.Arguments = call.arguments.String()
+		msg.ToolCalls = append(msg.ToolCalls, call.ToolCall)
 	}
 	return &ChatResult{Message: msg}, nil
 }

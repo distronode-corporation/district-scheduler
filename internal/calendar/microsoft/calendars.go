@@ -3,11 +3,11 @@ package microsoft
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // clientForAccount builds an authorized Graph client for one connected account
@@ -75,7 +75,7 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: list calendars status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&lr)
+		derr := netutil.DecodeReply(resp.Body, netutil.MaxReply, &lr)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: list calendars decode: %w", derr)

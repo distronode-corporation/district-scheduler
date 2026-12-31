@@ -2,13 +2,13 @@ package microsoft
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -107,7 +107,7 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: calendarView status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&cv)
+		derr := netutil.DecodeReply(resp.Body, netutil.MaxReply, &cv)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: calendarView decode: %w", derr)

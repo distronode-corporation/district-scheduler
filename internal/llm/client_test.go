@@ -3,11 +3,14 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 func TestChat_sendsRequestAndParsesReply(t *testing.T) {
@@ -135,5 +138,38 @@ func TestChat_surfacesEndpointError(t *testing.T) {
 	c := New(Config{Endpoint: srv.URL, Model: "m", APIKey: "nope"})
 	if err := c.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("Ping err = %v; want a 401 error", err)
+	}
+}
+
+// TestReplies_thatDoNotEnd: the endpoint is a server of the operator's own choice. A reply that
+// goes on and on is given up at its limit.
+func TestReplies_thatDoNotEnd(t *testing.T) {
+	gone := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { gone <- struct{}{} }()
+		body, _ := io.ReadAll(r.Body)
+		chunk := strings.Repeat("x", 1<<10)
+		if strings.Contains(string(body), `"stream":true`) {
+			chunk = `data: {"choices":[{"delta":{"content":"` + chunk + "\"}}]}\n\n"
+		} else {
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`)
+		}
+		for r.Context().Err() == nil {
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{Endpoint: srv.URL + "/v1", Model: "m"})
+	req := ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}}
+	if _, err := c.Chat(t.Context(), req); !errors.Is(err, netutil.ErrReplyTooLarge) {
+		t.Errorf("reply: %v; want %v", err, netutil.ErrReplyTooLarge)
+	}
+	if _, err := c.ChatStream(t.Context(), req, nil); !errors.Is(err, netutil.ErrReplyTooLarge) {
+		t.Errorf("stream: %v; want %v", err, netutil.ErrReplyTooLarge)
+	}
+	for range 2 {
+		<-gone // the connection is closed, so the server can stop
 	}
 }

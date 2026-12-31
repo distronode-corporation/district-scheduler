@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -75,7 +76,7 @@ func (c *Client) freeBusyForConn(ctx context.Context, conn fbConn, from, to time
 	}
 
 	var fbr freeBusyResp
-	if err := json.NewDecoder(resp.Body).Decode(&fbr); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &fbr); err != nil {
 		return nil, fmt.Errorf("gcal: freeBusy decode: %w", err)
 	}
 	var out []slots.Interval
