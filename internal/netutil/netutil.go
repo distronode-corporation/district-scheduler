@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 )
 
 // ResolveSafe resolves host and returns its addresses, or an error if it fails to
@@ -150,7 +151,7 @@ func GuardedTransport(resolve Resolver, logger *slog.Logger, logMsg string) http
 }
 
 func dialGuardTransport(resolve func(context.Context, string) ([]net.IPAddr, error), logger *slog.Logger, logMsg string) http.RoundTripper {
-	baseDialer := &net.Dialer{}
+	dial := (&net.Dialer{}).DialContext
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
@@ -164,9 +165,38 @@ func dialGuardTransport(resolve func(context.Context, string) ([]net.IPAddr, err
 				// who configured the target is the person this error reaches.
 				return nil, fmt.Errorf("netutil: %w", ErrBlockedAddress)
 			}
-			return baseDialer.DialContext(ctx, network, net.JoinHostPort(addrs[0].IP.String(), port))
+			return dialFirst(ctx, dial, network, port, addrs)
 		},
 	}
+}
+
+// addressDialTimeout is how long one address may take to answer while there is another one to
+// try. The slowest client that dials this way gives a request 10 seconds, so a dead first
+// address leaves time for the next.
+const addressDialTimeout = 3 * time.Second
+
+// dialFirst connects to the first of the checked addresses that answers. A name often has an
+// IPv6 and an IPv4 address, and a host without IPv6 can only use the second.
+func dialFirst(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), network, port string, addrs []net.IPAddr) (net.Conn, error) {
+	var firstErr error
+	for i, a := range addrs {
+		attempt, cancel := ctx, context.CancelFunc(func() {})
+		if i < len(addrs)-1 {
+			attempt, cancel = context.WithTimeout(ctx, addressDialTimeout)
+		}
+		conn, err := dial(attempt, network, net.JoinHostPort(a.IP.String(), port))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, firstErr
 }
 
 // IsPrivateIP reports whether ip is a loopback, unspecified, link-local, or
