@@ -78,7 +78,8 @@ links, payments and addresses are checked for what they belong to.
 ### Event types
 
 - **`PATCH /v1/event-types/{slug}` takes `archived` and `is_active` in one request** on PostgreSQL
-  too. An archived event type is never active.
+  too. An archived event type is never active, also when a later request switches it on: restore it
+  first.
 
 ## [0.10.1] - 2026-12-31
 
