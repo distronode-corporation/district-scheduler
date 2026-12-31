@@ -50,20 +50,23 @@ func (p *refundPlatform) refusedForCheckouts(t *testing.T) checkoutRefusal {
 }
 
 // A delete while a booker can still pay is refused, the payment that then arrives is
-// recorded, and the delete works once it is.
+// recorded, and the delete works once every checkout has ended. An old one counts until Stripe
+// has said so; a booking without a checkout counts for its settle window only.
 func TestDeleteWorkspace_refusedWhileACheckoutIsOpen(t *testing.T) {
 	p := newRefundPlatform(t)
 	p.heldBooking(t, "older", "confirmed", 20*time.Minute)
 	newest := p.heldBooking(t, "b-pay", "confirmed", time.Minute)
-	p.heldBooking(t, "too-old-to-pay", "confirmed", time.Hour)
+	p.heldBooking(t, "never-heard-of", "cancelled", time.Hour)
+	p.heldBooking(t, "no-checkout", "confirmed", time.Hour)
+	p.exec(t, `UPDATE bookings SET stripe_session_id = '' WHERE id = 'no-checkout'`)
 
 	out := p.refusedForCheckouts(t)
-	if out.Count != 2 || out.UnderWay != 0 {
-		t.Errorf("refusal = %+v; want 2 checkouts and no payment under way", out)
+	if out.Count != 3 || out.UnderWay != 0 {
+		t.Errorf("refusal = %+v; want 3 checkouts and no payment under way", out)
 	}
 	retry, err := time.Parse(time.RFC3339, out.RetryAt)
-	if err != nil || retry.Before(newest.Add(checkoutHoldWindow)) || retry.After(newest.Add(time.Hour)) {
-		t.Errorf("retry_at = %q (%v); want it after the newest checkout has ended, within the hour", out.RetryAt, err)
+	if last := newest.Add(slowPaymentWindow); err != nil || retry.Before(last) || retry.After(last.Add(time.Minute)) {
+		t.Errorf("retry_at = %q (%v); want 21 days after the newest booking", out.RetryAt, err)
 	}
 
 	if code := deliverPaid(t, p.h.workspaceForJob("acme")); code != http.StatusOK {
@@ -72,9 +75,29 @@ func TestDeleteWorkspace_refusedWhileACheckoutIsOpen(t *testing.T) {
 	if got := p.paymentStatus(t, "b-pay"); got != "paid" {
 		t.Errorf("payment_status = %q; want paid", got)
 	}
-	p.exec(t, `UPDATE bookings SET created_at = '2020-01-01T00:00:00Z' WHERE id = 'older'`)
+	for left, id := range []string{"never-heard-of", "older"} {
+		if out := p.refusedForCheckouts(t); out.Count != 2-left {
+			t.Errorf("refusal before %s expired = %+v; want %d checkouts", id, out, 2-left)
+		}
+		if err := p.h.workspaceForJob("acme").closeCheckout(context.Background(), id, "cs_"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if rec := p.do(http.MethodDelete, "acme", ""); rec.Code != http.StatusOK {
 		t.Errorf("delete with every checkout over = %d %s; want 200", rec.Code, rec.Body.String())
+	}
+}
+
+// A booking just made has no checkout yet. It holds the delete for as long as one could be made
+// and paid, and no longer.
+func TestDeleteWorkspace_aBookingWithoutACheckoutCountsForItsSettleWindow(t *testing.T) {
+	p := newRefundPlatform(t)
+	created := p.heldBooking(t, "b-pay", "confirmed", time.Minute)
+	p.exec(t, `UPDATE bookings SET stripe_session_id = '' WHERE id = 'b-pay'`)
+	out := p.refusedForCheckouts(t)
+	retry, err := time.Parse(time.RFC3339, out.RetryAt)
+	if last := created.Add(checkoutSettleWindow); err != nil || out.Count != 1 || retry.Before(last) || retry.After(last.Add(time.Minute)) {
+		t.Errorf("refusal = %+v (%v); want one booking, over in %s", out, err, checkoutSettleWindow)
 	}
 }
 
@@ -127,6 +150,17 @@ func TestDeleteWorkspace_refusedWhileABankDebitIsOpen(t *testing.T) {
 	event("async_payment_failed", "unpaid")
 	deleted("after the debit failed")
 
+	// The event that says a debit is under way was lost. The delete waits all the same, does not
+	// call it a payment, and goes through once Stripe has said how the checkout ended.
+	for _, ending := range []string{"expired", "async_payment_failed"} {
+		p.heldBooking(t, "b-pay", "cancelled", 48*time.Hour)
+		if out := p.refusedForCheckouts(t); out.Count != 1 || out.UnderWay != 0 || strings.Contains(out.Message, "under way") {
+			t.Errorf("refusal = %+v; want one checkout, and no payment we know of", out)
+		}
+		event(ending, "unpaid")
+		deleted("after a checkout nobody heard of: " + ending)
+	}
+
 	// Stripe does not promise an order. Money that comes after all still goes back.
 	debit("cancelled", 48*time.Hour)
 	event("async_payment_failed", "unpaid")
@@ -144,6 +178,8 @@ func TestDeleteWorkspace_refusedWhileABankDebitIsOpen(t *testing.T) {
 
 	debit("cancelled", 22*24*time.Hour)
 	deleted("with an outcome that never came")
+	p.heldBooking(t, "b-pay", "cancelled", 22*24*time.Hour)
+	deleted("with a checkout nobody heard of for 22 days")
 }
 
 // A hold that was cancelled can still be paid until its checkout ends. Another workspace's
