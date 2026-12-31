@@ -383,7 +383,9 @@ body {
 
   // Returning from Stripe Checkout (success_url). The booking is confirmed by Stripe's webhook,
   // a moment after the booker is back, or days later for a bank debit. The page says what is
-  // so now, and asks again for about a minute.
+  // so now, and asks again for about a minute, or until another day is picked (pickDate): from
+  // then on the page is about the next booking.
+  let watchingCheckout = !!CHECKOUT;
   (function () {
     if (!CHECKOUT) return;
     const params = new URLSearchParams(window.location.search);
@@ -414,11 +416,13 @@ body {
     function askAgain(state) {
       if (state !== 'pending' || !waits.length) return;
       setTimeout(async () => {
+        if (!watchingCheckout) return;
         let now = state;
         try {
           const res = await fetch(window.location.href, { method: 'HEAD', cache: 'no-store' });
           now = res.headers.get('X-Checkout-State') || state;
         } catch (e) { /* offline for a moment: the next one asks again */ }
+        if (!watchingCheckout) return;
         if (now !== state) show(now);
         askAgain(now);
       }, waits.shift() * 1000);
@@ -643,6 +647,7 @@ body {
   }
 
   async function pickDate(ds, y, m, d) {
+    watchingCheckout = false;
     pickedDate = new Date(y, m, d);
     pickedSlot = null;
     restoreDefaultHosts();
@@ -786,11 +791,17 @@ body {
       // Paid event types: the server holds the slot and returns a Stripe Checkout URL —
       // redirect there to pay. The booking is confirmed by webhook once payment completes.
       if (booked && booked.checkout_url) { window.location.href = booked.checkout_url; return; }
+      // A free booking is a 201. Anything else is a time held for a payment whose page is lost.
+      if (r.status !== 201) throw new Error('no checkout page');
       if (booked && Array.isArray(booked.hosts) && booked.hosts.length) {
         booked.hosts.forEach(h => { hostMeta[h.id] = { name: h.name, avatar_url: h.avatar_url || '' }; });
         renderHosts(booked.hosts.map(h => h.id));
       }
 
+      // The confirmation as the page has it, not what an earlier checkout left there.
+      document.querySelector('#confirm-view h3').textContent = t('booking_confirmed');
+      document.querySelector('#confirm-view .sub').textContent = t('confirmation_email_sent');
+      document.querySelector('#confirm-view .confirm-icon').classList.remove('hidden');
       $('confirm-time').textContent = `${fmtDate(pickedDate)} · ${fmtTime(pickedSlot.start)}`;
       document.querySelector('#confirm-view .sub').classList.toggle('hidden', !!booked && booked.will_email_attendee === false);
       showView('confirm-view');
