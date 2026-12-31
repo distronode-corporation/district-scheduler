@@ -46,6 +46,29 @@ func TestRateLimiter_separateKeysAreIndependent(t *testing.T) {
 	}
 }
 
+// A full map makes room for a new caller instead of refusing it, and never grows past its size.
+func TestRateLimiter_fullMapStillServesNewCallers(t *testing.T) {
+	rl := &rateLimiter{windows: map[string]*rlWindow{}, limit: 1, period: time.Minute, maxWindows: 2}
+	for _, caller := range []string{"first", "second", "third", "fourth"} {
+		if !rl.allow(caller) {
+			t.Errorf("%s caller was refused because others filled the map", caller)
+		}
+		if len(rl.windows) > 2 {
+			t.Errorf("windows = %d; want at most 2", len(rl.windows))
+		}
+	}
+	if rl.allow("fourth") {
+		t.Error("the caller that was just counted is over its limit")
+	}
+	// A caller whose window has ended keeps its own place.
+	for _, w := range rl.windows {
+		w.expiresAt = time.Now().Add(-time.Second)
+	}
+	if !rl.allow("fourth") || len(rl.windows) != 2 {
+		t.Errorf("an ended window was not started again in place: %d windows", len(rl.windows))
+	}
+}
+
 func TestRateLimiter_windowResets(t *testing.T) {
 	rl := &rateLimiter{
 		windows: make(map[string]*rlWindow),

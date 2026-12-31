@@ -49,6 +49,18 @@ func userFromContext(ctx context.Context) (AuthUser, bool) {
 	return u, ok
 }
 
+// AuthenticatedPrincipal returns the canonical tenant and user IDs that RequireAuth
+// attached after validating a credential. Middleware outside this package can use the
+// IDs as an identity only when ok is true; request headers and cookies are not evidence
+// of authentication by themselves.
+func AuthenticatedPrincipal(ctx context.Context) (workspaceID, userID string, ok bool) {
+	u, ok := userFromContext(ctx)
+	if !ok || u.WorkspaceID == "" || u.ID == "" {
+		return "", "", false
+	}
+	return u.WorkspaceID, u.ID, true
+}
+
 // Role returns the workspace role string ("owner" | "admin" | "member")
 // derived from the is_owner / is_admin flags. Owner implies admin.
 func (u AuthUser) Role() string {

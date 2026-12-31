@@ -1144,7 +1144,9 @@ Each account can set `booking_accent` in its profile. The default preserves the 
   first, because a client's own line in front of a proxy that adds a second one would
   otherwise be the only thing the walk saw. Headers from an **untrusted** peer are never read, which is what keeps the
   default un-weakenable by a header. Resolution happens once, in the outermost
-  middleware, and is carried in the request context.
+  middleware, and is carried in the request context. An IPv6 client counts per /64. With
+  several workspaces the bucket also names the workspace host, and after sign-in it is the
+  user instead (MULTI_TENANT.md, "Rate-limit buckets").
 
 ---
 

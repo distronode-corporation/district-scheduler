@@ -105,8 +105,8 @@ Saltzer and Schroeder's principles, with where each shows up:
   Scorecard result). In multi-tenant mode the routes that
   configure the whole process answer 403 to a tenant (MULTI_TENANT.md, "What a tenant
   credential cannot do").
-- **Least common mechanism.** Rate-limit buckets key on the workspace and the credential,
-  so one tenant cannot spend another's budget. Credential lookups run on a separate handle
+- **Least common mechanism.** Rate-limit buckets key on the signed-in user, or on the
+  workspace host and the client address, so one tenant cannot spend another's budget. Credential lookups run on a separate handle
   from tenant-bound queries.
 - **Psychological acceptability.** Safe paths are the easy ones: one environment variable
   enables a feature, the admin UI defaults to STARTTLS, and refusals name the field and the

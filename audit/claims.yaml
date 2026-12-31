@@ -413,6 +413,8 @@ claims:
       TRUSTED_PROXY_CIDRS range — so a client cannot spoof headers to evade or split
       its rate-limit bucket. Single-value vendor headers (X-Real-IP,
       CF-Connecting-IP, True-Client-IP) are never read, from any peer.
+      An IPv6 address counts per /64. In multi-tenant mode the bucket also names the
+      workspace host, and a route behind RequireAuth counts per user instead.
     verify:
       - "internal/server/middleware.go's remoteIP — net.SplitHostPort(r.RemoteAddr)
          via peerIP, unless TrustClientIP has resolved a client IP into the request

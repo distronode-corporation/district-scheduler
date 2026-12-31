@@ -42,7 +42,7 @@ magic link), and every route says which of the two it uses.
 | `DATABASE_URL` / `DATABASE_ADMIN_URL` | the pair above |
 | `CALNODE_PLATFORM_TOKEN` | bearer for `/v1/platform/*`. Unset ⇒ those routes 404 |
 | `CALNODE_SSO_SHARED_SECRET` | HMAC key for the session hand-off. **Required** if Google or Microsoft login is configured: the callbacks hand off through it |
-| `TRUSTED_PROXY_CIDRS` | networks whose forwarded headers are believed. Unset behind a proxy makes each workspace a single rate-limit bucket |
+| `TRUSTED_PROXY_CIDRS` | networks whose forwarded headers are believed. Unset behind a proxy makes each workspace a single rate-limit bucket. The proxy has to pass `X-Forwarded-For` on, see [Rate-limit buckets](#rate-limit-buckets) |
 | `CALNODE_ENCRYPTION_KEY` | as before, and it must travel with any workspace moved between instances |
 | `BASE_URL` | the identity host (below) |
 | `PUBLIC_BASE_URL` | **ignored**; each workspace's `public_host` replaces it |
@@ -312,22 +312,29 @@ directions, and fails on a `/v1/settings` route that is in neither table.
 
 ### Rate-limit buckets
 
-⛔ **In multi-tenant mode an authenticated request keys on its CREDENTIAL, not on its
-address.** The bucket is `(workspace host, caller)`, where the caller is a SHA-256 prefix of
-the `X-API-Key` header, the `Authorization: Bearer` value or the session cookie — whichever
-the request carries, in `RequireAuth`'s own precedence — and the resolved client IP when it
-carries none.
+In multi-tenant mode a request that `RequireAuth` has checked counts per **user**: the bucket
+is the workspace id and the user id, so all of a user's API keys and sessions share it. Every
+other request counts per **workspace host and resolved client IP**, with or without an API key, a
+bearer value or a session cookie. An IPv6 client counts per /64, on a single-tenant instance too.
 
 The address is the right identity for an anonymous booker and the wrong one for an API
 caller. A platform reaches every tenant host from a small number of egress addresses, so
 keyed on the address alone all of its authenticated traffic to one tenant would share a
-single budget, and the busiest caller would spend it for everyone else.
+single budget, and the busiest caller would spend it for everyone else. That is why a rate
+limited route that needs a sign-in puts `RequireAuth` outside the limiter.
 
-The credential is hashed and read straight off the request: the limiter runs **before**
-`RequireAuth`, so it must not do a database read to decide whether to reject, and a raw
-bearer must not sit in a map key that outlives the request. It keys on what was
-**presented**, not on the user it resolves to, so an invalid key gets its own bucket rather
-than falling in with the anonymous ones. Single-tenant is unchanged: the client IP alone.
+The platform's own routes (sign-in with a provider, OAuth registration and tokens) do not look
+at the host, so there the bucket is the client IP alone. Each limiter remembers at most 10,000
+callers; when it is full, a new caller takes another one's place. Single-tenant is unchanged:
+the client IP alone.
+
+**Every proxy in front has to pass the client's address on.** With a CDN and then your own proxy,
+the header has to arrive as `X-Forwarded-For: <client>, <CDN address>`. Some proxies replace the
+header instead of adding to it. Caddy does that unless the sender is listed in the
+`trusted_proxies` of its `reverse_proxy` block, so list the CDN's ranges there as well as in
+`TRUSTED_PROXY_CIDRS`. If the client's address does not arrive, all visitors of a workspace share
+one bucket, a server that calls the public endpoints for that workspace shares it with them, and
+all sign-ins with a provider share one for the whole instance.
 
 ## The platform API
 
@@ -764,7 +771,7 @@ and nothing is disclosed either way. Single-tenant keeps the original verify-the
 |---|---|
 | **the data encryption key** | one wrapped DEK per process. An operator who can read the database can decrypt every workspace, and a workspace cannot move between instances without its key. The import fingerprint check makes the coupling loud rather than silent |
 | **the OAuth app credentials** | Google/Microsoft client id and secret identify the *instance* to the provider, not the tenant |
-| **rate-limit windows** | keyed `(workspace, credential-or-client-IP)` — see [Rate-limit buckets](#rate-limit-buckets) — but the counters live in one process |
+| **rate-limit windows** | keyed on the user, or on the workspace host and the client IP — see [Rate-limit buckets](#rate-limit-buckets) — but the counters live in one process |
 | **retention sweeps** | expired sessions, tokens and deliveries are purged globally: they are retention rules, not tenant logic |
 | **the security headers** | `nosniff`, `Referrer-Policy`, `Permissions-Policy` and conditional HSTS are set at the mux root for every response — see below. They describe the browser's relationship with this origin, which is a property of the deployment, not of the tenant whose host it happens to be |
 

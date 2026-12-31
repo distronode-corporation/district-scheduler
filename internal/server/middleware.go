@@ -3,12 +3,12 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"strings"
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/crashreport"
+	"github.com/calnode/calnode/internal/handler"
 	"github.com/calnode/calnode/internal/metrics"
 )
 
@@ -252,10 +253,11 @@ func PublicCORSFor(originsFor func(*http.Request) ([]string, bool)) func(http.Ha
 }
 
 // RateLimit returns middleware that allows limit requests per period per bucket, and
-// rateLimitKey is what a bucket is: the remote IP in single-tenant mode, and
-// (workspace host, credential-or-IP) in multi-tenant mode. Exceeding the limit returns
-// 429 with a Retry-After header. The IP is the TCP remote address only — see remoteIP
-// for why proxy headers are never trusted here.
+// rateLimitKey is what a bucket is: the remote IP in single-tenant mode; in multi-tenant
+// mode it is either the authenticated workspace/user or, before authentication, the
+// workspace host/client IP. Exceeding the limit returns 429 with a Retry-After header.
+// Authenticated routes must put RequireAuth outside RateLimit so the limiter can use the
+// canonical principal that authentication attached to the request.
 //
 // The body is deliberately fixed English, even though the public booking form renders it
 // verbatim in its error slot. Translating it needs a locale, which this middleware has no
@@ -266,15 +268,27 @@ func PublicCORSFor(originsFor func(*http.Request) ([]string, bool)) func(http.Ha
 // locale through only the public limiters was tried and reverted: too much shared-middleware
 // surface for one string on an abuse path a booker reaches only by hammering the endpoint.
 func RateLimit(limit int, period time.Duration) func(http.HandlerFunc) http.HandlerFunc {
+	return rateLimit(limit, period, rateLimitKey)
+}
+
+// platformRateLimit is RateLimit for the platform's own routes (sign-in with a provider,
+// OAuth registration and tokens). They answer on any Host without looking up a workspace,
+// so the Host is not part of the bucket.
+func platformRateLimit(limit int, period time.Duration) func(http.HandlerFunc) http.HandlerFunc {
+	return rateLimit(limit, period, clientBucket)
+}
+
+func rateLimit(limit int, period time.Duration, keyFor func(*http.Request) string) func(http.HandlerFunc) http.HandlerFunc {
 	rl := &rateLimiter{
-		windows: make(map[string]*rlWindow),
-		limit:   limit,
-		period:  period,
+		windows:    make(map[string]*rlWindow),
+		limit:      limit,
+		period:     period,
+		maxWindows: maxRateLimitWindows,
 	}
 	go rl.cleanup()
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !rl.allow(rateLimitKey(r)) {
+			if !rl.allow(keyFor(r)) {
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(period.Seconds())))
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -286,6 +300,11 @@ func RateLimit(limit int, period time.Duration) func(http.HandlerFunc) http.Hand
 	}
 }
 
+// maxRateLimitWindows bounds how many callers one middleware instance remembers. When the
+// map is full, a new caller takes the place of another one, whose count starts again. New
+// callers are not refused: then whoever fills the map would turn everybody else away.
+const maxRateLimitWindows = 10_000
+
 // rateLimitKey is the bucket a request counts against.
 //
 // ⛔ In multi-tenant mode it is (workspace, caller), not the IP alone. Two tenants'
@@ -293,25 +312,13 @@ func RateLimit(limit int, period time.Duration) func(http.HandlerFunc) http.Hand
 // CDN — and with one bucket the busier workspace would spend the quieter one's
 // allowance, which is one tenant degrading another's service through no fault of either.
 //
-// ⛔ AND THE CALLER HALF IS THE CREDENTIAL WHEN THERE IS ONE, NOT THE IP. The
-// address is the right identity for an anonymous booker and the wrong one for an API
-// caller: the platform's dashboard reaches every tenant host from ONE egress IP per
-// region, so keyed on the address, an entire region's authenticated dashboard traffic
-// shared one 20-per-minute settings budget — and the busiest workspace in the region
-// would have spent it on everyone else, which is the exact failure the workspace prefix
-// was added to prevent, reappearing one dimension over.
+// ⛔ A credential in the request is not an identity until RequireAuth has checked it. A
+// request that has not passed RequireAuth counts against the resolved client IP, also when
+// it carries an API key, a bearer value or a session cookie: nothing has checked those yet.
 //
-// A SHA-256 prefix of the credential VALUE, because the limiter runs before RequireAuth
-// and must not do a database read to decide whether to reject: hashing what the request
-// already carries needs no lookup, and it keeps the raw bearer out of a map key that
-// outlives the request. The prefix is 16 hex characters — 64 bits, far past collision
-// for a per-process window map, and short enough that the key stays readable in a dump.
-//
-// ⚠️ It keys on the credential the caller PRESENTED, not on the user it resolves to. An
-// invalid key therefore gets its own bucket rather than falling in with the anonymous
-// ones, which is the safe direction (a rotated-key retry storm cannot spend a booker's
-// allowance) and the cheap one. Two live keys for one user are two budgets: they are two
-// callers, which is what the platform mints them as.
+// Authenticated routes keep independent dashboard budgets without trusting those raw
+// values: RequireAuth runs first and attaches the canonical workspace and user IDs read
+// from the database. All of a user's API keys and hosts count against one bucket.
 //
 // ⚠️ The IP half — still used for anonymous requests — has to be the RESOLVED client IP,
 // not the peer, or the workspace prefix makes things WORSE: behind a shared proxy every
@@ -321,60 +328,24 @@ func RateLimit(limit int, period time.Duration) func(http.HandlerFunc) http.Hand
 // client's own address; without it configured, remoteIP is the peer and that half
 // degrades to exactly the behaviour that existed before.
 //
-// The workspace comes from the Host rather than from a resolved *Workspace, for the same
-// no-database-read reason. An unrecognised host keys on the host string itself, which is
-// the safe direction: an attacker rotating Host values gets a bucket per value and no
-// tenant's allowance.
+// For an anonymous request the workspace comes from Host rather than a resolved
+// *Workspace so rejection does not cost a database read. maxRateLimitWindows bounds what
+// unrecognised hosts can add.
 func rateLimitKey(r *http.Request) string {
 	if !multiTenantLimits {
 		// Single-tenant is byte-for-byte what it always was: one instance, one
 		// operator, and no fleet of origins sharing an egress address.
-		return remoteIP(r)
+		return clientBucket(r)
+	}
+	if workspaceID, userID, ok := handler.AuthenticatedPrincipal(r.Context()); ok {
+		return "ws:" + workspaceID + "|u:" + userID
 	}
 	host := strings.ToLower(r.Host)
 	if i := strings.LastIndexByte(host, ':'); i >= 0 && !strings.Contains(host[i+1:], ".") {
 		host = host[:i]
 	}
-	if cred := requestCredential(r); cred != "" {
-		return host + "|c:" + hashCredential(cred)
-	}
-	// The two halves are namespaced so a hash can never collide with an address, and
-	// so a key read out of a heap dump says which kind of caller it counts.
-	return host + "|ip:" + remoteIP(r)
+	return host + "|ip:" + clientBucket(r)
 }
-
-// requestCredential returns the credential value a request carries, or "" when it
-// carries none.
-//
-// The three RequireAuth accepts, in its own order: an X-API-Key header, an
-// `Authorization: Bearer` value, and the session cookie. Order matters only for a
-// request carrying two, and matching RequireAuth's precedence means the limiter and the
-// authenticator agree on who the caller is.
-func requestCredential(r *http.Request) string {
-	if k := strings.TrimSpace(r.Header.Get("X-API-Key")); k != "" {
-		return k
-	}
-	if a := strings.TrimSpace(r.Header.Get("Authorization")); len(a) > 7 && strings.EqualFold(a[:7], "bearer ") {
-		if v := strings.TrimSpace(a[7:]); v != "" {
-			return v
-		}
-	}
-	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		return c.Value
-	}
-	return ""
-}
-
-// hashCredential is the 64-bit prefix of the credential's SHA-256, hex encoded.
-func hashCredential(cred string) string {
-	sum := sha256.Sum256([]byte(cred))
-	return hex.EncodeToString(sum[:8])
-}
-
-// sessionCookieName duplicates internal/handler's constant rather than importing it:
-// internal/server already imports internal/handler, and the reverse edge does not exist.
-// SameOriginCheck above spells the same literal for the same reason.
-const sessionCookieName = "calnode_session"
 
 // multiTenantLimits mirrors config.MultiTenant. It is a package variable rather than
 // a parameter because RateLimit is called ~15 times at registration and every caller
@@ -391,10 +362,11 @@ type rlWindow struct {
 }
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	windows map[string]*rlWindow
-	limit   int
-	period  time.Duration
+	mu         sync.Mutex
+	windows    map[string]*rlWindow
+	limit      int
+	period     time.Duration
+	maxWindows int
 }
 
 func (rl *rateLimiter) allow(key string) bool {
@@ -403,6 +375,12 @@ func (rl *rateLimiter) allow(key string) bool {
 	now := time.Now()
 	w, ok := rl.windows[key]
 	if !ok || now.After(w.expiresAt) {
+		if !ok && rl.maxWindows > 0 && len(rl.windows) >= rl.maxWindows {
+			for other := range rl.windows { // any one: the map's order is random
+				delete(rl.windows, other)
+				break
+			}
+		}
 		rl.windows[key] = &rlWindow{count: 1, expiresAt: now.Add(rl.period)}
 		return true
 	}
@@ -460,6 +438,30 @@ func FrameAncestors(origins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// clientBucket is the client half of a rate-limit key: remoteIP, with an IPv6 address
+// widened to its /64. One host is routinely given a whole /64 and picks new addresses in
+// it, so a single address says little about who is asking. Hosts that share a /64 share a
+// budget, as clients behind one IPv4 address do.
+func clientBucket(r *http.Request) string {
+	return addressBucket(remoteIP(r))
+}
+
+// addressBucket maps one client address onto its bucket. An IPv4-mapped IPv6 address is
+// the IPv4 address it maps. A value that is not an IP (peerIP returns RemoteAddr unchanged
+// when it cannot split it) is its own bucket.
+func addressBucket(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	p, _ := a.Prefix(64) // fails only for more bits than an address has
+	return p.String()
 }
 
 // remoteIP returns the IP a per-IP limit keys on.
