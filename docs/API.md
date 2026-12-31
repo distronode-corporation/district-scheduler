@@ -297,10 +297,11 @@ An error is JSON with one sentence or code: `{"error": "..."}`. Some platform AP
 | 429 | too many requests |
 | 502, 503 | the payment could not start, or a calendar or the payment provider is unavailable: try again later |
 
-**Rate limits**, per minute: 60 for slots, 20 for bookings. A bucket is one client IP; in
-multi-tenant mode it is one API key, or one client IP without a key, per workspace host. Over the
-limit the answer is 429 with `Retry-After: 60`. One email address can also make at most 10
-bookings an hour; that 429 has no `Retry-After`.
+**Rate limits**, per minute: 60 for slots, 20 for bookings. A bucket is one client IP, an IPv6
+client counting per /64; in multi-tenant mode it is one client IP per workspace host. An API key
+does not change that on these two endpoints. A limited endpoint that needs a sign-in counts per
+user in multi-tenant mode. Over the limit the answer is 429 with `Retry-After: 60`. One email
+address can also make at most 10 bookings an hour; that 429 has no `Retry-After`.
 
 **From a browser**, the public endpoints allow any origin unless a list is set:
 `EMBED_ALLOWED_ORIGINS`, or in multi-tenant mode the workspace's `embed_allowed_origins`. The other
