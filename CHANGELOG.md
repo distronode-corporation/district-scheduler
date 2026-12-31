@@ -43,6 +43,9 @@ links, payments and addresses are checked for what they belong to.
   no longer holds the delete.
 - **A booking whose checkout expired, or whose bank debit failed, no longer has the
   `payment_status` `pending`.** It is cancelled, with the reason "payment not completed".
+- **After the checkout, the page says "Payment received" when the payment is there.** Until then it
+  says that it waits, looks again for about a minute, and says so when the time is no longer held.
+  The page address with `paid=1` alone shows the calendar.
 - **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
   with every paid booking since payments exist, so bookings that wait for a payment during the
   upgrade are confirmed as before.

@@ -316,3 +316,67 @@ func TestPaidBooking_paymentThatTakesLonger(t *testing.T) {
 		}
 	}
 }
+
+// TestBookPage_afterCheckout: Stripe sends the booker back before it reports the payment. The
+// page says that the booking is paid only when it is, and on a phone it opens on that answer.
+func TestBookPage_afterCheckout(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	seedFullAvailability(t, h, apiKey)
+	srv := httptest.NewServer(&fakeCheckout{})
+	defer srv.Close()
+	sc, err := stripe.New("sk_test_paid", "pk_test_paid", testWebhookSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.SetAPIBase(srv.URL)
+	h.SetStripe(sc)
+	slug, other := "return-"+uid.New()[:8], "other-"+uid.New()[:8]
+	for _, s := range []string{slug, other} {
+		createEventType(t, h, apiKey, `{"slug":"`+s+`","name":"Strategy call","duration_minutes":30}`)
+	}
+	if code, out := patchET(t, h, apiKey, slug, `{"price_cents":2500,"currency":"cad"}`); code != http.StatusOK {
+		t.Fatalf("set price: %d %v", code, out)
+	}
+	page := func(slug, query, want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/book/"+slug+query, nil)
+		req.SetPathValue("slug", slug)
+		rec := httptest.NewRecorder()
+		h.BookPage(rec, req)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, `const CHECKOUT = "`+want+`";`) {
+			t.Errorf("%s%s: %d, header %q; want the state %q in the page", slug, query, rec.Code, rec.Header().Get("X-Checkout-State"), want)
+		}
+		if got := rec.Header().Get("X-Checkout-State"); got != want {
+			t.Errorf("%s%s: X-Checkout-State = %q; want %q", slug, query, got, want)
+		}
+		if query != "" && rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s%s: a page about one payment may be stored", slug, query)
+		}
+	}
+
+	for i, end := range []struct{ event, paid, want string }{
+		{"checkout.session.completed", "paid", "paid"},
+		{"checkout.session.completed", "unpaid", "pending"},
+		{"checkout.session.async_payment_failed", "unpaid", "released"},
+	} {
+		code, out := postPaidBooking(t, h, slug, fmt.Sprintf("2026-06-15T1%d:00:00Z", i), fmt.Sprintf("back%d@example.com", i), "")
+		if code != http.StatusOK {
+			t.Fatalf("book: %d %v", code, out)
+		}
+		id := out["booking_id"].(string)
+		var session string
+		if err := database.QueryRow(`SELECT stripe_session_id FROM bookings WHERE id = ?`, id).Scan(&session); err != nil {
+			t.Fatal(err)
+		}
+		query := "?paid=1&session_id=" + session
+		page(slug, query, "pending")
+		page(other, query, "") // the checkout of another event type
+		if code := signedStripeEvent(t, h, checkoutEvent(end.event, session, id, end.paid), false); code != http.StatusOK {
+			t.Fatalf("%s: %d", end.event, code)
+		}
+		page(slug, query, end.want)
+	}
+	page(slug, "?paid=1&session_id=cs_unknown", "")
+	page(slug, "", "")
+}

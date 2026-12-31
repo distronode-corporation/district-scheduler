@@ -106,3 +106,12 @@ test('fmt leaves a string with no verbs untouched', () => {
   assert.equal(B.fmt('No available times.', ['unused']), 'No available times.');
   assert.equal(B.fmt('Inga lediga tider.'), 'Inga lediga tider.');
 });
+
+test('checkoutText says paid only for a paid booking', () => {
+  assert.deepEqual(B.checkoutText('paid', true), ['payment_received', 'payment_confirmed_sub']);
+  assert.deepEqual(B.checkoutText('paid', false), ['payment_received', 'booking_confirmed']);
+  for (const emailed of [true, false]) {
+    assert.deepEqual(B.checkoutText('pending', emailed), ['payment_pending', 'payment_pending_sub']);
+    assert.deepEqual(B.checkoutText('released', emailed), ['payment_released', 'payment_released_sub']);
+  }
+});

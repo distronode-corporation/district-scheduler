@@ -261,7 +261,7 @@ body {
       <div class="confirm-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
-      <div class="confirm-view">
+      <div class="confirm-view" aria-live="polite">
         <h3>{{call .T "booking_confirmed"}}</h3>
         <p class="when" id="confirm-time"></p>
         <p class="sub">{{call .T "confirmation_email_sent"}}</p>
@@ -286,6 +286,7 @@ body {
   const MAX_DAYS = {{.MaxFutureDays}};
   const PRICE_CENTS = {{.PriceCents}};
   const CURRENCY = "{{.Currency}}";
+  const CHECKOUT = "{{.CheckoutState}}"; // back from Stripe: 'paid', 'pending', 'released'
   const EVENT_NAME = {{.Name}};
   // "" when the event type has several hosts (a group label can't be the subject of
   // "%s has no available times"), and "" when it sets no minimum notice.
@@ -380,30 +381,51 @@ body {
     );
   }
 
-  // Returning from Stripe Checkout (success_url): the payment was captured and the booking
-  // is confirmed by webhook. Show a payment-received confirmation instead of the picker.
+  // Returning from Stripe Checkout (success_url). The booking is confirmed by Stripe's webhook,
+  // a moment after the booker is back, or days later for a bank debit. The page says what is
+  // so now, and asks again for about a minute.
   (function () {
-    var params = new URLSearchParams(window.location.search);
-    if (params.get('paid') !== '1') return;
-    var _ch3 = document.querySelector('#confirm-view h3');
-    var _csub = document.querySelector('#confirm-view .sub');
-    if (_ch3) _ch3.textContent = t('payment_received');
-    if (_csub) _csub.textContent = t(params.get('email') === '0' ? 'booking_confirmed' : 'payment_confirmed_sub');
-    showView('confirm-view');
-    // Fire the conversion event for paid bookings too (the form-submit path redirected to
-    // Stripe before it could). transaction_id lets GA4/GTM dedupe on refresh.
-    if (window.__CALNODE_DL && typeof calnodePush === 'function') {
-      calnodePush('calnode_booking_confirmed', {
-        event_type_slug: SLUG,
-        event_type_name: EVENT_NAME,
-        status: 'confirmed',
-        is_paid: true,
-        value: PRICE_CENTS / 100,
-        currency: (CURRENCY || 'usd').toUpperCase(),
-        transaction_id: params.get('session_id') || '',
-      });
+    if (!CHECKOUT) return;
+    const params = new URLSearchParams(window.location.search);
+    function show(state) {
+      const [title, sub] = BookingLogic.checkoutText(state, params.get('email') !== '0');
+      document.querySelector('#confirm-view h3').textContent = t(title);
+      document.querySelector('#confirm-view .sub').textContent = t(sub);
+      document.querySelector('#confirm-view .confirm-icon').classList.toggle('hidden', state !== 'paid');
+      if (state === 'paid') converted();
     }
-    if (typeof ga4Convert === 'function') ga4Convert(true, PRICE_CENTS / 100, CURRENCY, params.get('session_id'));
+    // The conversion event for paid bookings (the form-submit path redirected to Stripe
+    // before it could). transaction_id lets GA4/GTM dedupe on refresh.
+    function converted() {
+      if (window.__CALNODE_DL && typeof calnodePush === 'function') {
+        calnodePush('calnode_booking_confirmed', {
+          event_type_slug: SLUG,
+          event_type_name: EVENT_NAME,
+          status: 'confirmed',
+          is_paid: true,
+          value: PRICE_CENTS / 100,
+          currency: (CURRENCY || 'usd').toUpperCase(),
+          transaction_id: params.get('session_id'),
+        });
+      }
+      if (typeof ga4Convert === 'function') ga4Convert(true, PRICE_CENTS / 100, CURRENCY, params.get('session_id'));
+    }
+    const waits = [2, 2, 3, 5, 10, 20, 30]; // seconds
+    function askAgain(state) {
+      if (state !== 'pending' || !waits.length) return;
+      setTimeout(async () => {
+        let now = state;
+        try {
+          const res = await fetch(window.location.href, { method: 'HEAD', cache: 'no-store' });
+          now = res.headers.get('X-Checkout-State') || state;
+        } catch (e) { /* offline for a moment: the next one asks again */ }
+        if (now !== state) show(now);
+        askAgain(now);
+      }, waits.shift() * 1000);
+    }
+    show(CHECKOUT);
+    showView('confirm-view');
+    askAgain(CHECKOUT);
   })();
 
   // ── Mobile step-flow ────────────────────────────────────────────────────────
