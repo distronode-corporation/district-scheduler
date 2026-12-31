@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -174,6 +177,42 @@ func TestRSVP_rejectsWhatIsNotTheBookersAnswer(t *testing.T) {
 	})
 	if got := f.rsvpStatus(t, id); got != "needs-action" {
 		t.Errorf("rsvp_status = %q after only invalid answers; want needs-action", got)
+	}
+}
+
+// A message that is too large is left alone, and one that could not be fetched is asked for again.
+func TestRSVP_messageThatCannotBeRead(t *testing.T) {
+	f := newRSVPFixture(t)
+	if rec := f.createEventType(t, "intro", booking.InviteByCalnode); rec.Code != http.StatusCreated {
+		t.Fatalf("create event type: %d %s", rec.Code, rec.Body.String())
+	}
+	id, msg := f.book(t, "intro")
+	to := organizerLine.FindStringSubmatch(icsOf(msg))[1]
+	var logs bytes.Buffer
+	f.h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	prev := fetchReceived
+	t.Cleanup(func() { fetchReceived = prev })
+	for _, c := range []struct {
+		err    error
+		status int // Resend tries again after a 5xx
+		level  string
+	}{
+		{fmt.Errorf("download: %w", mailer.ErrReceivedTooLarge), http.StatusOK, "WARN"},
+		{errors.New("no route"), http.StatusBadGateway, "ERROR"},
+	} {
+		logs.Reset()
+		fetchReceived = func(context.Context, string, string) (mailer.ReceivedEmail, error) {
+			return mailer.ReceivedEmail{}, c.err
+		}
+		if rec := f.postInbound(t, to, rsvpSecret); rec.Code != c.status {
+			t.Errorf("%v: %d %s; want %d", c.err, rec.Code, rec.Body.String(), c.status)
+		}
+		if line := logs.String(); !strings.Contains(line, "level="+c.level) || !strings.Contains(line, id) {
+			t.Errorf("%v: log %q; want %s with the booking", c.err, line, c.level)
+		}
+	}
+	if got := f.rsvpStatus(t, id); got == "accepted" {
+		t.Error("an unread message recorded an answer")
 	}
 }
 
