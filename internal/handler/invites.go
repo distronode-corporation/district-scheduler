@@ -101,7 +101,7 @@ func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID str
 		return "", "", "", false, err
 	}
 
-	inviteURL = h.baseURL + "/admin/invite/" + token
+	inviteURL = h.workspaceURL() + "/admin/invite/" + token
 	if m, enabled := h.sender(); enabled {
 		mailErr := m.Send(ctx, mailer.Message{
 			To:      []string{email},

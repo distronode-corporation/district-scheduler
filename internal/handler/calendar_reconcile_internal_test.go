@@ -227,7 +227,7 @@ func TestReconcileCancellations_warningRedactsEventURL(t *testing.T) {
 func TestReconcileCreations_unpaidHold(t *testing.T) {
 	f := newHostMailFixture(t)
 	old := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339Nano)
-	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending', created_at = ?, updated_at = ? WHERE id = 'b-1'`, old, old)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending', stripe_session_id = 'cs_1', created_at = ?, updated_at = ? WHERE id = 'b-1'`, old, old)
 	connectFakeCalendar(t, f)
 	cal := &fakeCalendar{}
 	useCalendar(t, f, cal)
@@ -241,7 +241,7 @@ func TestReconcileCreations_unpaidHold(t *testing.T) {
 	mustExec(t, f.h.db, `UPDATE event_types SET location_type = 'phone' WHERE id = 'et-team'`)
 	stop := &pausingCalendar{fakeCalendar: cal, entered: make(chan struct{}), release: make(chan struct{})}
 	useCalendar(t, f, stop)
-	if err := f.h.confirmPaidBooking(context.Background(), "b-1", "pi_1", 5000, "usd"); err != nil {
+	if err := f.h.confirmPaidBooking(context.Background(), "b-1", "cs_1", "pi_1", 5000, "usd"); err != nil {
 		t.Fatal(err)
 	}
 	<-stop.entered

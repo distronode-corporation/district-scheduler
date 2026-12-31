@@ -416,7 +416,7 @@ func TestInvite_failedEmailLogsTheKind(t *testing.T) {
 			if strings.Count(line, "\n") != 1 || !strings.Contains(line, "refused") || !strings.Contains(line, got.ID) {
 				t.Errorf("want one line with the kind and the invite: %s", line)
 			}
-			for _, no := range []string{"example.com", "forged", "RCPT", "550", "mailbox"} {
+			for _, no := range []string{"example.com", "forged", "RCPT", ": 550 ", "no such", "mailbox"} {
 				if strings.Contains(line, no) {
 					t.Errorf("the log line holds %q: %s", no, line)
 				}

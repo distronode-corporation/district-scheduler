@@ -172,6 +172,34 @@ func TestPatchEventType_archiveTakesItOffSaleAndRestoreKeepsItOff(t *testing.T) 
 	}
 }
 
+// TestPatchEventType_archivedTogetherWithIsActive: one request may carry both, as a form that
+// sends its whole state does. An archived type is never active, whatever is_active says, in the
+// same request or a later one; a restore takes is_active as it is.
+func TestPatchEventType_archivedTogetherWithIsActive(t *testing.T) {
+	h, apiKey, _ := setupWorkspace(t)
+	slug := "both-" + uid.New()[:8]
+	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Both","duration_minutes":30}`)
+	for _, c := range []struct {
+		body             string
+		archived, active bool
+	}{
+		{`{"archived":true,"is_active":true}`, true, false},
+		{`{"is_active":true}`, true, false},
+		{`{"archived":false,"is_active":true}`, false, true},
+		{`{"archived":true,"is_active":false}`, true, false},
+		{`{"archived":false,"is_active":false}`, false, false},
+		{`{"is_active":true}`, false, true},
+		{`{"is_active":false}`, false, false},
+	} {
+		if code, out := patchET(t, h, apiKey, slug, c.body); code != http.StatusOK {
+			t.Errorf("%s: %d: %v", c.body, code, out)
+		}
+		if got := getET(t, h, apiKey, slug); got["archived"] != c.archived || got["is_active"] != c.active {
+			t.Errorf("%s: archived=%v is_active=%v; want %v, %v", c.body, got["archived"], got["is_active"], c.archived, c.active)
+		}
+	}
+}
+
 func TestPatchEventType_unknownSlugIs404(t *testing.T) {
 	h, apiKey, _ := setupWorkspace(t)
 	if code, out := patchET(t, h, apiKey, "no-such-type", `{"name":"x"}`); code != http.StatusNotFound {

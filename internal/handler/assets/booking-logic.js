@@ -129,6 +129,15 @@
     });
   }
 
+  // checkoutText names the title and the sentence for a booker who comes back from the
+  // checkout, by the state of the booking (checkoutState in book.go). The page may only say
+  // that the booking is confirmed, or that an email is coming, when that is so.
+  function checkoutText(state, emailed) {
+    if (state === 'paid') return ['payment_received', emailed ? 'payment_confirmed_sub' : 'booking_confirmed'];
+    if (state === 'pending') return ['payment_pending', 'payment_pending_sub'];
+    return ['payment_released', 'payment_released_sub'];
+  }
+
   // NOTE: there is deliberately no host-label helper here. Each surface builds its own
   // (hostsLabel in book.go for the server-rendered page, in book.html's script for the
   // post-slot-pick rewrite, and in embed.js), because the label needs the resolved locale's
@@ -144,6 +153,7 @@
     groupSlotsByDay: groupSlotsByDay,
     mergeDaySlots: mergeDaySlots,
     fmt: fmt,
+    checkoutText: checkoutText,
     formatTime: formatTime,
     formatDay: formatDay,
     dowIndex: dowIndex,

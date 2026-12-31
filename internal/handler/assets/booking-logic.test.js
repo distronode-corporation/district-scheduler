@@ -1,6 +1,9 @@
 // Run: node --test internal/handler/assets/booking-logic.test.js
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const B = require('./booking-logic.js');
 
 test('dateKeyFromISO uses the SELECTED tz, not the host/browser tz', () => {
@@ -105,4 +108,153 @@ test('fmt leaves no format verb on screen when an argument is missing', () => {
 test('fmt leaves a string with no verbs untouched', () => {
   assert.equal(B.fmt('No available times.', ['unused']), 'No available times.');
   assert.equal(B.fmt('Inga lediga tider.'), 'Inga lediga tider.');
+});
+
+test('checkoutText says paid only for a paid booking', () => {
+  assert.deepEqual(B.checkoutText('paid', true), ['payment_received', 'payment_confirmed_sub']);
+  assert.deepEqual(B.checkoutText('paid', false), ['payment_received', 'booking_confirmed']);
+  for (const emailed of [true, false]) {
+    assert.deepEqual(B.checkoutText('pending', emailed), ['payment_pending', 'payment_pending_sub']);
+    assert.deepEqual(B.checkoutText('released', emailed), ['payment_released', 'payment_released_sub']);
+  }
+});
+
+// The booking page's own script, on just enough of a page to run it: what a booker sees after the
+// checkout depends on the order in which the answers arrive. state is what the server said when
+// the page was loaded, booked is its answer to the booking form.
+function bookingPage(state, booked) {
+  const html = fs.readFileSync(path.join(__dirname, '../templates/book.html'), 'utf8');
+  const start = html.indexOf("(function () {\n  'use strict';\n\n  const SLUG");
+  assert.ok(start > 0, 'the script of book.html was not found');
+  const script = html.slice(start, html.indexOf('</script>', start))
+    .replace('"{{.CheckoutState}}"', JSON.stringify(state))
+    .replace('"{{.Locale}}"', '"en"')
+    .replace(/"?\{\{\.(\w+)\}\}"?/g, (_, name) => (/^(MaxFutureDays|PriceCents)$/.test(name) ? '0' : '""'));
+
+  const elements = {};
+  function element(name) {
+    if (elements[name]) return elements[name];
+    const classes = new Set();
+    const listeners = {};
+    return (elements[name] = {
+      textContent: '', innerHTML: '', value: '', style: {}, dataset: {}, options: [],
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        contains: c => classes.has(c),
+        toggle: (c, on) => (on ? classes.add(c) : classes.delete(c))
+      },
+      addEventListener: (type, fn) => { listeners[type] = fn; },
+      send: (type, event) => listeners[type](event),
+      appendChild() {}
+    });
+  }
+  const page = { title: element('#confirm-view h3'), sub: element('#confirm-view .sub'),
+    icon: element('#confirm-view .confirm-icon'), confirmation: element('confirm-view'), time: element('confirm-time'),
+    error: element('form-error'), timers: [], polls: [], conversions: [] };
+  const slot = { start: '2099-06-15T10:00:00Z', end: '2099-06-15T10:30:00Z' };
+  vm.runInNewContext(script, {
+    BookingLogic: B,
+    URLSearchParams,
+    window: { location: { search: '', href: 'https://example.com/acme/call' }, addEventListener() {}, innerWidth: 1000 },
+    document: {
+      getElementById: element,
+      querySelector: selector => (selector.startsWith('#confirm-view') ? element(selector) : null),
+      querySelectorAll: () => [],
+      createElement: () => element('new')
+    },
+    setTimeout: fn => page.timers.push(fn),
+    ga4Convert: paid => page.conversions.push(paid),
+    fetch: async (url, options = {}) => {
+      if (options.method === 'HEAD') return new Promise(resolve => page.polls.push(resolve));
+      if (options.method === 'POST') return booked;
+      return { ok: true, json: async () => ({ slots: [slot] }) };
+    }
+  });
+
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const click = (id, found, dataset) =>
+    element(id).send('click', { target: { closest: selector => (selector === found ? { dataset } : null) } });
+  return Object.assign(page, {
+    settle,
+    // The next question to the server whether the payment is there, and its answer.
+    async ask() { page.timers.shift()(); await settle(); },
+    async answer(now) { page.polls.shift()({ headers: { get: () => now } }); await settle(); },
+    async pickDay(d = '15') { await settle(); click('cal', '.cd', { ds: `2099-06-${d}`, y: '2099', m: '5', d }); await settle(); },
+    pickTime() { click('slots-list', '.slot-btn', { i: '0' }); },
+    async book() {
+      page.pickTime();
+      element('booking-form').send('submit', { preventDefault() {},
+        target: { name: { value: 'Ada' }, email: { value: 'ada@example.com' }, elements: {} } });
+      await settle();
+    }
+  });
+}
+
+test('book.html: a booker back from the checkout sees the payment when it is there', async () => {
+  const page = bookingPage('pending');
+  assert.equal(page.title.textContent, 'payment_pending');
+  await page.ask();
+  await page.answer('pending');
+  assert.equal(page.title.textContent, 'payment_pending');
+  await page.ask();
+  await page.answer('paid');
+  assert.equal(page.title.textContent, 'payment_received');
+  assert.equal(page.icon.classList.contains('hidden'), false);
+  assert.deepEqual(page.conversions, [true]);
+  assert.equal(page.timers.length, 0);
+});
+
+test('book.html: the next booking on that page has its own confirmation', async () => {
+  for (const late of ['paid', 'released']) {
+    const page = bookingPage('pending', { ok: true, status: 201, json: async () => ({ id: 'b2' }) });
+    await page.ask(); // on its way when the booker goes on
+    await page.pickDay();
+    await page.book();
+    const confirmed = () => {
+      assert.equal(page.error.textContent, '');
+      assert.equal(page.confirmation.classList.contains('hidden'), false);
+      assert.equal(page.title.textContent, 'booking_confirmed');
+      assert.equal(page.sub.textContent, 'confirmation_email_sent');
+      assert.equal(page.icon.classList.contains('hidden'), false);
+      assert.deepEqual(page.conversions, [false]); // one booking, a free one
+    };
+    confirmed();
+    await page.answer(late);
+    confirmed();
+    assert.equal(page.timers.length, 0);
+  }
+});
+
+test('book.html: the page asks no more about a checkout once another day is picked', async () => {
+  const page = bookingPage('pending');
+  await page.pickDay();
+  await page.ask();
+  assert.equal(page.polls.length, 0);
+  assert.equal(page.timers.length, 0);
+});
+
+test('book.html: the confirmation is about the time that was booked, whatever is picked meanwhile', async () => {
+  for (const another of [page => page.pickDay('16'), async page => { await page.pickDay('16'); page.pickTime(); }]) {
+    let answer;
+    const page = bookingPage('', new Promise(resolve => { answer = resolve; }));
+    await page.pickDay('15');
+    await page.book();
+    await another(page);
+    answer({ ok: true, status: 201, json: async () => ({ id: 'b1' }) });
+    await page.settle();
+    assert.equal(page.error.textContent, '');
+    assert.equal(page.confirmation.classList.contains('hidden'), false);
+    assert.match(page.time.textContent, /\b15\b/);
+    assert.doesNotMatch(page.time.textContent, /\b16\b/);
+  }
+});
+
+test('book.html: a held time whose payment page is lost is not called confirmed', async () => {
+  const page = bookingPage('', { ok: true, status: 200, json: async () => { throw new Error('cut off'); } });
+  await page.pickDay();
+  await page.book();
+  assert.equal(page.error.textContent, 'network_error');
+  assert.equal(page.confirmation.classList.contains('hidden'), true);
+  assert.deepEqual(page.conversions, []);
 });

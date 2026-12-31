@@ -314,6 +314,18 @@ func (h *Handler) publicURL() string {
 	return h.baseURL
 }
 
+// workspaceURL is the origin of a link to a page of this workspace that is not a booking page: a
+// video room, or a sign-in, password or invitation link. Single-tenant it is BASE_URL, where the
+// admin console lives. Multi-tenant it is the workspace's own public host: those routes are
+// HostWorkspace-scoped, so on the identity host they find no workspace (404), and row-level
+// security hides the token from it.
+func (h *Handler) workspaceURL() string {
+	if h.multiTenant && h.ws != nil && h.ws.PublicHost != "" {
+		return "https://" + h.ws.PublicHost
+	}
+	return h.baseURL
+}
+
 // SetSTTBaseURL sets the speech-to-text endpoint host used by the notetaker. Empty keeps
 // the provider default.
 func (h *Handler) SetSTTBaseURL(url string) {

@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Segment is one diarized utterance — a speaker label (0,1,…; Deepgram diarization doesn't know
@@ -94,12 +96,15 @@ func (d *Deepgram) TranscribeURL(ctx context.Context, audioURL string) (*Result,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		var b bytes.Buffer
-		_, _ = b.ReadFrom(resp.Body)
-		return nil, fmt.Errorf("stt: deepgram status %d: %s", resp.StatusCode, strings.TrimSpace(b.String()))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
+		return nil, fmt.Errorf("stt: deepgram status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return parseDeepgram(resp.Body)
 }
+
+// maxTranscript bounds a transcript. Deepgram describes every word on its own, about 350 bytes
+// with the second copy in its utterance, so a meeting of eight hours takes 25 MB.
+const maxTranscript = 64 << 20
 
 // parseDeepgram is split out so it's unit-testable against a captured payload.
 func parseDeepgram(r io.Reader) (*Result, error) {
@@ -118,7 +123,7 @@ func parseDeepgram(r io.Reader) (*Result, error) {
 			} `json:"utterances"`
 		} `json:"results"`
 	}
-	if err := json.NewDecoder(r).Decode(&dg); err != nil {
+	if err := netutil.DecodeReply(r, maxTranscript, &dg); err != nil {
 		return nil, fmt.Errorf("stt: decode deepgram response: %w", err)
 	}
 	out := &Result{}

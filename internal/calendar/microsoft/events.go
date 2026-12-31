@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // graphTZ is the UTC wall-clock format Graph expects for event start/end.
@@ -123,7 +124,7 @@ func (c *Client) CreateEvent(ctx context.Context, userID string, p calendar.Crea
 	}
 
 	var evResp graphEventResp
-	if err := json.NewDecoder(resp.Body).Decode(&evResp); err != nil {
+	if err := netutil.DecodeReply(resp.Body, netutil.MaxReply, &evResp); err != nil {
 		return "", "", "", fmt.Errorf("microsoft: create event decode: %w", err)
 	}
 	join := ""

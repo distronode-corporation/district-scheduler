@@ -126,7 +126,7 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 	// Simulate the pending-payment hold a real paid booking is created with (see
 	// CreateBooking's et.PriceCents > 0 branch) — confirmPaidBooking's conditional UPDATE
 	// requires payment_status = 'pending' to proceed.
-	if _, err := database.Exec(`UPDATE bookings SET payment_status = 'pending' WHERE id = ?`, b.ID); err != nil {
+	if _, err := database.Exec(`UPDATE bookings SET payment_status = 'pending', stripe_session_id = 'cs_1' WHERE id = ?`, b.ID); err != nil {
 		t.Fatalf("set pending: %v", err)
 	}
 
@@ -140,7 +140,7 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 		t.Fatalf("stored locale = %q, want \"es\" (test setup problem, not the fix under test)", storedLocale)
 	}
 
-	h.confirmPaidBooking(context.Background(), b.ID, "pi_test_123", 5000, "usd")
+	h.confirmPaidBooking(context.Background(), b.ID, "cs_1", "pi_test_123", 5000, "usd")
 
 	// dispatchBookingConfirmation fires in a goroutine and sends both a host notification
 	// (always English by design — hosts are the operator, out of i18n scope) and the

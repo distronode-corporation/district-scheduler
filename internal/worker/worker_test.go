@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/dbtest"
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/webhook"
 	"github.com/calnode/calnode/internal/worker"
 )
@@ -49,6 +51,36 @@ func newWorker(t *testing.T, database *db.DB, svc *webhook.Service) *worker.Work
 	// Tests use a local httptest.Server, so bypass the production SSRF guard.
 	return worker.New(database, svc, slog.Default(),
 		worker.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}))
+}
+
+// TestWorker_deliversWhenTheFirstAddressIsDead: a receiver's name can have an address that this
+// host cannot reach, an IPv6 one for example. The next one is tried in the same attempt.
+func TestWorker_deliversWhenTheFirstAddressIsDead(t *testing.T) {
+	database, svc := setup(t)
+	ctx := context.Background()
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	if _, _, err := svc.Create(ctx, "host-01", "http://hooks.example:"+port, []string{"booking.created"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Enqueue(ctx, "booking.created", webhook.BookingPayload{HostID: "host-01", Status: "confirmed"})
+
+	resolve := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("127.0.0.3")}, {IP: net.ParseIP("127.0.0.1")}}, nil
+	}
+	worker.New(database, svc, slog.Default(), worker.WithHTTPClient(&http.Client{
+		Timeout: 10 * time.Second, Transport: netutil.GuardedTransport(resolve, slog.Default(), "blocked"),
+	})).Poll(ctx)
+
+	var status string
+	if err := database.QueryRow(`SELECT status FROM webhook_deliveries`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 || status != "success" {
+		t.Errorf("%d requests arrived, delivery %q; want 1 and success", hits, status)
+	}
 }
 
 // ---------------------------------------------------------------------------

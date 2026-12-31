@@ -81,7 +81,7 @@ type CheckoutSession struct {
 	ID            string            `json:"id"`
 	URL           string            `json:"url"`            // hosted Checkout page to redirect the booker to
 	PaymentStatus string            `json:"payment_status"` // "paid" | "unpaid" | "no_payment_required"
-	PaymentIntent string            `json:"payment_intent"` // set once paid (used for refunds)
+	PaymentIntent string            `json:"payment_intent"` // set once the booker has finished the checkout
 	AmountTotal   int64             `json:"amount_total"`   // charged amount in minor units
 	Currency      string            `json:"currency"`       // charged currency (lowercase)
 	Metadata      map[string]string `json:"metadata"`

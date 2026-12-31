@@ -550,6 +550,7 @@ func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*book
 // booking.ErrDoubleBooked, booking.ErrBookingLimitReached, errNoHostAvailable) for callers to
 // map to their own protocol.
 func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt time.Time, organizer booking.Attendee, rawAnswers []booking.Answer) (*booking.Booking, error) {
+	startAt = startAt.Truncate(time.Second) // checked as it is saved (booking.Service.Create)
 	// Both callers take the address from something they do not control — an LLM's
 	// extraction from booker chat, or an MCP client's tool arguments — so it is checked
 	// here, once, rather than in each of them. (The REST handler does not come through
@@ -849,6 +850,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "start_at must be RFC3339 (e.g. 2026-06-15T09:00:00Z)")
 		return
 	}
+	startAt = startAt.Truncate(time.Second) // checked as it is saved (booking.Service.Create)
 
 	et, err := h.loadBookableEventType(r.Context(), req.EventTypeSlug)
 	if err != nil {
@@ -1168,8 +1170,8 @@ func (h *Handler) mintMeetingLink(b *booking.Booking, in bookingConfirmationInpu
 			// the host's (controls-enabled) goes on the host calendar events + host emails; the
 			// attendee's plain link goes in the attendee email + manage page + location_value.
 			exp := b.EndAt.Add(2 * time.Hour)
-			attendeeURL := lk.BookingJoinURL(h.baseURL, room, "", exp)
-			meetURL = lk.BookingJoinURL(h.baseURL, room, "host", exp) // host calendar events
+			attendeeURL := lk.BookingJoinURL(h.workspaceURL(), room, "", exp)
+			meetURL = lk.BookingJoinURL(h.workspaceURL(), room, "host", exp) // host calendar events
 			livekitHostURL = meetURL
 			b.LocationValue = attendeeURL
 			bData.LocationValue = attendeeURL
@@ -1200,7 +1202,7 @@ func (h *Handler) remintLiveKitLinks(ctx context.Context, b *booking.Booking) {
 		return
 	}
 	exp := b.EndAt.Add(2 * time.Hour)
-	attendeeURL := lk.BookingJoinURL(h.baseURL, room, "", exp)
+	attendeeURL := lk.BookingJoinURL(h.workspaceURL(), room, "", exp)
 	if _, err := h.db.ExecContext(ctx,
 		`UPDATE bookings SET location_value = ? WHERE id = ?`, attendeeURL, b.ID); err != nil {
 		h.logger.Error("livekit: refresh location on reschedule", "error", err, "booking_id", b.ID)

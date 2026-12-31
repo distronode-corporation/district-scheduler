@@ -8,7 +8,8 @@
 //     Short-lived, minted on demand by the room page's token-exchange endpoint.
 //   - room token: a small opaque HMAC token embedded in a booking's join URL. It names the
 //     room and an expiry but carries no LiveKit grant, so the API secret never leaves the
-//     server and the join link can't be replayed past the booking window.
+//     server and the join link can't be replayed past the booking window. Which booking the
+//     room belongs to is the caller's check (handler.verifiedLiveKitRoom).
 package livekit
 
 import (

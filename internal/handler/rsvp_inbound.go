@@ -103,8 +103,8 @@ func validRSVPAddress(v string) bool {
 
 // InboundEmailResend handles POST /v1/email/inbound/resend, Resend's email.received webhook.
 // Public, authenticated by the webhook signature. Answers 200 for anything that is not an
-// RSVP to act on, so Resend does not retry it, and 5xx only when fetching the message
-// failed and a retry could succeed.
+// RSVP to act on or too large to read, so Resend does not retry it, and 5xx only when fetching
+// the message failed and a retry could succeed.
 func (h *Handler) InboundEmailResend(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -159,6 +159,11 @@ func (h *Handler) InboundEmailResend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := fetchReceived(ctx, apiKey, ev.Data.EmailID)
+	if errors.Is(err, mailer.ErrReceivedTooLarge) {
+		h.logger.WarnContext(ctx, "inbound email: message too large, its answer is not recorded", "booking_id", bookingID)
+		ignore("message too large")
+		return
+	}
 	if err != nil {
 		if errors.Is(err, mailer.ErrResendRestrictedKey) {
 			h.logger.ErrorContext(ctx, "inbound email: the Resend API key is sending-only; RSVP tracking needs a full-access key (Settings → Email)",

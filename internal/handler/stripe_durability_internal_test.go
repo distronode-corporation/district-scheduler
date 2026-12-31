@@ -30,6 +30,12 @@ func deliverPaid(t *testing.T, h *Handler) int {
 
 func deliverPaidFor(t *testing.T, h *Handler, bookingID string) int {
 	t.Helper()
+	return deliverCheckout(t, h, "checkout.session.completed", bookingID, "paid")
+}
+
+// deliverCheckout posts a signed event about the checkout cs_1 of a booking.
+func deliverCheckout(t *testing.T, h *Handler, eventType, bookingID, paymentStatus string) int {
+	t.Helper()
 	const whsec = "whsec_durability"
 	if h.getStripe() == nil || !h.getStripe().WebhookConfigured() {
 		sc, err := stripe.New("sk_test_x", "", whsec)
@@ -43,7 +49,7 @@ func deliverPaidFor(t *testing.T, h *Handler, bookingID string) int {
 		sc.SetAPIBase(srv.URL)
 		h.SetStripe(sc)
 	}
-	body := `{"type":"checkout.session.completed","data":{"object":{"id":"cs_1","payment_status":"paid",` +
+	body := `{"type":"` + eventType + `","data":{"object":{"id":"cs_1","payment_status":"` + paymentStatus + `",` +
 		`"payment_intent":"pi_paid","amount_total":2500,"currency":"cad","metadata":{"booking_id":"` + bookingID + `"}}}}`
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(whsec))

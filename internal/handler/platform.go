@@ -684,16 +684,16 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		h.writeUnfinishedRefunds(w, owed, refunds)
 		return
 	}
-	open, retryAt, err := openCheckouts(r.Context(), tx, id)
+	open, err := openCheckouts(r.Context(), tx, id)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "platform: delete workspace: open checkouts", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if open > 0 {
+	if open.open > 0 {
 		h.logger.WarnContext(r.Context(), "platform: workspace delete refused: open checkouts",
-			"workspace_id", id, "checkouts", open, "retry_at", retryAt)
-		h.writeOpenCheckouts(w, open, retryAt)
+			"workspace_id", id, "checkouts", open.open, "payments_under_way", open.underWay, "retry_at", open.over)
+		h.writeOpenCheckouts(w, open)
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `DELETE FROM workspaces WHERE id = ?`, id); err != nil {

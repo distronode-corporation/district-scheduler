@@ -2,13 +2,13 @@ package microsoft
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/calnode/calnode/internal/netutil"
 	"github.com/calnode/calnode/internal/slots"
 )
 
@@ -86,10 +86,14 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 	next := base + "?" + q.Encode()
 
 	var out []slots.Interval
+	var read pageCount
 	for next != "" {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, fmt.Errorf("microsoft: calendarView request: %w", err)
+		}
+		if err := c.validateGraphURL(req.URL); err != nil {
+			return nil, fmt.Errorf("microsoft: refusing calendarView page: %w", err)
 		}
 		req.Header.Set("Prefer", `outlook.timezone="UTC"`)
 
@@ -103,10 +107,13 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: calendarView status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&cv)
+		derr := netutil.DecodeReply(resp.Body, netutil.MaxReply, &cv)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: calendarView decode: %w", derr)
+		}
+		if err := read.add(len(cv.Value)); err != nil {
+			return nil, err
 		}
 		for _, ev := range cv.Value {
 			response := ""
@@ -118,9 +125,9 @@ func (c *Client) calendarView(ctx context.Context, hc *http.Client, base string,
 			}
 			s, err1 := ev.Start.parse()
 			e, err2 := ev.End.parse()
-			if err1 != nil || err2 != nil {
-				c.logger.Warn("microsoft: skipping unparseable busy interval", "start", ev.Start.DateTime, "end", ev.End.DateTime)
-				continue
+			if err1 != nil || err2 != nil || e.Before(s) {
+				// Leaving it out would call the time free.
+				return nil, fmt.Errorf("microsoft: unreadable busy interval %q to %q", ev.Start.DateTime, ev.End.DateTime)
 			}
 			out = append(out, slots.Interval{Start: s.UTC(), End: e.UTC()})
 		}

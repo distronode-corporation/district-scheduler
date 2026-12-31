@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // Resend delivers received email ("inbound") as an email.received webhook, signed the Svix
@@ -87,6 +90,10 @@ func (e ResendInboundEvent) Recipients() []string {
 // pathological message from being read into memory whole.
 const maxRawEmail = 5 << 20
 
+// ErrReceivedTooLarge is returned for a message over maxRawEmail. Its answer may be after an
+// attachment, so the part that fits is no use, and fetching it again would not help.
+var ErrReceivedTooLarge = fmt.Errorf("the message is larger than %d MB", maxRawEmail>>20)
+
 // ReceivedEmail is a message Resend received: its original bytes plus what Resend itself
 // established about the sender. From is the header From address; the authentication
 // results are computed by Resend's receiving server, so the sender cannot forge them.
@@ -106,10 +113,38 @@ func (e ReceivedEmail) SenderAuthenticated() bool {
 	return e.DMARC == "pass" || e.DKIM == "pass"
 }
 
+// newRawDownloadClient is the client for the address Resend gives for a message. That
+// address is on a storage host, so it is checked where the connection is made: only public
+// addresses, over HTTPS, and the same for a redirect.
+func newRawDownloadClient() *http.Client {
+	return &http.Client{
+		Timeout:   resendTimeout,
+		Transport: netutil.SafeTransport(slog.Default(), "resend inbound: download address blocked"),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return requireHTTPS(req.URL)
+		},
+	}
+}
+
+func requireHTTPS(u *url.URL) error {
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("the download address is not an https address")
+	}
+	return nil
+}
+
 // FetchReceived retrieves a received email: one API call for its metadata and the
 // short-lived raw download URL, one GET for the message. Needs a full-access API key;
 // a sending-only key fails with ErrResendRestrictedKey.
 func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, error) {
+	return fetchReceived(ctx, apiKey, emailID, newRawDownloadClient())
+}
+
+// fetchReceived is FetchReceived with the download client given, for the tests.
+func fetchReceived(ctx context.Context, apiKey, emailID string, rawClient *http.Client) (ReceivedEmail, error) {
 	var meta struct {
 		From           string `json:"from"`
 		Authentication *struct {
@@ -136,7 +171,10 @@ func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, 
 	if err != nil {
 		return ReceivedEmail{}, err
 	}
-	resp, err := (&http.Client{Timeout: resendTimeout}).Do(req)
+	if err := requireHTTPS(req.URL); err != nil {
+		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", err)
+	}
+	resp, err := rawClient.Do(req)
 	if err != nil {
 		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", err)
 	}
@@ -144,8 +182,11 @@ func FetchReceived(ctx context.Context, apiKey, emailID string) (ReceivedEmail, 
 	if resp.StatusCode != http.StatusOK {
 		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: status %d", resp.StatusCode)
 	}
-	if got.Raw, err = io.ReadAll(io.LimitReader(resp.Body, maxRawEmail)); err != nil {
+	if got.Raw, err = io.ReadAll(io.LimitReader(resp.Body, maxRawEmail+1)); err != nil {
 		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", err)
+	}
+	if len(got.Raw) > maxRawEmail {
+		return ReceivedEmail{}, fmt.Errorf("resend inbound: download raw email: %w", ErrReceivedTooLarge)
 	}
 	return got, nil
 }

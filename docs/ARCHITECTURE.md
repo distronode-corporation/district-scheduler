@@ -1383,10 +1383,16 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   confirmation side-effects **deferred**. (A separate `payment_status` column avoids a SQLite
   rebuild of the `bookings.status` CHECK.) The booker is redirected to Stripe Checkout.
 - **Webhook confirms.** `POST /v1/stripe/webhook` (public, signature-authenticated) handles
-  `checkout.session.completed` → `confirmPaidBooking` flips `pending→paid` (idempotent via a
-  conditional UPDATE), records the charged amount, and **dispatches side-effects in the
-  background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired`
-  (+ a 45-min worker backstop) releases unpaid holds, freeing the slot.
+  `checkout.session.completed` and `checkout.session.async_payment_succeeded` (a bank debit that
+  is paid later) → `confirmPaidBooking` flips `pending→paid` (idempotent via a
+  conditional UPDATE that also names the booking's own checkout, `stripe_session_id`), records the
+  charged amount, and **dispatches side-effects in the
+  background**. For a released or finished appointment it queues the refund in the same
+  transaction and tries it once before it answers Stripe. `checkout.session.expired` and
+  `checkout.session.async_payment_failed` (+ a 45-min worker backstop) release unpaid holds, freeing
+  the slot. A checkout that completes unpaid saves its payment intent on the `pending` booking. A
+  workspace deletion waits for the checkout outcome for up to 21 days after booking
+  (docs/MULTI_TENANT.md).
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,
   manage-link, and MCP cancels all refund. Only Stripe's `succeeded` makes a booking
   `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the
@@ -1431,7 +1437,9 @@ unaffected.
 **Three token kinds (do not conflate):**
 1. **Room token** — opaque HMAC blob (`{r:room, e:exp, role}`) embedded in the booking's join URL.
    No LiveKit grant, so the API secret never ships to the browser and the link can't be replayed
-   past the booking window. Signed/verified with the per-instance `roomKey`.
+   past the booking window. Signed/verified with the per-instance `roomKey`, which every workspace
+   shares, so `verifiedLiveKitRoom` also looks up the room's booking in the request's workspace.
+   Every route that takes a room token starts there.
 2. **Access token** — the real LiveKit HS256 JWT (video grants) the SDK joins with; minted on
    demand by the token-exchange endpoint. `VerifyAccessToken` re-checks it server-side for the host
    model below.
@@ -1439,10 +1447,10 @@ unaffected.
 
 **Host authority — `authorizeHost`, the key invariant.** Two booking links exist (attendee +
 host). A host action is authorized if the caller is **either**:
-- the **durable host** (`hostRoomOrOwner`) — holds a host *room token*, OR is the signed-in booking
+- the **durable host** — holds a host *room token*, OR is the signed-in booking
   owner (so an owner who opened the attendee link still drives the meeting); **or**
-- the **current reassigned host** — proven by verifying their *access token* (`VerifyAccessToken`)
-  and confirming that identity currently has `metadata="host"` via `ListParticipants`.
+- the **current reassigned host** — proven by verifying their *access token* (`VerifyAccessToken`),
+  which has to be for the same room, and confirming that identity currently has `metadata="host"` via `ListParticipants`.
 
 Clients therefore send **both** `t` (room token) and `at` (access token) on every host call.
 Reassignment only flips a participant's metadata; without the access-token path a temp host would

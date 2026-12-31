@@ -698,7 +698,7 @@ func TestRescheduleSideEffects_unpaidHold(t *testing.T) {
 func TestStripeWebhook_paidAfterAMove(t *testing.T) {
 	f := newHostMailFixture(t)
 	subscribe(t, f)
-	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending' WHERE id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending', stripe_session_id = 'cs_1' WHERE id = 'b-1'`)
 	moved := f.b.StartAt.Add(2 * time.Hour)
 	b, err := f.h.bookingSvc.Reschedule(context.Background(), "b-1", moved, moved.Add(30*time.Minute))
 	if err != nil {

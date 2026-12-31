@@ -71,7 +71,7 @@ func (h *Handler) sendMagicLink(ctx context.Context, userID, email string) {
 		return
 	}
 
-	link := h.baseURL + "/v1/auth/magic-link/verify?token=" + raw
+	link := h.workspaceURL() + "/v1/auth/magic-link/verify?token=" + raw
 	if h.getMailer() != nil {
 		if err := h.getMailer().Send(ctx, magicLinkMessage(email, link)); err != nil {
 			h.logger.ErrorContext(ctx, "magic link: send email", "error", err, "user_id", userID)
@@ -84,7 +84,7 @@ func (h *Handler) sendMagicLink(ctx context.Context, userID, email string) {
 // login page with an error flag.
 func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	fail := func() {
-		http.Redirect(w, r, h.baseURL+"/admin/login?error=link", http.StatusFound)
+		http.Redirect(w, r, h.workspaceURL()+"/admin/login?error=link", http.StatusFound)
 	}
 	raw := r.URL.Query().Get("token")
 	if raw == "" {
@@ -123,7 +123,7 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	http.Redirect(w, r, h.baseURL+"/admin/", http.StatusFound)
+	http.Redirect(w, r, h.workspaceURL()+"/admin/", http.StatusFound)
 }
 
 // magicLinkMessage builds the login-link email (multipart text + minimal HTML).

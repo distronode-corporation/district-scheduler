@@ -505,6 +505,7 @@ func (h *Handler) mcpRescheduleBooking(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, bookingJSON{}, fmt.Errorf("new_slot_start must be RFC3339")
 	}
+	newStart = newStart.Truncate(time.Second) // checked as it is saved (booking.Service.Reschedule)
 	b, err := h.bookingSvc.Get(ctx, in.BookingID)
 	if err != nil {
 		if errors.Is(err, booking.ErrNotFound) {

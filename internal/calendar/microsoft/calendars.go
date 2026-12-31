@@ -3,11 +3,11 @@ package microsoft
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/calnode/calnode/internal/calendar"
+	"github.com/calnode/calnode/internal/netutil"
 )
 
 // clientForAccount builds an authorized Graph client for one connected account
@@ -56,10 +56,14 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 	}
 	next := c.apiBase + "/me/calendars?$select=id,name,isDefaultCalendar,canEdit&$top=100"
 	var out []calendar.CalendarInfo
+	var read pageCount
 	for next != "" {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return nil, err
+		}
+		if err := c.validateGraphURL(req.URL); err != nil {
+			return nil, fmt.Errorf("microsoft: refusing calendars page: %w", err)
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
@@ -71,10 +75,13 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 			resp.Body.Close() // #nosec G104 -- already returning a more specific error; nothing actionable on close error
 			return nil, fmt.Errorf("microsoft: list calendars status %d: %s", resp.StatusCode, msg)
 		}
-		derr := json.NewDecoder(resp.Body).Decode(&lr)
+		derr := netutil.DecodeReply(resp.Body, netutil.MaxReply, &lr)
 		resp.Body.Close() // #nosec G104 -- body already decoded above; nothing actionable on close error
 		if derr != nil {
 			return nil, fmt.Errorf("microsoft: list calendars decode: %w", derr)
+		}
+		if err := read.add(len(lr.Value)); err != nil {
+			return nil, err
 		}
 		for _, it := range lr.Value {
 			name := it.Name
@@ -85,8 +92,9 @@ func (c *Client) ListCalendars(ctx context.Context, userID, accountEmail string)
 				ID: it.ID, Name: name, Primary: it.IsDefaultCalendar, Writable: it.CanEdit,
 			})
 		}
-		// The nextLink is a complete Graph URL (same host, skiptoken query) — follow
-		// it verbatim, the way calendarView follows its NextLink.
+		// The nextLink is a complete Graph URL (same host, skiptoken query): follow it
+		// verbatim, the way calendarView follows its NextLink. validateGraphURL checks
+		// the host before the request carries the user's token there.
 		next = lr.NextLink
 	}
 	return out, nil

@@ -19,6 +19,90 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
+Payments that take a few days are handled, replies of connected services have a size limit, and
+links, payments and addresses are checked for what they belong to.
+
+### Before you upgrade
+
+- **You take payments: add the events `checkout.session.async_payment_succeeded` and
+  `checkout.session.async_payment_failed` to your Stripe webhook endpoint.** DEPLOY.md section 12
+  lists all six.
+- **A client of your own that calls `POST /v1/livekit/consent`** has to send the room link's token
+  (`t`) as well as the meeting token (`at`), both for the same room. Without `t` it gets a 403. The
+  room page has always sent both.
+- **You delete workspaces with the platform API:** a checkout nobody paid in the 21 days before the
+  upgrade can hold the delete for the rest of its 21 days, because its end was not recorded until
+  now (docs/MULTI_TENANT.md, "Open checkouts").
+- There is no database change and no new setting.
+
+### Payments
+
+- **A payment method that takes longer, such as a bank debit, works.** While the time is still held,
+  the money that arrives confirms the booking. After that, or when the appointment is over, it is
+  given back. The checkout ends after 31 minutes, and a time whose money has not arrived is
+  released about 45 minutes after the booking. A bank debit takes days, so as a rule it is given
+  back: switch such methods off in Stripe if you do not want them.
+- **A workspace is not deleted while Stripe has not said how a checkout ended.** `DELETE
+  /v1/platform/workspaces/{id}` answers 409 `open_checkouts` until it has, at most 21 days after the
+  booking. An unpaid checkout ends after 31 minutes, a bank debit can take days. The new field
+  `payments_under_way` counts the bookings we know such a debit of, and `retry_at` is now the latest
+  moment: ask again before it. A checkout that has expired no longer holds the delete.
+- **A second booking on the page a booker came back to from Stripe shows its own confirmation**, not
+  the payment of the first one.
+- **An appointment is saved in whole seconds**, and the calendars, the opening hours and the minimum
+  notice are checked for that second. A `start_at` with a fraction is accepted as before.
+- **The confirmation on the booking page names the time that was booked**, also when another day is
+  picked while the booking is on its way.
+- **A booking whose checkout expired, or whose bank debit failed, no longer has the
+  `payment_status` `pending`.** It is cancelled, with the reason "payment not completed".
+- **After the checkout, the page says "Payment received" when the payment is there.** Until then it
+  says that it waits, looks again for about a minute, and says so when the time is no longer held.
+  The page address with `paid=1` alone shows the calendar. On a phone the page opens on this
+  answer, not on the calendar.
+- **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
+  before the booker gets its address, so bookings that wait for a payment during the upgrade are
+  confirmed as before. A booking without that id, from a restored or edited database, is not:
+  DEPLOY.md section 12 has the query that finds them.
+
+### Video rooms
+
+- **A room link works in the workspace of its booking.** A link that opened the room before still
+  does.
+
+### Several workspaces on one server
+
+- **The confirmation of a paid booking links to the workspace's own host.** Its link to move or
+  cancel the booking led to the host of `BASE_URL`, where no booking page is.
+- **So do the links to a video room, an invitation to the team and a sign-in by email.** For a link
+  that was sent before, put the workspace's host in place of the other one: the rest of the address
+  is still right. Moving a booking also makes a new room link. With one workspace nothing changes.
+
+### Connected services
+
+- **A JSON reply of a calendar, meeting, sign-in or AI service is read up to 4 MB,** a streamed AI
+  answer up to 16 MB and a transcript up to 64 MB. A list of calendars ends after 100 pages, and
+  Microsoft lists also after 20,000 entries. Whatever is larger is an error. A calendar is never
+  read in part.
+- **A busy time in a Microsoft calendar that cannot be read is an error.** It was left out before, so
+  the time was offered as free.
+- **A request with a Microsoft user's token goes to the Graph API only,** also for the next page of
+  a list and after a redirect.
+- **When a name has several addresses, the next one is tried if the first does not answer.** This
+  helps a server without IPv6. It applies to webhooks, CalDAV, AI, video and incoming email.
+
+### Incoming email
+
+- **A message is downloaded from a public https address only,** which is what Resend gives. As for
+  webhooks, a proxy set with `HTTPS_PROXY` is not used.
+- **A message over 5 MB is not read, and the log says so.** Its answer to the invitation is not
+  recorded.
+
+### Event types
+
+- **`PATCH /v1/event-types/{slug}` takes `archived` and `is_active` in one request** on PostgreSQL
+  too. An archived event type is never active, also when a later request switches it on: restore it
+  first.
+
 ## [0.10.1] - 2026-12-31
 
 Rate limits count per signed-in user or per client address, and an image upload has a limit on the

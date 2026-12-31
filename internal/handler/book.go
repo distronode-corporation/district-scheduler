@@ -107,6 +107,9 @@ type bookPageData struct {
 	BannerOpacity string // CSS opacity value, e.g. "1" or "0.6"
 	PrivacyURL    string // operator Privacy Policy URL; "" hides the footer/banner link
 	TermsURL      string // operator Terms URL; "" hides the footer link
+	// CheckoutState is where the booking of a visitor who comes back from Stripe stands
+	// (checkoutState); "" shows the calendar.
+	CheckoutState string
 	// DemoMode shows the "public demo" banner + a noindex meta tag (see internal/demo).
 	DemoMode bool
 }
@@ -444,6 +447,29 @@ func (h *Handler) PublicEventType(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// checkoutState says how the booking behind a Stripe checkout stands: "paid", "pending" while
+// the payment has not arrived, "released" when the time is no longer held, or "" for a checkout
+// that is not one of this event type's. Stripe sends the booker back to the page before the
+// payment is recorded, and always for one that takes longer.
+func (h *Handler) checkoutState(ctx context.Context, eventTypeID, sessionID string) string {
+	var status, payment string
+	err := h.db.QueryRowContext(ctx,
+		`SELECT status, payment_status FROM bookings WHERE event_type_id = ? AND stripe_session_id = ?`,
+		eventTypeID, sessionID).Scan(&status, &payment)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ""
+	case err != nil:
+		h.logger.ErrorContext(ctx, "book page: read checkout", "error", err)
+		return "pending" // nothing is promised, and the page asks again
+	case status == "cancelled":
+		return "released"
+	case payment == "paid":
+		return "paid"
+	}
+	return "pending"
+}
+
 // BookPage renders the public booking page for a given event type slug.
 func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
@@ -583,6 +609,12 @@ func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 		PrivacyURL:    brand.PrivacyURL,
 		TermsURL:      brand.TermsURL,
 		DemoMode:      h.demoMode,
+	}
+	if session := r.URL.Query().Get("session_id"); session != "" {
+		data.CheckoutState = h.checkoutState(r.Context(), etID, session)
+		// The page asks for this header again while the payment is on its way.
+		w.Header().Set("X-Checkout-State", data.CheckoutState)
+		w.Header().Set("Cache-Control", "no-store")
 	}
 
 	h.persistLangOverride(w, r)

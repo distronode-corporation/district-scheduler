@@ -620,12 +620,16 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		set("currency", cur)
 	}
-	if req.IsActive != nil {
-		v := 0
-		if *req.IsActive {
-			v = 1
+	archiving := req.Archived != nil && *req.Archived
+	if req.IsActive != nil && !archiving { // archiving sets it below; PostgreSQL refuses a column set twice
+		switch {
+		case !*req.IsActive:
+			set("is_active", 0)
+		case req.Archived != nil: // restored in this request
+			set("is_active", 1)
+		default: // an archived event type stays off until it is restored
+			setClauses = append(setClauses, "is_active = CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END")
 		}
-		set("is_active", v)
 	}
 	if req.IsPublic != nil {
 		v := 0
@@ -660,7 +664,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		newInviteDelivery = mode
 	}
 	if req.Archived != nil {
-		if *req.Archived {
+		if archiving {
 			// Bound value in the DB's millisecond timestamp format, which is what
 			// strftime('%Y-%m-%dT%H:%M:%fZ','now') wrote here before; also force
 			// is_active off so the archived type stops taking bookings.
