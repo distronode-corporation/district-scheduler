@@ -269,21 +269,34 @@ func TestPaidBooking_paymentThatTakesLonger(t *testing.T) {
 	for i, c := range []struct {
 		name            string
 		released        bool
+		arrives         string // when it is not before the appointment
 		status, payment string
 		refunds         int
 	}{
-		{"in time", false, "confirmed", "paid", 0},
-		{"after the hold is released", true, "cancelled", "paid", 1},
+		{"in time", false, "", "confirmed", "paid", 0},
+		{"after the hold is released", true, "", "cancelled", "paid", 1},
+		{"during the appointment", false, "2026-06-15T12:29:59Z", "confirmed", "paid", 0},
+		{"when the appointment ends", false, "2026-06-15T13:30:00Z", "cancelled", "paid", 1},
 	} {
-		session := fmt.Sprintf("cs_test_%d", i+1)
 		code, out := postPaidBooking(t, h, slug, fmt.Sprintf("2026-06-15T1%d:00:00Z", i), fmt.Sprintf("payer%d@example.com", i), "")
 		if code != http.StatusOK {
 			t.Fatalf("%s: book: %d %v", c.name, code, out)
 		}
 		id := out["booking_id"].(string)
+		var session string
+		if err := database.QueryRow(`SELECT stripe_session_id FROM bookings WHERE id = ?`, id).Scan(&session); err != nil {
+			t.Fatal(err)
+		}
 		events := []string{checkoutEvent("checkout.session.completed", session, id, "unpaid")}
 		if c.released {
 			events = append(events, checkoutEvent("checkout.session.expired", session, id, "unpaid"))
+		}
+		if c.arrives != "" {
+			at, err := time.Parse(time.RFC3339, c.arrives)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer handler.SetBookingClock(at)()
 		}
 		paid := checkoutEvent("checkout.session.async_payment_succeeded", session, id, "paid")
 		for _, body := range append(events, paid, paid) { // Stripe delivers twice now and then

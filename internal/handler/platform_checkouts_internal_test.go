@@ -13,7 +13,7 @@ import (
 	"github.com/calnode/calnode/internal/stripe"
 )
 
-// heldBooking adds a booking waiting for a payment, made age ago.
+// heldBooking adds a booking waiting for a payment, made age ago for an appointment still ahead.
 func (p *refundPlatform) heldBooking(t *testing.T, id, status string, age time.Duration) time.Time {
 	t.Helper()
 	p.booking(t, id, status, "pending", "")
@@ -22,7 +22,7 @@ func (p *refundPlatform) heldBooking(t *testing.T, id, status string, age time.D
 	if id == "b-pay" {
 		sessionID = "cs_1"
 	}
-	p.exec(t, `UPDATE bookings SET created_at = ?, stripe_session_id = ? WHERE id = ?`,
+	p.exec(t, `UPDATE bookings SET created_at = ?, stripe_session_id = ?, end_at = '2099-01-01T00:00:00Z' WHERE id = ?`,
 		created.Format(time.RFC3339Nano), sessionID, id)
 	return created
 }

@@ -34,8 +34,8 @@ links, payments and addresses are checked for what they belong to.
 ### Payments
 
 - **A payment method that takes longer, such as a bank debit, works.** When the money arrives within
-  the 45 minutes the time is held for, the booking is confirmed. When it arrives later, it is given
-  back.
+  the 45 minutes the time is held for, the booking is confirmed. When it arrives later, or when the
+  appointment is over, it is given back.
 - **A payment counts for the booking whose checkout it belongs to.** The id of the checkout is saved
   with every paid booking since payments exist, so bookings that wait for a payment during the
   upgrade are confirmed as before.

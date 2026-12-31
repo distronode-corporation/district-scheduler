@@ -149,37 +149,29 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// confirmPaidBooking flips a held booking to paid, records the charged amount, and fires the
-// deferred confirmation side-effects. Idempotent: the conditional UPDATE (payment_status=
-// 'pending') ensures only the first delivery of a (possibly retried) webhook dispatches.
-// It moves updated_at, which is what holds the calendar reconciler back while the events
-// are created here (reconcileCreations).
+// confirmPaidBooking records the payment of a held booking and fires the deferred
+// confirmation side-effects, or gives the money back when there is no appointment left to
+// confirm (recordPayment). Only the first delivery of a (possibly retried) webhook does either.
 //
 // It returns an error only when the payment was not recorded, which another delivery can
-// repair. Once it is recorded a failure is logged and nil is returned: the same UPDATE
+// repair. Once it is recorded a failure is logged and nil is returned: recordPayment
 // makes a redelivery a no-op, so asking for one would not send the confirmation either.
 func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int, currency string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	res, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
-		 WHERE id = ? AND stripe_session_id = ? AND status = 'confirmed' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID, sessionID)
+	status, err := h.recordPayment(ctx, bookingID, sessionID, paymentIntentID, amountCents, currency)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
+		h.logger.ErrorContext(ctx, "stripe: record payment", "error", err, "booking_id", bookingID)
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: mark booking paid: rows affected", "error", err, "booking_id", bookingID)
-		return err
-	}
-	if n == 0 {
-		// Already processed, or not a pending paid booking: don't double-dispatch.
-		// A hold released before the payment arrived is refunded, never confirmed.
-		return h.refundReleasedHold(ctx, bookingID, sessionID, paymentIntentID, amountCents, currency)
+	switch status {
+	case "":
+		return nil // recorded before, or not a payment this booking waits for
+	case "cancelled":
+		h.logger.WarnContext(ctx, "stripe: payment arrived for a released or finished appointment; refunding", "booking_id", bookingID)
+		h.refundBookingPayment(ctx, bookingID)
+		return nil
 	}
 
 	b, err := h.bookingSvc.Get(ctx, bookingID)
@@ -206,48 +198,47 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, sessionID, 
 	return nil
 }
 
-// refundReleasedHold handles a payment that completed for a hold already
-// released (the worker's backstop sweep, or a cancel, ran before the webhook
-// arrived). The slot may belong to someone else by now, so the booking stays
-// cancelled: the payment is recorded and refunded. The payment and its refund job are
-// saved in one transaction: with neither saved, the error returned makes Stripe deliver
-// the event again, and once both are, the conditional UPDATE makes a redelivery a no-op.
-// updated_at moves with it, which brings an old booking into the worker's 7-day backstop.
-func (h *Handler) refundReleasedHold(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int, currency string) error {
+// recordPayment writes a completed payment to the booking that waits for it and returns the
+// booking's status, or "" when none does: a redelivery finds the payment recorded.
+//
+// The same statement decides what the payment is for. A hold can be released before it arrives
+// (the worker's backstop sweep, or a cancel), and the slot may belong to someone else by now; and
+// a payment that takes longer can arrive when the appointment is over. Either way the booking is
+// cancelled, and its refund job is queued in this transaction: with neither saved, the error
+// returned makes Stripe deliver the event again.
+//
+// updated_at moves with it. That holds the calendar reconciler back while the events are created
+// (reconcileCreations), and brings an old cancelled booking into the worker's 7-day backstop.
+func (h *Handler) recordPayment(ctx context.Context, bookingID, sessionID, paymentIntentID string, amountCents int, currency string) (status string, err error) {
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: begin", "error", err, "booking_id", bookingID)
-		return err
+		return "", err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	res, err := tx.ExecContext(ctx,
+	// end_at is text in whole seconds, as what it is compared with: a fraction would not sort.
+	now := bookingNow().UTC().Truncate(time.Second).Format(time.RFC3339)
+	err = tx.QueryRowContext(ctx,
 		`UPDATE bookings SET payment_status = 'paid', stripe_payment_intent_id = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?
-		 WHERE id = ? AND stripe_session_id = ? AND status = 'cancelled' AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), bookingID, sessionID)
+		     amount_paid_cents = ?, amount_paid_currency = ?, updated_at = ?,
+		     status = CASE WHEN end_at <= ? THEN 'cancelled' ELSE status END,
+		     cancellation_reason = CASE WHEN status <> 'cancelled' AND end_at <= ?
+		         THEN 'payment came after the appointment' ELSE cancellation_reason END
+		 WHERE id = ? AND stripe_session_id = ? AND payment_status = 'pending'
+		 RETURNING status`,
+		paymentIntentID, amountCents, currency, time.Now().UTC().Format(time.RFC3339Nano), now, now,
+		bookingID, sessionID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: record payment for released hold", "error", err, "booking_id", bookingID)
-		return err
+		return "", err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: rows affected", "error", err, "booking_id", bookingID)
-		return err
+	if status == "cancelled" {
+		if err := enqueueRefundJob(ctx, tx, bookingID); err != nil {
+			return "", fmt.Errorf("queue its refund: %w", err)
+		}
 	}
-	if n == 0 {
-		return nil
-	}
-	if err := enqueueRefundJob(ctx, tx, bookingID); err != nil {
-		h.logger.ErrorContext(ctx, "stripe: queue refund for released hold", "error", err, "booking_id", bookingID)
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		h.logger.ErrorContext(ctx, "stripe: record payment for released hold: commit", "error", err, "booking_id", bookingID)
-		return err
-	}
-	h.logger.WarnContext(ctx, "stripe: payment arrived for a released hold; refunding", "booking_id", bookingID)
-	h.refundBookingPayment(ctx, bookingID)
-	return nil
+	return status, tx.Commit()
 }
 
 // releaseUnpaidHold cancels a still-pending booking whose Checkout session expired, freeing
