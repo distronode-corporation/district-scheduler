@@ -257,9 +257,7 @@ func (h *Handler) reconcileCancellations(ctx context.Context, gc *calendar.Servi
 // Hosts without a destination calendar are skipped so we don't retry forever.
 //
 // A checkout nobody has paid for yet is confirmed only in name (payment_status 'pending'):
-// it gets no event, because the event invites the booker. Once it is paid, its grace period
-// starts at the payment, which moves updated_at (confirmPaidBooking), because that is when
-// its inline CreateEvent runs.
+// it gets no event, because the event invites the booker.
 //
 // An event that could not be saved (saveHostEvent) is not made, or it would be made again every
 // time. That is logged once per booking for each run of the server, for up to maxSkipsLogged
@@ -267,8 +265,10 @@ func (h *Handler) reconcileCancellations(ctx context.Context, gc *calendar.Servi
 func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) {
 	nowT := time.Now().UTC()
 	now := nowT.Format(time.RFC3339)
-	// Grace period: skip very recent bookings so we don't race (and duplicate) an
-	// inline CreateEvent that simply hasn't stored its id yet.
+	// Grace period: skip bookings changed very recently so we don't race (and duplicate) an
+	// inline CreateEvent that simply hasn't stored its id yet. One runs when a booking is made
+	// (Create), paid (confirmPaidBooking) or reassigned (ReassignHost), and each of them sets
+	// updated_at.
 	cutoff := nowT.Add(-5 * time.Minute).Format(time.RFC3339)
 	type missing struct {
 		bookingID, userID, etName, orgName, orgEmail, orgLocale, startStr, endStr string
@@ -284,9 +284,9 @@ func (h *Handler) reconcileCreations(ctx context.Context, gc *calendar.Service) 
 		JOIN bookings b ON b.id = bh.booking_id
 		JOIN event_types et ON et.id = b.event_type_id
 		LEFT JOIN booking_attendees o ON o.booking_id = b.id AND o.is_organizer = 1
-		WHERE b.status = 'confirmed' AND b.end_at > ? AND b.created_at < ?
-		  AND (b.payment_status = 'none' OR (b.payment_status <> 'pending' AND b.updated_at < ?))
-		  AND COALESCE(bh.external_event_id, '') = ''`, now, cutoff, cutoff)
+		WHERE b.status = 'confirmed' AND b.end_at > ? AND b.updated_at < ?
+		  AND b.payment_status <> 'pending'
+		  AND COALESCE(bh.external_event_id, '') = ''`, now, cutoff)
 	if err != nil {
 		h.logger.Error("reconcile: query missing events", "error", err)
 		return

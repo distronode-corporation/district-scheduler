@@ -626,6 +626,11 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 		}
 		return nil, fmt.Errorf("booking: reschedule update: %w", err)
 	}
+	// Covers a caller that fails to move the Zoom meeting, or stops before that. A meeting that is
+	// still being made is not on the booking yet: whoever saves it compares the times.
+	if err := QueueZoomMove(ctx, tx, bookingID, newStart, newEnd, time.Minute); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("booking: reschedule commit: %w", err)
@@ -741,6 +746,16 @@ func (s *Service) ReassignHost(ctx context.Context, bookingID, newHostID string)
 			`UPDATE bookings SET external_event_id = NULL WHERE id = ?`, bookingID); err != nil {
 			return nil, nil, fmt.Errorf("booking: reassign forget event: %w", err)
 		}
+	}
+
+	// The Zoom meeting stays on the old host's account, and its link with the booker. A meeting
+	// from before that account was kept is most likely on it too; that zoom_connected_at stays
+	// empty says that this is not certain.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE bookings SET zoom_host_id = ?
+		WHERE id = ? AND zoom_host_id = '' AND COALESCE(zoom_meeting_id, '') <> ''`,
+		b.HostID, bookingID); err != nil {
+		return nil, nil, fmt.Errorf("booking: reassign keep zoom account: %w", err)
 	}
 
 	// Move the primary seat in the same transaction. hostBusy reads booking_hosts, so a

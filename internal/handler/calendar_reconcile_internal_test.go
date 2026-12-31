@@ -279,6 +279,46 @@ func TestReconcileCreations_paidBookingStillHeals(t *testing.T) {
 	}
 }
 
+// TestReconcileCreations_waitsForAReassignment: a reassignment creates the new host's event
+// itself. A sweep at that moment makes no second one, however old the booking is, and one that
+// the reassignment did not create is still made later.
+func TestReconcileCreations_waitsForAReassignment(t *testing.T) {
+	f := newHostMailFixture(t)
+	old := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	mustExec(t, f.h.db, `UPDATE bookings SET created_at = ?, updated_at = ? WHERE id = 'b-1'`, old, old)
+	mustExec(t, f.h.db, `UPDATE event_types SET location_type = 'phone' WHERE id = 'et-team'`)
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-2', 'u-nico', 'caldav', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+	cal := &fakeCalendar{}
+	stop := &pausingCalendar{fakeCalendar: cal, entered: make(chan struct{}), release: make(chan struct{})}
+	useCalendar(t, f, stop)
+
+	b, prev, err := f.h.bookingSvc.ReassignHost(context.Background(), "b-1", "u-nico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.h.reassignSideEffects(b, *prev, "Team Intro", "Dana", bookerEmail, "")
+	}()
+	<-stop.entered
+	f.h.reconcileCalendarPass()
+	close(stop.release)
+	<-done
+	if cal.creates.Load() != 1 {
+		t.Errorf("events after a reassignment with a sweep in between = %d; want 1", cal.creates.Load())
+	}
+
+	mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = NULL WHERE booking_id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE bookings SET updated_at = ? WHERE id = 'b-1'`, old)
+	f.h.reconcileCalendarPass()
+	if cal.creates.Load() != 2 {
+		t.Errorf("events after a sweep that finds one missing = %d; want 2", cal.creates.Load())
+	}
+}
+
 // pausingCalendar holds the first CreateEvent until release is closed. A second one goes
 // straight through, so a test sees it.
 type pausingCalendar struct {
@@ -319,7 +359,7 @@ func connectFakeCalendar(t *testing.T, f hostMailFixture) {
 func TestReconcileCreations_skippedEventIsLoggedOnce(t *testing.T) {
 	f := newHostMailFixture(t)
 	connectFakeCalendar(t, f)
-	mustExec(t, f.h.db, `UPDATE bookings SET created_at = '2026-01-01T00:00:00.000Z', host_id = 'u-nico' WHERE id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE bookings SET updated_at = '2026-01-01T00:00:00.000Z', host_id = 'u-nico' WHERE id = 'b-1'`)
 	p := &slowCalendar{}
 	useCalendar(t, f, p)
 	var logs bytes.Buffer

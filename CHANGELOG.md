@@ -19,6 +19,46 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Database.** Migration 00083 runs at the first start: two columns on the bookings for the Zoom
+  account a meeting is on. An older version ignores them.
+- **Rolling back.** An older version does not know the new `zoom.move` jobs and fails them. The
+  meetings they name keep their old time in Zoom, and their links work.
+
+### Zoom
+
+- **A reassigned booking's Zoom meeting is moved and deleted on the account it was made on.** Both
+  were tried on the new host's account, which does not have the meeting: a move did nothing, and a
+  cancellation took Zoom's "not found" for deleted, so the meeting stayed. The booking now
+  remembers the account. The meeting and its link stay as they are after a reassignment, so the
+  link the booker has keeps working.
+- **A Zoom meeting that is not found counts as deleted only on the account it was made on.** For
+  a meeting made before this version, or after the host has connected Zoom again, that is not
+  certain. The `zoom.delete` job then fails at once, with the reason, and the booking keeps the
+  meeting id: check in Zoom whether the meeting still exists.
+- **A booking moved while its Zoom meeting is being made gets the right time in Zoom.** The meeting
+  was made for the time the booking had before, and stayed there. It is now moved as soon as it is
+  saved.
+- **Moving a Zoom meeting is tried again when it fails.** A `zoom.move` job is queued with the
+  reschedule and makes up to ten attempts, also after a restart. Until now a failure was only
+  logged, and the meeting kept its old time.
+
+### Calendar
+
+- **Giving a booking to another host makes one calendar event, not two.** The sweep that adds
+  missing events could run at the same moment and make a second one. That one was deleted again,
+  but the booker could already have an invitation to it. The sweep now leaves a booking alone for
+  five minutes after any change to it, not only after it was made.
+
+### Emails
+
+- **No reminder for a booking that is not paid yet.** 0.10.0 stopped queueing them when such a
+  booking is moved. The ones an older version had queued were still sent, and are now dropped.
+- **The chat assistant promises a confirmation email only when one is sent.** The page and the
+  widget did so already. The assistant writes its own confirmation and was not told that no email
+  follows, when email is not set up or the host has turned off that email.
+
 ## [0.10.0] - 2026-12-26
 
 A refund or a calendar change that fails is tried again, up to ten times, a time that is offered

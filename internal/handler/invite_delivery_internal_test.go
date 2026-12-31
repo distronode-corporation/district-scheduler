@@ -413,7 +413,7 @@ func TestInviteDelivery_reconcilerHealsWithoutInvitingBooker(t *testing.T) {
 	if _, err := f.h.db.Exec(`UPDATE booking_hosts SET external_event_id = NULL WHERE booking_id = ?`, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.h.db.Exec(`UPDATE bookings SET created_at = ? WHERE id = ?`,
+	if _, err := f.h.db.Exec(`UPDATE bookings SET updated_at = ? WHERE id = ?`,
 		time.Now().UTC().Add(-time.Hour).Format(time.RFC3339), b.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -28,6 +28,13 @@ What does **not** work: re-entering credentials, reinstalling, different hosting
 they own an active Zoom account. The refusal happens on Zoom's consent page under all
 of them.
 
+## Reassigned bookings
+
+A booking that gets another host keeps its Zoom meeting, so the link the booker has keeps working.
+The meeting stays on the account of the host it was made for, and is moved and deleted there. That
+host has to stay connected to Zoom until the meeting is over: without the connection, a later
+change of the booking does not reach Zoom.
+
 ## Note for contributors
 
 Per-member BYO Zoom apps (each host registers their own app) would technically work —

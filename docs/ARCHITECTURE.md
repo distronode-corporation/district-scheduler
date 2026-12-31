@@ -640,11 +640,20 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   the process stops first: the job is queued in the transaction that cancels the booking
   (`booking.QueueZoomDeletion`), up to 10 attempts. `zoom_meeting_id` is cleared once Zoom
   confirms, so a cancelled booking that still has one still has its meeting. A meeting saved
-  after its booking was cancelled gets the same job.
+  after its booking was cancelled gets the same job. The booking remembers the account its
+  meeting was made on (`zoom_host_id`, and `zoom_connected_at` for the connection of that user),
+  and the meeting is moved and deleted there. A 404 from Zoom counts as deleted only when that is
+  certain. It is not for a meeting older than migration 00083, or when the user has connected Zoom
+  again since: the job then fails at once and the id stays.
 - **Reschedule:** `RescheduleBooking` (admin) + `RescheduleByToken` share
   `moveCalendarEvents` — `Service.UpdateEvent` moves **every** assigned host's event to
   the new time. The overlap re-check covers **all** the booking's hosts, not just
   the primary.
+  A **Zoom meeting** is moved here too, and by the `zoom.move` worker job if that fails or the
+  process stops first: `Service.Reschedule` queues the job in its transaction
+  (`booking.QueueZoomMove`), up to 10 attempts, and a move that works drops it. A booking can move
+  while Zoom makes its meeting: `saveZoomMeeting` compares the times and queues the same job.
+  After each change at Zoom the booking is read again, so overlapping moves end at its last time.
 - **Reassign:** `ReassignHost` swaps the primary host (archive/resolve flow), moves
   the calendar event old→new, and keeps `booking_hosts` in sync so later
   cancel/notify fan-out targets the right person. The seat forgets the old host's event in
@@ -652,6 +661,8 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   that names the event completely. The deletion made at once drops the job; otherwise the
   job makes up to 10 attempts, also while the calendar is not connected, or one when it is not
   clear which of the connected CalDAV accounts holds the event. The job leaves an event alone when the booking uses it.
+  A **Zoom meeting** stays on the old host's account: its link is in the booker's email and
+  calendar already, and the new host may have no Zoom account.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.
@@ -869,10 +880,10 @@ as the desired state:
 - **Cancel direction:** cancelled booking with a lingering `external_event_id` →
   delete the event, null the id.
 - **Create direction:** upcoming confirmed booking, host has a destination calendar,
-  no event id → create it, store the id. A **5-minute grace** skips just-created
-  bookings so it can't race/duplicate the inline create. An unpaid checkout hold
-  (`payment_status='pending'`) is never given an event; once paid, its grace runs from the
-  payment (`updated_at`), when its inline create runs.
+  no event id → create it, store the id. A **5-minute grace** skips bookings that were just
+  changed (`updated_at`) so it can't race/duplicate the inline create, which runs when a
+  booking is made, paid or reassigned. An unpaid checkout hold (`payment_status='pending'`)
+  is never given an event.
 - Runs at startup, every 2 min, and on a **nudge** fired when an inline op errors.
   **Idempotent** (re-delete is a 410 no-op; create only fills gaps), so re-running
   is safe. `Service.HasDestination` avoids pointless retries for hosts with no calendar.
@@ -1023,12 +1034,13 @@ as the desired state:
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
   `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
-  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete` and `calendar.delete` (§9).
+  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete`, `zoom.move` and
+  `calendar.delete` (§9).
   Also purges expired manage tokens + sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete` and
+  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete`, `zoom.move` and
   `calendar.delete`: 10). Atomic claim via `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /
@@ -1047,8 +1059,8 @@ as the desired state:
   been reminded". Emitting it beside a failed send would be untrue, and the job retries — which
   would deliver it twice for one reminder. Conversely an *enqueue* failure does **not** fail the
   job: the email has already gone and a retry would send a second one, so it is logged and
-  dropped. `sendReminder`'s early returns (booking deleted, no longer confirmed, host has
-  reminder emails off, meeting already started) are all "no reminder happened", so none of them fires it either.
+  dropped. `sendReminder`'s early returns (booking deleted, no longer confirmed, not
+  paid yet, host has reminder emails off, meeting already started) are all "no reminder happened", so none of them fires it either.
   ⚠️ The event needs the **booking's** `host_id`, not the event type's owner — a rotation or a
   reassignment moves it, and `Enqueue` selects a subscriber's webhooks by that id.
 - **Per-webhook payload fields:** each webhook chooses which fields land in the `data`
@@ -1356,6 +1368,8 @@ falls back to the deterministic slot picker.
 - **Admin instructions:** the base prompt (`assistantBaseRules`) is **code-owned** (the
   tool-calling contract + safety) and not editable; admins append free-text **"Additional
   instructions"** (tone/business context) shown alongside a read-only view of the base.
+- **Confirmation email:** the result of the `book` tool carries `will_email_attendee`, as the
+  answer to a booking does, and the base prompt allows a mention of the email only when it is true.
 - **UI surfaces:** a floating launcher → **drawer** plus a subtle inline **"Book by chat"**
   link on the booking page (`book.html`), and the **inline link only** on the embed widget
   (`embed.js`) — no global floating button there, to avoid colliding with the host site's

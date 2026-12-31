@@ -1134,7 +1134,7 @@ func (h *Handler) mintMeetingLink(b *booking.Booking, in bookingConfirmationInpu
 		meetURL = b.LocationValue
 		if zc := h.getZoom(); zc != nil {
 			primaryHostID := primaryHost(hosts).UserID
-			if connected, cerr := zc.Connected(ctx, primaryHostID); cerr != nil {
+			if since, connected, cerr := zc.Connection(ctx, primaryHostID); cerr != nil {
 				h.logger.Error("zoom: connection lookup", "error", cerr, "booking_id", b.ID)
 			} else if connected {
 				callCtx, callDone := networkCtx()
@@ -1151,7 +1151,8 @@ func (h *Handler) mintMeetingLink(b *booking.Booking, in bookingConfirmationInpu
 					meetURL = join
 					b.LocationValue = join
 					bData.LocationValue = join
-					if err := h.saveZoomMeeting(b.ID, join, mid); err != nil {
+					if err := h.saveZoomMeeting(zoomMeeting{bookingID: b.ID, id: mid, joinURL: join,
+						hostID: primaryHostID, connectedAt: since, start: b.StartAt, end: b.EndAt}); err != nil {
 						h.logger.Error("zoom: save meeting", "error", err, "booking_id", b.ID, "zoom_meeting_id", mid)
 					}
 				}
@@ -2018,26 +2019,6 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 		if err := h.sendMail(mailer.SendCancellationToAttendee, d); err != nil {
 			h.logger.Error("booking cancellation email (attendee)", "error", err, "booking_id", b.ID)
 		}
-	}
-}
-
-// rescheduleZoomMeeting updates the booking's Zoom meeting time after a reschedule (the
-// join URL is unchanged). No-op when Zoom isn't configured or the booking minted no meeting.
-// The meeting lives under the primary host's account (b.HostID).
-func (h *Handler) rescheduleZoomMeeting(ctx context.Context, b *booking.Booking) {
-	zc := h.getZoom()
-	if zc == nil {
-		return
-	}
-	var meetingID string
-	if err := h.db.QueryRowContext(ctx,
-		`SELECT COALESCE(zoom_meeting_id,'') FROM bookings WHERE id = ?`, b.ID).Scan(&meetingID); err != nil || meetingID == "" {
-		return
-	}
-	dur := int(b.EndAt.Sub(b.StartAt).Minutes())
-	// timezone is cosmetic for Zoom (start_time is sent as unambiguous UTC); leave blank.
-	if err := zc.UpdateMeeting(ctx, b.HostID, meetingID, b.StartAt, dur, ""); err != nil {
-		h.logger.Error("zoom: update meeting on reschedule", "error", err, "booking_id", b.ID)
 	}
 }
 

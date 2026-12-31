@@ -28,7 +28,7 @@ func TestKeepHostEvent_halfSavedEventIsRemoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newHostMailFixture(t)
 			connectFakeCalendar(t, f)
-			mustExec(t, f.h.db, `UPDATE bookings SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = 'b-1'`)
+			mustExec(t, f.h.db, `UPDATE bookings SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = 'b-1'`)
 			broken := false
 			p := &slowCalendar{}
 			p.create = func() {
@@ -108,7 +108,7 @@ func TestKeepHostEvent_noSeat(t *testing.T) {
 func TestReconcileCreations_onlyWhatCanBeSaved(t *testing.T) {
 	f := newHostMailFixture(t)
 	connectFakeCalendar(t, f)
-	mustExec(t, f.h.db, `UPDATE bookings SET created_at = '2026-01-01T00:00:00.000Z', host_id = 'u-nico' WHERE id = 'b-1'`)
+	mustExec(t, f.h.db, `UPDATE bookings SET updated_at = '2026-01-01T00:00:00.000Z', host_id = 'u-nico' WHERE id = 'b-1'`)
 	p := &slowCalendar{}
 	useCalendar(t, f, p)
 	for range 3 {
@@ -215,7 +215,7 @@ func TestCalendarEvents_followABookingThatMovesMeanwhile(t *testing.T) {
 			func(f hostMailFixture) { f.h.dispatchBookingConfirmation(f.b, confirmationInput()) }, false},
 		{"reschedule", withEvents, func(f hostMailFixture) { f.h.moveCalendarEvents("b-1") }, false},
 		{"reconciler, missing events", func(t *testing.T, f hostMailFixture) {
-			mustExec(t, f.h.db, `UPDATE bookings SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = 'b-1'`)
+			mustExec(t, f.h.db, `UPDATE bookings SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = 'b-1'`)
 		}, func(f hostMailFixture) { f.h.reconcileCreations(context.Background(), f.h.getCal()) }, true},
 		{"reconciler, late events", func(t *testing.T, f hostMailFixture) {
 			withEvents(t, f)

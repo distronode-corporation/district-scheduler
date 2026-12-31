@@ -142,6 +142,47 @@ func TestCancelByLink_saysWhichEmailsFollow(t *testing.T) {
 	}
 }
 
+// TestAssistantBooking_knowsWhetherAnEmailFollows: the chat assistant writes its own
+// confirmation. It is told whether the booker gets an email, and its rules say what to do with it.
+func TestAssistantBooking_knowsWhetherAnEmailFollows(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		confirmation int
+		noMailServer bool
+		want         bool
+	}{
+		{"sent", 1, false, true},
+		{"turned off by the host", 0, false, false},
+		{"no mail server", 1, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			mustExec(t, f.h.db, `UPDATE users SET notify_confirmation = ?`, c.confirmation)
+			mustExec(t, f.h.db, `INSERT INTO event_types (id, user_id, slug, name, duration_minutes, max_future_days)
+				VALUES ('et-chat', 'u-hana', 'chat', 'Chat', 30, 0)`)
+			mustExec(t, f.h.db, `INSERT INTO event_type_hosts (id, event_type_id, user_id, role) VALUES ('eh-1', 'et-chat', 'u-hana', 'required')`)
+			for day := range 7 {
+				mustExec(t, f.h.db, `INSERT INTO availability_rules (id, user_id, day_of_week, start_time, end_time)
+					VALUES (?, 'u-hana', ?, '00:00', '23:59')`, fmt.Sprintf("ar-%d", day), day)
+			}
+			if c.noMailServer {
+				f.h.SetMailer(&mailer.Noop{}, "https://calnode.example.com")
+			}
+			result, booked := f.h.runAssistantTool(t.Context(), "chat", "UTC", "en", "book", fmt.Sprintf(
+				`{"slot_start":%q,"name":"Guest","email":"guest@example.com"}`, f.b.StartAt.Add(4*time.Hour).Format(time.RFC3339)))
+			if booked == nil {
+				t.Fatalf("book: %s", result)
+			}
+			if want := fmt.Sprintf("will_email_attendee=%t", c.want); !strings.Contains(result, want) {
+				t.Errorf("the assistant is told %q; want %s in it", result, want)
+			}
+			if prompt, ok := f.h.assistantSystemPrompt(t.Context(), "chat", "UTC", "en"); !ok || !strings.Contains(prompt, "will_email_attendee=true") {
+				t.Error("the assistant's rules do not say when it may announce an email")
+			}
+		})
+	}
+}
+
 // TestReschedule_unpaidHoldPromisesNoEmail: moving a checkout nobody has paid for yet sends no
 // email (#163), so no answer may announce one. Once it is paid, it does.
 func TestReschedule_unpaidHoldPromisesNoEmail(t *testing.T) {

@@ -298,10 +298,11 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	// Nobody has paid for this booking yet, so nothing was confirmed and there is nothing to
 	// announce: the payment sends the confirmation and queues the reminders, for the new time,
 	// because Reschedule read the payment with the move. The answer to the request said the same
-	// (willEmailAboutMove). Only an older version made an event for an unpaid checkout; that one
-	// is moved.
+	// (willEmailAboutMove). Only an older version made an event or a Zoom meeting for an unpaid
+	// checkout; those are moved.
 	if bCopy.PaymentStatus == "pending" {
 		h.moveCalendarEvents(bCopy.ID)
+		h.rescheduleZoomMeeting(&bCopy)
 		return
 	}
 
@@ -358,9 +359,7 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	// Move the calendar event(s) to the new time (all hosts, for Group bookings).
 	h.moveCalendarEvents(bCopy.ID)
 	// Update the Zoom meeting time too (the join URL is unchanged).
-	zoomCtx, zoomDone := networkCtx()
-	h.rescheduleZoomMeeting(zoomCtx, &bCopy)
-	zoomDone()
+	h.rescheduleZoomMeeting(&bCopy)
 
 	mailCtx, mailDataDone := localCtx()
 	defer mailDataDone()
