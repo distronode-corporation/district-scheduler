@@ -35,7 +35,7 @@
   "payment_received": "Betaling ontvangen",
   "payment_confirmed_sub": "Je boeking is bevestigd; er is een bevestigingsmail onderweg.",
   "payment_pending": "Wachten op je betaling",
-  "payment_pending_sub": "Je boeking is bevestigd zodra de betaling binnen is. Je tijd blijft tot 45 minuten na het boeken gereserveerd. Een betaling die later komt, krijg je terug. Laad deze pagina opnieuw om nog eens te kijken.",
+  "payment_pending_sub": "Je boeking is bevestigd als de betaling binnenkomt terwijl je tijd nog gereserveerd is en voordat de afspraak voorbij is. Zonder betaling komt de tijd meestal ongeveer 45 minuten na het boeken weer vrij. Een betaling die later komt, krijg je terug. Laad deze pagina opnieuw om nog eens te kijken.",
   "payment_released": "Boeking niet bevestigd",
   "payment_released_sub": "Je tijd is niet meer gereserveerd. Als je hebt betaald, krijg je het geld terug.",
   "assistant_error": "Sorry, er is iets misgegaan. Gebruik de agenda hieronder.",

@@ -1387,10 +1387,11 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   is paid later) → `confirmPaidBooking` flips `pending→paid` (idempotent via a
   conditional UPDATE that also names the booking's own checkout, `stripe_session_id`), records the
   charged amount, and **dispatches side-effects in the
-  background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired` and
+  background**. For a released or finished appointment it queues the refund in the same
+  transaction and tries it once before it answers Stripe. `checkout.session.expired` and
   `checkout.session.async_payment_failed` (+ a 45-min worker backstop) release unpaid holds, freeing
-  the slot. A checkout that completes unpaid saves its payment intent on the `pending` booking, and a
-  workspace is not deleted while such a payment is under way (docs/MULTI_TENANT.md).
+  the slot. A checkout that completes unpaid saves its payment intent on the `pending` booking. A
+  workspace is not deleted while Stripe has not said how a checkout ended (docs/MULTI_TENANT.md).
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,
   manage-link, and MCP cancels all refund. Only Stripe's `succeeded` makes a booking
   `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the

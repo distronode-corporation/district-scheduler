@@ -552,9 +552,10 @@ inside the allowed range, or every request arrives wearing that proxy's address.
 `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.updated` and
 `refund.failed`. The second and the third are for payment methods that take longer, such as a bank
 debit. The checkout ends after 31 minutes, and a time that is still not paid for is released about
-45 minutes after the booking. A payment that arrives before that confirms the booking, and one that
-comes later is given back. Without the second event it is neither. Without the third, a workspace
-with a bank debit that failed can only be deleted 21 days after the booking.
+45 minutes after the booking. A payment confirms the booking only while its time is still held and
+the appointment is not over. Otherwise it is given back. Without the second event it is neither.
+Without the third or the fourth, a workspace with a bank debit that failed, or a checkout nobody
+paid, can only be deleted 21 days after the booking.
 A refund that waits at Stripe is read again every hour without the last two, but a refund that
 succeeded and fails later is only noticed through `refund.failed`.
 

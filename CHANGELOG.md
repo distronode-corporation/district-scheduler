@@ -30,6 +30,9 @@ links, payments and addresses are checked for what they belong to.
 - **A client of your own that calls `POST /v1/livekit/consent`** has to send the room link's token
   (`t`) as well as the meeting token (`at`), both for the same room. Without `t` it gets a 403. The
   room page has always sent both.
+- **You delete workspaces with the platform API:** a checkout nobody paid in the 21 days before the
+  upgrade can hold the delete for the rest of its 21 days, because its end was not recorded until
+  now (docs/MULTI_TENANT.md, "Open checkouts").
 - There is no database change and no new setting.
 
 ### Payments
@@ -39,10 +42,14 @@ links, payments and addresses are checked for what they belong to.
   given back. The checkout ends after 31 minutes, and a time whose money has not arrived is
   released about 45 minutes after the booking. A bank debit takes days, so as a rule it is given
   back: switch such methods off in Stripe if you do not want them.
-- **A workspace is not deleted while a bank debit is open.** `DELETE /v1/platform/workspaces/{id}`
-  answers 409 `open_checkouts` until Stripe has said how it ended, at most 21 days after the
-  booking. The new field `payments_under_way` says how many there are. A checkout that has expired
-  no longer holds the delete.
+- **A workspace is not deleted while Stripe has not said how a checkout ended.** `DELETE
+  /v1/platform/workspaces/{id}` answers 409 `open_checkouts` until it has, at most 21 days after the
+  booking. An unpaid checkout ends after 31 minutes, a bank debit can take days. The new field
+  `payments_under_way` counts the bookings we know such a debit of, and `retry_at` is now the latest
+  moment: ask again before it. A checkout that has expired no longer holds the delete.
+- **A second booking on the page a booker came back to from Stripe shows its own confirmation**, not
+  the payment of the first one.
+- **An appointment is saved in whole seconds.** A `start_at` with a fraction is accepted as before.
 - **A booking whose checkout expired, or whose bank debit failed, no longer has the
   `payment_status` `pending`.** It is cancelled, with the reason "payment not completed".
 - **After the checkout, the page says "Payment received" when the payment is there.** Until then it
