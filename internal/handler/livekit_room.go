@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/calnode/calnode/internal/livekit"
 )
 
 //go:embed templates/livekit-room.html
@@ -106,9 +110,8 @@ func (h *Handler) LiveKitToken(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	room, role, exp, err := lk.VerifyRoomToken(req.Token)
-	if err != nil {
-		h.writeError(w, http.StatusForbidden, err.Error())
+	room, role, exp, ok := h.verifiedLiveKitRoom(w, r, lk, req.Token)
+	if !ok {
 		return
 	}
 	// Auto-promote: a signed-in Calnode user who hosts this booking gets host controls no matter
@@ -148,6 +151,32 @@ func (h *Handler) LiveKitToken(w http.ResponseWriter, r *http.Request) {
 		"can_screenshare":     canShare,                          // may this participant share?
 		"allow_share":         allowShare,                        // current attendee-share setting (for the host toggle)
 	})
+}
+
+// verifiedLiveKitRoom checks a room link's token and that the room belongs to a booking of the
+// workspace this request is for. The token alone does not say so: it is signed with the
+// instance key, which every workspace shares. h.db is bound to the workspace, so a booking of
+// another one is not found. Every route that acts on a room starts here. On !ok the response
+// is written.
+func (h *Handler) verifiedLiveKitRoom(w http.ResponseWriter, r *http.Request, lk *livekit.Client, token string) (room, role string, exp time.Time, ok bool) {
+	room, role, exp, err := lk.VerifyRoomToken(token)
+	if err != nil {
+		h.writeError(w, http.StatusForbidden, err.Error())
+		return "", "", time.Time{}, false
+	}
+	var id string
+	err = h.db.QueryRowContext(r.Context(), `SELECT id FROM bookings WHERE id = ?`,
+		strings.TrimPrefix(room, "booking-")).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		h.writeError(w, http.StatusForbidden, "invalid meeting link")
+		return "", "", time.Time{}, false
+	}
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "livekit: look up the room's booking", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return "", "", time.Time{}, false
+	}
+	return room, role, exp, true
 }
 
 // isBookingHost reports whether userID is a host of the booking the room belongs to
@@ -255,17 +284,20 @@ func (h *Handler) ScreenShareToggle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// hostRoomOrOwner reports the room if the caller is the durable host — they hold a host room
-// token, OR are a signed-in booking owner (so an owner who opened the attendee link still
-// drives the meeting). ok=false otherwise; no response is written. This is also who may RECLAIM
-// host after stepping down — a reassigned ("temporary") host has neither and so cannot.
-func (h *Handler) hostRoomOrOwner(r *http.Request, token string) (string, bool) {
+// authorizeHost authorizes a host action. The room comes from the room link (verifiedLiveKitRoom).
+// It accepts the durable host (a host link, or a signed-in host of the booking) OR a participant
+// who is the host RIGHT NOW: their LiveKit access token is for the same room (it is signed with
+// our API secret) and that identity currently carries the "host" role there. That lets a
+// reassigned host drive the meeting (end/record/share/reassign), not just show the badge.
+// Returns the room, or "" after writing an error response.
+func (h *Handler) authorizeHost(w http.ResponseWriter, r *http.Request, roomToken, accessToken string) (string, bool) {
 	lk := h.getLiveKit()
 	if lk == nil {
+		h.writeError(w, http.StatusNotFound, "video meetings are not configured")
 		return "", false
 	}
-	room, role, _, err := lk.VerifyRoomToken(token)
-	if err != nil {
+	room, role, _, ok := h.verifiedLiveKitRoom(w, r, lk, roomToken)
+	if !ok {
 		return "", false
 	}
 	if role == "host" {
@@ -274,25 +306,8 @@ func (h *Handler) hostRoomOrOwner(r *http.Request, token string) (string, bool) 
 	if uid, _, ok := h.sessionUser(r); ok && h.isBookingHost(r.Context(), room, uid) {
 		return room, true
 	}
-	return "", false
-}
-
-// authorizeHost authorizes a host action. It accepts the durable host (hostRoomOrOwner) OR a
-// participant who is the host RIGHT NOW — proven by verifying their LiveKit access token (signed
-// with our API secret) and confirming that identity currently carries the "host" role in the
-// room. That lets a reassigned host actually drive the meeting (end/record/share/reassign), not
-// just show the badge. Returns the room, or "" after writing an error response.
-func (h *Handler) authorizeHost(w http.ResponseWriter, r *http.Request, roomToken, accessToken string) (string, bool) {
-	lk := h.getLiveKit()
-	if lk == nil {
-		h.writeError(w, http.StatusNotFound, "video meetings are not configured")
-		return "", false
-	}
-	if room, ok := h.hostRoomOrOwner(r, roomToken); ok {
-		return room, true
-	}
 	if accessToken != "" {
-		if room, identity, err := lk.VerifyAccessToken(accessToken); err == nil && room != "" {
+		if accessRoom, identity, err := lk.VerifyAccessToken(accessToken); err == nil && accessRoom == room {
 			if parts, err := lk.ListParticipants(r.Context(), room); err == nil {
 				for _, p := range parts {
 					if p.Identity == identity && p.Metadata == "host" {

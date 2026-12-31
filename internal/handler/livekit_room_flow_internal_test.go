@@ -156,6 +156,54 @@ func TestLiveKitToken_rolesNamesAndSingleHost(t *testing.T) {
 	}
 }
 
+// A room link works only for a booking this workspace can see. The token is signed with the
+// instance key, so without that check another workspace's link would be good here too, on this
+// workspace's LiveKit account.
+func TestLiveKitRoom_needsABookingOfThisWorkspace(t *testing.T) {
+	h, lk, fake := newRoomFixture(t)
+	exp := time.Now().Add(time.Hour)
+	guest := lk.SignRoomToken("booking-elsewhere", "attendee", exp)
+	host := lk.SignRoomToken("booking-elsewhere", "host", exp)
+	access, _, err := lk.AccessToken("booking-elsewhere", "Guest", "attendee", false, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := lk.SignRoomToken("booking-b1", "attendee", exp)
+
+	for _, c := range []struct {
+		name string
+		fn   http.HandlerFunc
+		body map[string]string
+	}{
+		{"join", h.LiveKitToken, map[string]string{"t": guest}},
+		{"record", h.RecordStart, map[string]string{"t": host}},
+		{"consent", h.RecordConsent, map[string]string{"t": guest, "at": access}},
+		{"consent with this workspace's link", h.RecordConsent, map[string]string{"t": local, "at": access}},
+		{"record with this workspace's link", h.RecordStart, map[string]string{"t": local, "at": access}},
+	} {
+		if code, _ := roomPost(t, c.fn, c.body); code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", c.name, code)
+		}
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("a refused link reached LiveKit: %v", fake.calls)
+	}
+	var consents int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM meeting_consents`).Scan(&consents); err != nil || consents != 0 {
+		t.Errorf("consents = %d (%v), want none", consents, err)
+	}
+
+	// The bookings cannot be read: an error, not a refusal.
+	req := httptest.NewRequest(http.MethodPost, "/v1/livekit/token", strings.NewReader(`{"t":"`+local+`"}`))
+	ended, cancel := context.WithCancel(req.Context())
+	cancel()
+	rec := httptest.NewRecorder()
+	h.LiveKitToken(rec, req.WithContext(ended))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("bookings unreadable: %d, want 500", rec.Code)
+	}
+}
+
 // TestRecording_startIsIdempotentAndStopFinalizes walks a recording through the host's
 // controls: refused while recording is off or has nowhere to go, started once however
 // often it is asked, and closed by stop without waiting for LiveKit's webhook.
@@ -285,16 +333,16 @@ func TestRecordingConsent_isLoggedAndListedPerRecording(t *testing.T) {
 	}
 
 	for _, c := range []map[string]string{
-		{"at": ada, "decision": "continue", "name": " Ada "},
-		{"at": bo, "decision": "continue", "name": strings.Repeat("B", 130)},
-		{"at": bo, "decision": "leave", "name": "Bo"}, // changed their mind
-		{"at": ada, "decision": "maybe", "name": "Ada"},
+		{"t": guest, "at": ada, "decision": "continue", "name": " Ada "},
+		{"t": guest, "at": bo, "decision": "continue", "name": strings.Repeat("B", 130)},
+		{"t": guest, "at": bo, "decision": "leave", "name": "Bo"}, // changed their mind
+		{"t": guest, "at": ada, "decision": "maybe", "name": "Ada"},
 	} {
 		if code, out := roomPost(t, h.RecordConsent, c); code != http.StatusNoContent {
 			t.Fatalf("consent %v: %d %v", c, code, out)
 		}
 	}
-	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"at": "forged.token.value"}); code != http.StatusForbidden {
+	if code, _ := roomPost(t, h.RecordConsent, map[string]string{"t": guest, "at": "forged.token.value"}); code != http.StatusForbidden {
 		t.Errorf("a forged access token logged consent: %d", code)
 	}
 

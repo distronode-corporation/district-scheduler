@@ -1432,7 +1432,9 @@ unaffected.
 **Three token kinds (do not conflate):**
 1. **Room token** — opaque HMAC blob (`{r:room, e:exp, role}`) embedded in the booking's join URL.
    No LiveKit grant, so the API secret never ships to the browser and the link can't be replayed
-   past the booking window. Signed/verified with the per-instance `roomKey`.
+   past the booking window. Signed/verified with the per-instance `roomKey`, which every workspace
+   shares, so `verifiedLiveKitRoom` also looks up the room's booking in the request's workspace.
+   Every route that takes a room token starts there.
 2. **Access token** — the real LiveKit HS256 JWT (video grants) the SDK joins with; minted on
    demand by the token-exchange endpoint. `VerifyAccessToken` re-checks it server-side for the host
    model below.
@@ -1440,10 +1442,10 @@ unaffected.
 
 **Host authority — `authorizeHost`, the key invariant.** Two booking links exist (attendee +
 host). A host action is authorized if the caller is **either**:
-- the **durable host** (`hostRoomOrOwner`) — holds a host *room token*, OR is the signed-in booking
+- the **durable host** — holds a host *room token*, OR is the signed-in booking
   owner (so an owner who opened the attendee link still drives the meeting); **or**
-- the **current reassigned host** — proven by verifying their *access token* (`VerifyAccessToken`)
-  and confirming that identity currently has `metadata="host"` via `ListParticipants`.
+- the **current reassigned host** — proven by verifying their *access token* (`VerifyAccessToken`),
+  which has to be for the same room, and confirming that identity currently has `metadata="host"` via `ListParticipants`.
 
 Clients therefore send **both** `t` (room token) and `at` (access token) on every host call.
 Reassignment only flips a participant's metadata; without the access-token path a temp host would
