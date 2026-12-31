@@ -76,28 +76,14 @@ func (h *Handler) sendPasswordReset(ctx context.Context, userID, email string) {
 		return
 	}
 
-	link := h.resetLinkBase() + "/admin/reset-password?token=" + raw
+	// ⚠️ With ADMIN_SPA=off this page is a 404 on every host, so on such a deployment the email is
+	// sent but its link leads nowhere; see the merge notes in CHANGELOG.md.
+	link := h.workspaceURL() + "/admin/reset-password?token=" + raw
 	if m := h.getMailer(); m != nil {
 		if err := m.Send(ctx, resetPasswordMessage(email, link)); err != nil {
 			h.logger.ErrorContext(ctx, "password reset: send email", "error", err, "user_id", userID)
 		}
 	}
-}
-
-// resetLinkBase is the origin the emailed reset link points at. Single-tenant: BASE_URL,
-// where the admin console lives, as upstream wrote it. Multi-tenant (this fork): the
-// workspace's own public host. Both password routes are HostWorkspace-scoped, and the
-// token row is written under that workspace, so a link on the identity host would resolve
-// no workspace there (404) and could never find its own token through row-level security.
-//
-// ⚠️ With ADMIN_SPA=off the /admin/reset-password page this links to is a 404 on every
-// host, so on such a deployment the email is sent but its link leads nowhere; see the
-// merge notes in CHANGELOG.md.
-func (h *Handler) resetLinkBase() string {
-	if h.multiTenant && h.ws != nil && h.ws.PublicHost != "" {
-		return "https://" + h.ws.PublicHost
-	}
-	return h.baseURL
 }
 
 // ResetPassword handles POST /v1/auth/password/reset — consumes a reset token and

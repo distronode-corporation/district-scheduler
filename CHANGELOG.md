@@ -53,7 +53,16 @@ links, payments and addresses are checked for what they belong to.
 
 ### Video rooms
 
-- **A room link works in the workspace of its booking.** Links that were already sent keep working.
+- **A room link works in the workspace of its booking.** A link that opened the room before still
+  does.
+
+### Several workspaces on one server
+
+- **The confirmation of a paid booking links to the workspace's own host.** Its link to move or
+  cancel the booking led to the host of `BASE_URL`, where no booking page is.
+- **So do the links to a video room, an invitation to the team and a sign-in by email.** For a link
+  that was sent before, put the workspace's host in place of the other one: the rest of the address
+  is still right. Moving a booking also makes a new room link. With one workspace nothing changes.
 
 ### Connected services
 

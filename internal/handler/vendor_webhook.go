@@ -114,7 +114,13 @@ func (h *Handler) stripeEventWorkspace(ctx context.Context, sessionID, metadataB
 			return nil, false, err
 		}
 		if wsID != "" {
-			return h.workspaceForJob(wsID), true, nil
+			// With its public host, unlike workspaceForJob: a payment sends the confirmation
+			// email, whose links go there.
+			ws, err := h.workspaceByID(ctx, wsID)
+			if err != nil {
+				return nil, false, err
+			}
+			return h.forWorkspace(ws), true, nil
 		}
 	}
 	return nil, false, nil
