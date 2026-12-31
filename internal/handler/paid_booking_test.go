@@ -347,6 +347,13 @@ func TestBookPage_afterCheckout(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(body, `const CHECKOUT = "`+want+`";`) {
 			t.Errorf("%s%s: %d, header %q; want the state %q in the page", slug, query, rec.Code, rec.Header().Get("X-Checkout-State"), want)
 		}
+		pane, hint := "m-cal", `class="hint">`
+		if want != "" {
+			pane, hint = "m-right", `class="hint hidden">`
+		}
+		if !strings.Contains(body, `<main class="card `+pane+`"`) || !strings.Contains(body, hint) {
+			t.Errorf("%s%s: want the page to open on %s, and the hint to pick a day %q", slug, query, pane, hint)
+		}
 		if got := rec.Header().Get("X-Checkout-State"); got != want {
 			t.Errorf("%s%s: X-Checkout-State = %q; want %q", slug, query, got, want)
 		}
