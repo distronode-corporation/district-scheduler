@@ -323,8 +323,10 @@ keyed on the address alone all of its authenticated traffic to one tenant would 
 single budget, and the busiest caller would spend it for everyone else. That is why a rate
 limited route that needs a sign-in puts `RequireAuth` outside the limiter.
 
-The platform's own routes (sign-in with a provider, OAuth registration and tokens) do not look
-at the host, so there the bucket is the client IP alone. Each limiter remembers at most 10,000
+The platform's own routes (sign-in with a provider, the session hand-off, OAuth registration and
+tokens) do not look at the host, so there the bucket is the client IP alone, for all workspaces
+together. Starting a provider sign-in, its callback and the hand-off have a limit of 60 a minute
+each, so that an office behind one address can sign in at the same time. Each limiter remembers at most 10,000
 callers; when it is full, a new caller takes another one's place. Single-tenant is unchanged:
 the client IP alone.
 

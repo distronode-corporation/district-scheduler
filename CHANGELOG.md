@@ -33,6 +33,9 @@ memory it may take.
   as one client. That was so before, but now a server of yours that calls the public endpoints
   for that workspace counts with them, and all sign-ins with a provider count as one client too.
   docs/MULTI_TENANT.md ("Rate-limit buckets") has the details.
+- **An instance with one workspace too:** a limited route that needs a sign-in now checks the
+  sign-in first and counts afterwards, so a request without a valid one gets a 401, never a 429,
+  and does not use up the limit. IPv6 clients in one /64 share a count.
 - **There is no database change and no new setting.** You can go back to 0.10.0 by starting its
   image again.
 
@@ -42,16 +45,21 @@ memory it may take.
   workspace host and client address before it.** All API keys and sessions of one user share one
   count. On the public endpoints (slots, bookings, the assistant, manage links) an API key makes no
   difference to the count.
-- **Sign-in with a provider and the MCP client registration and tokens count per client address
-  only.** They answer on every host, so the host is no longer part of the count.
+- **Sign-in with a provider, the session hand-off, and the MCP client registration and tokens count
+  per client address only.** They answer on every host, so the host is no longer part of the count.
+- **Provider sign-in and the hand-off have more room.** Starting a sign-in, its callback and the
+  hand-off shared one limit of 10 a minute. Each now has 60 a minute of its own, so that an office
+  behind one address can sign in at the same time.
 - **An IPv6 client counts per /64,** on an instance with one workspace too.
 - **Each limit remembers at most 10,000 clients at a time.** When it is full, a new client takes
   the place of another one, whose count starts again.
 
 ### Image uploads
 
-- **An avatar, logo or banner is refused when opening it would take more than 64 MB of memory.**
-  The size is worked out from the start of the file, before the image is opened. The answer is the
+- **An avatar, logo or banner is refused when opening it is expected to take more than 64 MB of
+  memory.** That is an estimate for one image, made from the start of the file before it is opened,
+  not a limit on the server: two can be open at once, resizing takes some more, and the server
+  itself needs memory too. Give a container room above that, 512 MB for example. The answer is the
   same 400 as for more than 25 megapixels, and it names the size that would be accepted. The usual
   JPEG of a camera or phone is still accepted up to 25 megapixels, an 8-bit PNG up to about 14, a
   16-bit PNG or a lossless WebP up to about 7. A progressive JPEG takes several times more memory

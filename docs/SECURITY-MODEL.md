@@ -106,8 +106,12 @@ Saltzer and Schroeder's principles, with where each shows up:
   configure the whole process answer 403 to a tenant (MULTI_TENANT.md, "What a tenant
   credential cannot do").
 - **Least common mechanism.** Rate-limit buckets key on the signed-in user, or on the
-  workspace host and the client address, so one tenant cannot spend another's budget. Credential lookups run on a separate handle
-  from tenant-bound queries.
+  workspace host and the client address, so on those routes one tenant cannot spend
+  another's budget. The platform's own routes (sign-in with a provider, the session
+  hand-off, OAuth registration and tokens) key on the client address alone, so there everyone
+  behind one address shares a budget, across workspaces too. Visitors behind one address, or in
+  one IPv6 /64, share the budget of a workspace's public routes. Credential lookups run on a
+  separate handle from tenant-bound queries.
 - **Psychological acceptability.** Safe paths are the easy ones: one environment variable
   enables a feature, the admin UI defaults to STARTTLS, and refusals name the field and the
   accepted value instead of failing silently.

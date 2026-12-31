@@ -453,16 +453,25 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, logger *slog.Logger
 	mux.HandleFunc("POST /v1/auth/password/reset", loginRL(h.Scoped(handler.HostWorkspace, (*H).ResetPassword)))
 
 	// OAuth login (browser sessions for admin UI).
-	authRL := platformRateLimit(10, time.Minute)
-	mux.HandleFunc("GET /v1/auth/login", authRL(h.Platform((*H).LoginGoogle)))
-	mux.HandleFunc("GET /v1/auth/callback", authRL(h.Platform((*H).CallbackGoogle)))
-	mux.HandleFunc("GET /v1/auth/microsoft/login", authRL(h.Platform((*H).LoginMicrosoft)))
-	mux.HandleFunc("GET /v1/auth/microsoft/callback", authRL(h.Platform((*H).CallbackMicrosoft)))
+	//
+	// These routes count per client address for the whole instance, and an office shares one
+	// address. One sign-in is a start and a callback, so each has its own limit, and so has
+	// the hand-off below. 60 a minute lets an office of 30 sign in at the same minute, each
+	// with one more try. None of the three tries a password: a start finds the workspace and
+	// redirects, a callback needs the state cookie of its start before anything is fetched,
+	// and a hand-off token is signed.
+	loginStartRL := platformRateLimit(60, time.Minute)
+	loginCallbackRL := platformRateLimit(60, time.Minute)
+	ssoRL := platformRateLimit(60, time.Minute)
+	mux.HandleFunc("GET /v1/auth/login", loginStartRL(h.Platform((*H).LoginGoogle)))
+	mux.HandleFunc("GET /v1/auth/callback", loginCallbackRL(h.Platform((*H).CallbackGoogle)))
+	mux.HandleFunc("GET /v1/auth/microsoft/login", loginStartRL(h.Platform((*H).LoginMicrosoft)))
+	mux.HandleFunc("GET /v1/auth/microsoft/callback", loginCallbackRL(h.Platform((*H).CallbackMicrosoft)))
 	// Signed session hand-off from an external identity system. Registered
 	// unconditionally and gated inside the handler on the shared secret, so an
 	// unconfigured instance answers 404 rather than exposing whether the route exists
-	// at all. Same limiter as the OAuth callbacks: it is an unauthenticated endpoint
-	// that does an HMAC and a write.
+	// at all. Limited like the OAuth callbacks: it is an unauthenticated endpoint that
+	// does an HMAC and a write.
 	//
 	// ⛔ Platform, on the identity host, because there is no tenant Host to resolve
 	// from and no credential yet — the TOKEN is the credential, and the workspace is
@@ -470,7 +479,7 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, logger *slog.Logger
 	// that claim and names workspace_id explicitly on every row it writes; the
 	// platform handle binds '', so an omitted column would seat the user and their
 	// session in the default workspace (D11).
-	mux.HandleFunc("GET /v1/auth/sso", authRL(h.Platform((*H).SSOHandoff)))
+	mux.HandleFunc("GET /v1/auth/sso", ssoRL(h.Platform((*H).SSOHandoff)))
 	mux.HandleFunc("POST /v1/auth/logout", h.Scoped(handler.HostWorkspace, (*H).Logout))
 	// Sign out everywhere. Own sessions for anyone; someone else's for an admin, which
 	// is the offboarding half. Also cuts that user's MCP OAuth tokens. Credential
