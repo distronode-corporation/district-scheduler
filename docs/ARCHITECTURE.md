@@ -1384,7 +1384,8 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   rebuild of the `bookings.status` CHECK.) The booker is redirected to Stripe Checkout.
 - **Webhook confirms.** `POST /v1/stripe/webhook` (public, signature-authenticated) handles
   `checkout.session.completed` → `confirmPaidBooking` flips `pending→paid` (idempotent via a
-  conditional UPDATE), records the charged amount, and **dispatches side-effects in the
+  conditional UPDATE that also names the booking's own checkout, `stripe_session_id`), records the
+  charged amount, and **dispatches side-effects in the
   background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired`
   (+ a 45-min worker backstop) releases unpaid holds, freeing the slot.
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,

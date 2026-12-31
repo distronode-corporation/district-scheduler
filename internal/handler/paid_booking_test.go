@@ -160,6 +160,15 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		t.Errorf("an over-long Idempotency-Key: %d, want 400", code)
 	}
 
+	// A checkout that is not this booking's does not mark it paid, although the event is
+	// signed and names the booking.
+	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.completed", "cs_other", paidID, "paid"), false); code != http.StatusOK {
+		t.Errorf("another checkout completed: %d, want 200", code)
+	}
+	if _, p := state(paidID); p != "pending" {
+		t.Errorf("another checkout changed the payment to %s", p)
+	}
+
 	// A forged event is refused and writes nothing; a signed one marks it paid once.
 	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.completed", "cs_test_1", paidID, "paid"), true); code != http.StatusBadRequest {
 		t.Errorf("forged event: %d, want 400", code)
@@ -199,6 +208,12 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		t.Errorf("an unpaid completion changed the payment to %s", p)
 	}
 	_ = signedStripeEvent(t, h, `{"type":"invoice.paid","data":{"object":{}}}`, false)
+	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.expired", "cs_other", heldID, "unpaid"), false); code != http.StatusOK {
+		t.Errorf("another checkout expired: %d, want 200", code)
+	}
+	if s, _ := state(heldID); s != "confirmed" {
+		t.Errorf("another checkout released the hold: %s", s)
+	}
 	if code := signedStripeEvent(t, h, checkoutEvent("checkout.session.expired", "cs_test_2", heldID, "unpaid"), false); code != http.StatusOK {
 		t.Errorf("expiry: %d", code)
 	}

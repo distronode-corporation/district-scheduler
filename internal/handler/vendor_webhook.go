@@ -90,8 +90,9 @@ func (h *Handler) livekitEventWorkspace(ctx context.Context, egressID, room stri
 //
 // The session or refund id is preferred over the payload's metadata: `bookings.stripe_session_id` is a
 // column we wrote when we created the session, whereas metadata is a field that travels in the
-// event. The metadata booking id is the fallback for a session created before that column was
-// populated, and even then the workspace comes from the ROW rather than the payload.
+// event. The metadata booking id is routing context only: it can locate the workspace whose secret
+// must verify the event, but every checkout mutation separately requires the event's session id to
+// match the authoritative value stored on that booking.
 //
 // A failed read is an error, not "no row": the caller must not acknowledge the event.
 func (h *Handler) stripeEventWorkspace(ctx context.Context, sessionID, metadataBookingID string) (*Handler, bool, error) {

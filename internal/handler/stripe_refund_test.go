@@ -34,8 +34,8 @@ func newRefundTestSetup(t *testing.T) (*Handler, *db.DB, string) {
 	if _, err := database.Exec(`INSERT INTO event_types (id,user_id,slug,name,duration_minutes) VALUES ('et-pay',?,'et-pay','E',30)`, ownerID); err != nil {
 		t.Fatalf("event type: %v", err)
 	}
-	if _, err := database.Exec(`INSERT INTO bookings (id,event_type_id,host_id,start_at,end_at,status,payment_status,stripe_payment_intent_id)
-		VALUES ('b-pay','et-pay',?,'2099-01-01T10:00:00Z','2099-01-01T10:30:00Z','confirmed','paid','pi_test_123')`, ownerID); err != nil {
+	if _, err := database.Exec(`INSERT INTO bookings (id,event_type_id,host_id,start_at,end_at,status,payment_status,stripe_session_id,stripe_payment_intent_id)
+		VALUES ('b-pay','et-pay',?,'2099-01-01T10:00:00Z','2099-01-01T10:30:00Z','confirmed','paid','cs_1','pi_test_123')`, ownerID); err != nil {
 		t.Fatalf("booking: %v", err)
 	}
 	return h, database, ownerID
@@ -421,8 +421,8 @@ func TestConfirmPaidBooking_releasedHoldIsRefundedNotConfirmed(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"re_test","status":"succeeded"}`))
 	})
 	ctx := context.Background()
-	h.confirmPaidBooking(ctx, "b-pay", "pi_late", 5000, "usd")
-	h.confirmPaidBooking(ctx, "b-pay", "pi_late", 5000, "usd") // Stripe redelivers
+	h.confirmPaidBooking(ctx, "b-pay", "cs_1", "pi_late", 5000, "usd")
+	h.confirmPaidBooking(ctx, "b-pay", "cs_1", "pi_late", 5000, "usd") // Stripe redelivers
 
 	var status string
 	var amount int
@@ -528,7 +528,7 @@ func TestRefundReleasedHold_movesTheChangeTime(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	// Stripe refuses for now, so the payment stays recorded as paid with its refund queued.
-	if err := h.confirmPaidBooking(context.Background(), "b-pay", "pi_late", 4200, "cad"); err != nil {
+	if err := h.confirmPaidBooking(context.Background(), "b-pay", "cs_1", "pi_late", 4200, "cad"); err != nil {
 		t.Fatal(err)
 	}
 	if got := paymentStatusOf(t, database); got != "paid" {
@@ -566,5 +566,26 @@ func TestJobStripeRefund_refundedEvenIfAnInlineAttemptRevertedTheClaim(t *testin
 	}
 	if got := paymentStatusOf(t, database); got != "refunded" {
 		t.Fatalf("payment_status = %q after Stripe refunded; want refunded", got)
+	}
+}
+
+// TestPaidBooking_paidInAnotherCurrency: Stripe can let the booker pay in their own
+// currency, and with older API versions the event then carries that amount. The checkout is
+// the booking's own, so the payment counts.
+func TestPaidBooking_paidInAnotherCurrency(t *testing.T) {
+	h, database, _ := newRefundTestSetup(t)
+	h.SetMailer(&captureMailer{}, "https://calnode.example.com")
+	mustExec(t, database, `UPDATE event_types SET price_cents = 2500, currency = 'cad' WHERE id = 'et-pay'`)
+	mustExec(t, database, `UPDATE bookings SET payment_status = 'pending', stripe_payment_intent_id = '' WHERE id = 'b-pay'`)
+	if err := h.confirmPaidBooking(context.Background(), "b-pay", "cs_1", "pi_1", 1840, "usd"); err != nil {
+		t.Fatal(err)
+	}
+	var amount int
+	var currency string
+	if err := database.QueryRow(`SELECT amount_paid_cents, amount_paid_currency FROM bookings WHERE id = 'b-pay'`).Scan(&amount, &currency); err != nil {
+		t.Fatal(err)
+	}
+	if got := paymentStatusOf(t, database); got != "paid" || amount != 1840 || currency != "usd" {
+		t.Errorf("payment = %s, %d %s; want paid, 1840 usd as Stripe says", got, amount, currency)
 	}
 }
