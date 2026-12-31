@@ -36,15 +36,14 @@ func TestSignInRoutes_anOfficeBehindOneAddress(t *testing.T) {
 		}
 	}
 
-	for range 15 {
-		get("/v1/auth/login")
-	}
-	if got := get("/v1/auth/microsoft/login"); got != http.StatusTooManyRequests {
-		t.Errorf("start number 61 in a minute = %d; want 429", got)
-	}
-	for _, path := range []string{"/v1/auth/callback", "/v1/auth/sso?token=x"} {
-		if got := get(path); got == http.StatusTooManyRequests {
-			t.Errorf("GET %s = 429 after only the starts were used up", path)
+	for _, path := range []string{"/v1/auth/microsoft/login", "/v1/auth/microsoft/callback", "/v1/auth/sso?token=x"} {
+		for i := 46; i <= 60; i++ {
+			if got := get(path); got == http.StatusTooManyRequests {
+				t.Fatalf("%s request %d unexpectedly limited", path, i)
+			}
+		}
+		if got := get(path); got != http.StatusTooManyRequests {
+			t.Errorf("%s request 61 = %d; want 429", path, got)
 		}
 	}
 }

@@ -324,8 +324,8 @@ single budget, and the busiest caller would spend it for everyone else. That is 
 limited route that needs a sign-in puts `RequireAuth` outside the limiter.
 
 The platform's own routes (sign-in with a provider, the session hand-off, OAuth registration and
-tokens) do not look at the host, so there the bucket is the client IP alone, for all workspaces
-together. Starting a provider sign-in, its callback and the hand-off have a limit of 60 a minute
+tokens) count by client address across all workspaces. The sign-in and hand-off handlers still
+enforce their own workspace checks. Starting a provider sign-in, its callback and the hand-off have a limit of 60 a minute
 each, so that an office behind one address can sign in at the same time. Each limiter remembers at most 10,000
 callers; when it is full, a new caller takes another one's place. Single-tenant is unchanged:
 the client IP alone.

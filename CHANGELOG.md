@@ -46,7 +46,8 @@ memory it may take.
   count. On the public endpoints (slots, bookings, the assistant, manage links) an API key makes no
   difference to the count.
 - **Sign-in with a provider, the session hand-off, and the MCP client registration and tokens count
-  per client address only.** They answer on every host, so the host is no longer part of the count.
+  per client address only.** Their rate limits apply across workspace hosts. Provider sign-in starts
+  and session hand-offs still validate the workspace host.
 - **Provider sign-in and the hand-off have more room.** Starting a sign-in, its callback and the
   hand-off shared one limit of 10 a minute. Each now has 60 a minute of its own, so that an office
   behind one address can sign in at the same time.
