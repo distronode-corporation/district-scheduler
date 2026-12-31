@@ -18,12 +18,19 @@ func TestDecodeReply(t *testing.T) {
 		{"one byte too many", `{"a":"123"}`, "", true},
 		{"not JSON", `<html>`, "", true},
 		{"empty", ``, "", true},
+		{"a line end after it", "{\"a\":\"1\"}\n", "1", false},
+		{"more after its end", `{"a":"1"}x`, "", true},
 	} {
 		var got struct{ A string }
 		err := DecodeReply(strings.NewReader(c.reply), 10, &got)
 		if (err != nil) != c.err || (!c.err && got.A != c.want) || (err == ErrReplyTooLarge) != (len(c.reply) > 10) {
 			t.Errorf("%s: %q, %v", c.name, got.A, err)
 		}
+	}
+	// What comes after the value counts too, however early the value ends.
+	const limit = 64 << 10
+	if err := DecodeReply(strings.NewReader(`{"a":"1"}`+strings.Repeat(" ", limit)), limit, new(any)); err != ErrReplyTooLarge {
+		t.Errorf("a short value in a long reply: %v; want %v", err, ErrReplyTooLarge)
 	}
 	endless := &countingReader{}
 	if err := DecodeReply(endless, 1000, new(any)); err != ErrReplyTooLarge || endless.n > 1001 {

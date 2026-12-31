@@ -14,13 +14,15 @@ const MaxReply = 4 << 20
 // ErrReplyTooLarge is returned for a reply over its limit.
 var ErrReplyTooLarge = errors.New("the reply is too large")
 
-// DecodeReply decodes one JSON value from a reply of at most limit bytes, and never reads more
+// DecodeReply decodes a reply that is one JSON value of at most limit bytes, and never reads more
 // than that. The size a service announces is not relied on.
 func DecodeReply(r io.Reader, limit int64, v any) error {
-	lr := &io.LimitedReader{R: r, N: limit + 1}
-	err := json.NewDecoder(lr).Decode(v)
-	if lr.N == 0 {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > limit {
 		return ErrReplyTooLarge
 	}
-	return err
+	return json.Unmarshal(body, v)
 }
