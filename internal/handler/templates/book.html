@@ -749,13 +749,14 @@ body {
 
     btn.disabled = true; btn.textContent = t('confirming'); errEl.textContent = '';
 
+    const day = pickedDate, slot = pickedSlot; // another one can be picked before the answer is here
     try {
       const r = await fetch('/v1/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event_type_slug: SLUG,
-          start_at: pickedSlot.start,
+          start_at: slot.start,
           name: form.name.value.trim(),
           email: form.email.value.trim(),
           phone: form.elements.phone?.value.trim() || "",
@@ -802,7 +803,7 @@ body {
       document.querySelector('#confirm-view h3').textContent = t('booking_confirmed');
       document.querySelector('#confirm-view .sub').textContent = t('confirmation_email_sent');
       document.querySelector('#confirm-view .confirm-icon').classList.remove('hidden');
-      $('confirm-time').textContent = `${fmtDate(pickedDate)} · ${fmtTime(pickedSlot.start)}`;
+      $('confirm-time').textContent = `${fmtDate(day)} · ${fmtTime(slot.start)}`;
       document.querySelector('#confirm-view .sub').classList.toggle('hidden', !!booked && booked.will_email_attendee === false);
       showView('confirm-view');
 
@@ -816,8 +817,8 @@ body {
           booking_id: booked && booked.id,
           event_type_slug: SLUG,
           event_type_name: EVENT_NAME,
-          start_at: pickedSlot.start,
-          end_at: pickedSlot.end,
+          start_at: slot.start,
+          end_at: slot.end,
           status: 'confirmed',
           location: (booked && booked.location_value) || '',
           host_name: (booked && Array.isArray(booked.hosts)) ? booked.hosts.map(function (h) { return h.name; }).join(', ') : '',

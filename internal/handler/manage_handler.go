@@ -228,6 +228,7 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "start_at must be RFC3339")
 		return
 	}
+	newStart = newStart.Truncate(time.Second) // checked as it is saved (booking.Service.Reschedule)
 
 	b, err := h.bookingSvc.ValidateManageToken(r.Context(), token)
 	if errors.Is(err, booking.ErrTokenNotFound) {

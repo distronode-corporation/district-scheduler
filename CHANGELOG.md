@@ -49,7 +49,10 @@ links, payments and addresses are checked for what they belong to.
   moment: ask again before it. A checkout that has expired no longer holds the delete.
 - **A second booking on the page a booker came back to from Stripe shows its own confirmation**, not
   the payment of the first one.
-- **An appointment is saved in whole seconds.** A `start_at` with a fraction is accepted as before.
+- **An appointment is saved in whole seconds**, and the calendars, the opening hours and the minimum
+  notice are checked for that second. A `start_at` with a fraction is accepted as before.
+- **The confirmation on the booking page names the time that was booked**, also when another day is
+  picked while the booking is on its way.
 - **A booking whose checkout expired, or whose bank debit failed, no longer has the
   `payment_status` `pending`.** It is cancelled, with the reason "payment not completed".
 - **After the checkout, the page says "Payment received" when the payment is there.** Until then it

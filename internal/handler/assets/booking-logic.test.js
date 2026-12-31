@@ -150,7 +150,7 @@ function bookingPage(state, booked) {
     });
   }
   const page = { title: element('#confirm-view h3'), sub: element('#confirm-view .sub'),
-    icon: element('#confirm-view .confirm-icon'), confirmation: element('confirm-view'),
+    icon: element('#confirm-view .confirm-icon'), confirmation: element('confirm-view'), time: element('confirm-time'),
     error: element('form-error'), timers: [], polls: [], conversions: [] };
   const slot = { start: '2099-06-15T10:00:00Z', end: '2099-06-15T10:30:00Z' };
   vm.runInNewContext(script, {
@@ -176,12 +176,14 @@ function bookingPage(state, booked) {
   const click = (id, found, dataset) =>
     element(id).send('click', { target: { closest: selector => (selector === found ? { dataset } : null) } });
   return Object.assign(page, {
+    settle,
     // The next question to the server whether the payment is there, and its answer.
     async ask() { page.timers.shift()(); await settle(); },
     async answer(now) { page.polls.shift()({ headers: { get: () => now } }); await settle(); },
-    async pickDay() { await settle(); click('cal', '.cd', { ds: '2099-06-15', y: '2099', m: '5', d: '15' }); await settle(); },
+    async pickDay(d = '15') { await settle(); click('cal', '.cd', { ds: `2099-06-${d}`, y: '2099', m: '5', d }); await settle(); },
+    pickTime() { click('slots-list', '.slot-btn', { i: '0' }); },
     async book() {
-      click('slots-list', '.slot-btn', { i: '0' });
+      page.pickTime();
       element('booking-form').send('submit', { preventDefault() {},
         target: { name: { value: 'Ada' }, email: { value: 'ada@example.com' }, elements: {} } });
       await settle();
@@ -230,6 +232,22 @@ test('book.html: the page asks no more about a checkout once another day is pick
   await page.ask();
   assert.equal(page.polls.length, 0);
   assert.equal(page.timers.length, 0);
+});
+
+test('book.html: the confirmation is about the time that was booked, whatever is picked meanwhile', async () => {
+  for (const another of [page => page.pickDay('16'), async page => { await page.pickDay('16'); page.pickTime(); }]) {
+    let answer;
+    const page = bookingPage('', new Promise(resolve => { answer = resolve; }));
+    await page.pickDay('15');
+    await page.book();
+    await another(page);
+    answer({ ok: true, status: 201, json: async () => ({ id: 'b1' }) });
+    await page.settle();
+    assert.equal(page.error.textContent, '');
+    assert.equal(page.confirmation.classList.contains('hidden'), false);
+    assert.match(page.time.textContent, /\b15\b/);
+    assert.doesNotMatch(page.time.textContent, /\b16\b/);
+  }
 });
 
 test('book.html: a held time whose payment page is lost is not called confirmed', async () => {

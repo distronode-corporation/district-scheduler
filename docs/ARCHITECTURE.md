@@ -1391,7 +1391,8 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   transaction and tries it once before it answers Stripe. `checkout.session.expired` and
   `checkout.session.async_payment_failed` (+ a 45-min worker backstop) release unpaid holds, freeing
   the slot. A checkout that completes unpaid saves its payment intent on the `pending` booking. A
-  workspace is not deleted while Stripe has not said how a checkout ended (docs/MULTI_TENANT.md).
+  workspace deletion waits for the checkout outcome for up to 21 days after booking
+  (docs/MULTI_TENANT.md).
 - **Refund on cancel** for paid bookings — fires from the shared `cancelSideEffects`, so admin,
   manage-link, and MCP cancels all refund. Only Stripe's `succeeded` makes a booking
   `refunded`. A refund that is `pending` or `requires_action` leaves it `refunding`, and the
