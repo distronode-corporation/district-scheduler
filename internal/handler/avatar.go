@@ -5,8 +5,6 @@ import (
 	"image/jpeg"
 	"net/http"
 	"regexp"
-
-	"github.com/disintegration/imaging"
 )
 
 // validUserID bounds the path segment ServeAvatar looks up. User ids are lowercase hex
@@ -40,19 +38,16 @@ func (h *Handler) UploadAvatar(w http.ResponseWriter, r *http.Request) {
 	// Shared with the branding uploaders, which is the point: this endpoint is the one
 	// that most needs the dimension guard, because it is the only image upload NOT
 	// restricted to admins - any authenticated member can reach it.
-	img, userMsg, err := decodeUploadedImage(file, "avatar")
+	// Fitted within 400×400, preserving aspect ratio; never upscaled.
+	resized, userMsg, err := decodeUploadedImage(r.Context(), file, "avatar", 400, 400)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "avatar: read body", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+		h.writeUploadDecodeError(w, r, "avatar", err)
 		return
 	}
 	if userMsg != "" {
 		h.writeError(w, http.StatusBadRequest, userMsg)
 		return
 	}
-
-	// Fit within 400×400, preserving aspect ratio; never upscale.
-	resized := imaging.Fit(img, 400, 400, imaging.Lanczos)
 
 	// Encode to JPEG.
 	var out bytes.Buffer

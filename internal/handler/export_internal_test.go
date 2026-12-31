@@ -87,3 +87,21 @@ func StripeClientCachedForTest(h *Handler) bool {
 func STTBaseURLForWorkspaceForTest(h *Handler, workspaceID string) string {
 	return h.forWorkspace(&Workspace{ID: workspaceID}).sttBaseURL()
 }
+
+// HoldDecodeSlotsForTest takes every image-decode slot, as that many uploads decoding at
+// once would, and returns the func that gives them back. It lets the external tests see
+// what an upload gets while the decoder is saturated, through the real handlers.
+func HoldDecodeSlotsForTest() (release func()) {
+	for range maxConcurrentDecodes {
+		decodeSlots <- struct{}{}
+	}
+	return func() {
+		for range maxConcurrentDecodes {
+			<-decodeSlots
+		}
+	}
+}
+
+// BytesAllocatedBy is minAllocated for the external tests: the fewest heap bytes fn
+// allocated over three runs with the collector off.
+func BytesAllocatedBy(fn func()) uint64 { return minAllocated(fn) }

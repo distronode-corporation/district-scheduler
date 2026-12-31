@@ -2,12 +2,20 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"strings"
 	"testing"
 )
+
+// decodeForTest runs the shared upload decode with the banner's fit, the largest of the
+// three (1600x800), so a test image up to that size comes back at its own dimensions.
+func decodeForTest(file io.Reader, label string) (image.Image, string, error) {
+	return decodeUploadedImage(context.Background(), file, label, 1600, 800)
+}
 
 // pngOfSize encodes a real PNG of the given dimensions. A uniform image compresses
 // extremely well, which is exactly the property a decompression bomb exploits: the bytes
@@ -42,7 +50,7 @@ func TestDecodeUploadedImage_rejectsDecompressionBomb(t *testing.T) {
 	t.Logf("%dx%d PNG is only %d KB on the wire but %d megapixels decoded (~%d MB as Gray, ~%d MB as NRGBA)",
 		dim, dim, len(bomb)/1024, (dim*dim)/1_000_000, (dim*dim)/(1<<20), (dim*dim*4)/(1<<20))
 
-	img, userMsg, err := decodeUploadedImage(bytes.NewReader(bomb), "banner")
+	img, userMsg, err := decodeForTest(bytes.NewReader(bomb), "banner")
 	if err != nil {
 		t.Fatalf("unexpected internal error: %v", err)
 	}
@@ -56,7 +64,7 @@ func TestDecodeUploadedImage_rejectsDecompressionBomb(t *testing.T) {
 
 // A normal image must still work - a guard that rejects everything is not a fix.
 func TestDecodeUploadedImage_acceptsOrdinaryImage(t *testing.T) {
-	img, userMsg, err := decodeUploadedImage(bytes.NewReader(pngOfSize(t, 1200, 400)), "banner")
+	img, userMsg, err := decodeForTest(bytes.NewReader(pngOfSize(t, 1200, 400)), "banner")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -74,7 +82,7 @@ func TestDecodeUploadedImage_acceptsOrdinaryImage(t *testing.T) {
 // A camera-sized photo is the case the cap must NOT break: someone uploading a phone or
 // DSLR shot as a banner is ordinary use, not an attack.
 func TestDecodeUploadedImage_acceptsCameraSizedPhoto(t *testing.T) {
-	_, userMsg, err := decodeUploadedImage(bytes.NewReader(pngOfSize(t, 4032, 3024)), "banner") // 12 MP
+	_, userMsg, err := decodeForTest(bytes.NewReader(pngOfSize(t, 4032, 3024)), "banner") // 12 MP
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -85,7 +93,7 @@ func TestDecodeUploadedImage_acceptsCameraSizedPhoto(t *testing.T) {
 
 // Non-images are refused on content type, before any decode is attempted.
 func TestDecodeUploadedImage_rejectsNonImage(t *testing.T) {
-	_, userMsg, err := decodeUploadedImage(strings.NewReader("<html><body>not an image</body></html>"), "logo")
+	_, userMsg, err := decodeForTest(strings.NewReader("<html><body>not an image</body></html>"), "logo")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -102,7 +110,7 @@ func TestDecodeUploadedImage_shortInputDoesNotMisclassify(t *testing.T) {
 	if len(tiny) >= 512 {
 		t.Skipf("1x1 PNG is %d bytes, not short enough to exercise the path", len(tiny))
 	}
-	img, userMsg, err := decodeUploadedImage(bytes.NewReader(tiny), "logo")
+	img, userMsg, err := decodeForTest(bytes.NewReader(tiny), "logo")
 	if err != nil {
 		t.Fatalf("a %d-byte PNG produced an internal error: %v", len(tiny), err)
 	}
@@ -123,7 +131,7 @@ func TestDecodeUploadedImage_shortInputDoesNotMisclassify(t *testing.T) {
 // preamble.
 func TestDecodeUploadedImage_avatarPathIsGuarded(t *testing.T) {
 	bomb := pngOfSize(t, 12000, 12000)
-	img, userMsg, err := decodeUploadedImage(bytes.NewReader(bomb), "avatar")
+	img, userMsg, err := decodeForTest(bytes.NewReader(bomb), "avatar")
 	if err != nil {
 		t.Fatalf("unexpected internal error: %v", err)
 	}
