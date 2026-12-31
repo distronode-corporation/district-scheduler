@@ -110,7 +110,9 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	// context.Background(): they outlive the request, and the scoped handler is safe to carry
 	// into them because a workspace handle pins no connection (D5).
 	switch ev.Type {
-	case "checkout.session.completed":
+	// A payment that takes longer (a bank debit) is unpaid at the first of these and sends the
+	// second when the money is there.
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
 		sess, perr := ev.Session()
 		if perr != nil {
 			break

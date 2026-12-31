@@ -1383,7 +1383,8 @@ and webhook signature verification (HMAC-SHA256 over `t.payload`, constant-time,
   confirmation side-effects **deferred**. (A separate `payment_status` column avoids a SQLite
   rebuild of the `bookings.status` CHECK.) The booker is redirected to Stripe Checkout.
 - **Webhook confirms.** `POST /v1/stripe/webhook` (public, signature-authenticated) handles
-  `checkout.session.completed` → `confirmPaidBooking` flips `pending→paid` (idempotent via a
+  `checkout.session.completed` and `checkout.session.async_payment_succeeded` (a bank debit that
+  is paid later) → `confirmPaidBooking` flips `pending→paid` (idempotent via a
   conditional UPDATE that also names the booking's own checkout, `stripe_session_id`), records the
   charged amount, and **dispatches side-effects in the
   background** (acks in <200ms, well under Stripe's retry window). `checkout.session.expired`

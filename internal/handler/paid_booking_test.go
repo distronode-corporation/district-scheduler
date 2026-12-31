@@ -245,3 +245,61 @@ func TestPaidBooking_holdsTheSlotUntilStripeSaysPaid(t *testing.T) {
 		t.Errorf("webhook with no Stripe: %d, want 503", code)
 	}
 }
+
+// TestPaidBooking_paymentThatTakesLonger: a bank debit is not paid when the checkout ends.
+// Stripe says so with a second event, days later sometimes. In time it confirms the booking;
+// after the hold is released the money goes back, once.
+func TestPaidBooking_paymentThatTakesLonger(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	seedFullAvailability(t, h, apiKey)
+	srv := httptest.NewServer(&fakeCheckout{}) // refuses every refund, so each stays queued
+	defer srv.Close()
+	sc, err := stripe.New("sk_test_paid", "pk_test_paid", testWebhookSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.SetAPIBase(srv.URL)
+	h.SetStripe(sc)
+	slug := "debit-" + uid.New()[:8]
+	createEventType(t, h, apiKey, `{"slug":"`+slug+`","name":"Strategy call","duration_minutes":30}`)
+	if code, out := patchET(t, h, apiKey, slug, `{"price_cents":2500,"currency":"cad"}`); code != http.StatusOK {
+		t.Fatalf("set price: %d %v", code, out)
+	}
+
+	for i, c := range []struct {
+		name            string
+		released        bool
+		status, payment string
+		refunds         int
+	}{
+		{"in time", false, "confirmed", "paid", 0},
+		{"after the hold is released", true, "cancelled", "paid", 1},
+	} {
+		session := fmt.Sprintf("cs_test_%d", i+1)
+		code, out := postPaidBooking(t, h, slug, fmt.Sprintf("2026-06-15T1%d:00:00Z", i), fmt.Sprintf("payer%d@example.com", i), "")
+		if code != http.StatusOK {
+			t.Fatalf("%s: book: %d %v", c.name, code, out)
+		}
+		id := out["booking_id"].(string)
+		events := []string{checkoutEvent("checkout.session.completed", session, id, "unpaid")}
+		if c.released {
+			events = append(events, checkoutEvent("checkout.session.expired", session, id, "unpaid"))
+		}
+		paid := checkoutEvent("checkout.session.async_payment_succeeded", session, id, "paid")
+		for _, body := range append(events, paid, paid) { // Stripe delivers twice now and then
+			if code := signedStripeEvent(t, h, body, false); code != http.StatusOK {
+				t.Fatalf("%s: event: %d", c.name, code)
+			}
+		}
+		var status, payment, intent string
+		var refunds int
+		if err := database.QueryRow(`SELECT status, payment_status, COALESCE(stripe_payment_intent_id, ''),
+			(SELECT COUNT(*) FROM jobs WHERE type = 'stripe.refund' AND payload LIKE '%' || b.id || '%')
+			FROM bookings b WHERE id = ?`, id).Scan(&status, &payment, &intent, &refunds); err != nil {
+			t.Fatal(err)
+		}
+		if status != c.status || payment != c.payment || intent != "pi_"+session || refunds != c.refunds {
+			t.Errorf("%s: %s/%s intent %q, %d refund jobs; want %s/%s and %d", c.name, status, payment, intent, refunds, c.status, c.payment, c.refunds)
+		}
+	}
+}
