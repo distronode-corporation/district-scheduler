@@ -54,6 +54,7 @@ This guide covers a generic Docker deploy and a step-by-step **Railway** deploy
 | `CALNODE_ENCRYPTION_KEY` | **prod: yes** | — | KEK input (Argon2id). **Required when `BASE_URL` is https** — the app refuses to start without it. Use a long random string: `openssl rand -hex 32`. **Losing it makes encrypted data unrecoverable** unless you set the recovery secret below. |
 | `CALNODE_RECOVERY_SECRET` | recommended | — | Escrow secret so the data key can be recovered if the encryption key is rotated/lost. Store it somewhere separate. |
 | `CALNODE_SSO_SHARED_SECRET` | no | — | HMAC key for the signed session hand-off (`GET /v1/auth/sso`). Unset ⇒ that endpoint **404s**. Anything holding this secret can mint a session and create a user, so treat it like the encryption key: `openssl rand -hex 32`, env only, never in the admin UI. |
+| `CALNODE_BOOTSTRAP_TOKEN` | **single-tenant: until first owner exists** | — | Out-of-band bearer required by both first-owner routes (`POST /v1/setup` and `POST /v1/auth/claim`). Generate it with `openssl rand -hex 32`; values shorter than 32 characters are refused at boot. Unset ⇒ both routes **404**, even on an empty database. Enter it only on the first-run screen, then remove it and restart after the owner exists. Multi-tenant owners are provisioned through the platform API instead. |
 | `METRICS_TOKEN` | no | — | Bearer token for `GET /metrics` (Prometheus text exposition). Unset ⇒ that endpoint **404s**, so an instance never publishes its request volume, booking rate or queue depth by accident. Scrape with `Authorization: Bearer $METRICS_TOKEN`; a wrong token gets the same 404 as an unconfigured one. |
 | `METRICS_ALLOW_UNAUTHENTICATED_FROM` | no | — | Comma-separated CIDRs whose requests may scrape `GET /metrics` with **no** bearer, for a collector that cannot hold a per-target secret. ⛔ Matched against the **TCP peer**, never a forwarded header, because here the address *is* the credential. So the endpoint must not be reachable through a proxy inside the allowed range. Empty ⇒ off, and the bearer is the only way in. |
 | `ADMIN_SPA` | no | `on` | `off` answers **404** on `GET /admin`, `GET /admin/` and everything under it, so a platform whose own console already has every admin surface does not ship a second one on each tenant host. ⛔ **Honoured only in multi-tenant mode**: a self-hoster has no other admin UI, so `off` on a single-tenant instance is ignored and said so at boot rather than locking the operator out. Values are `on` and `off` only; `true`/`false` are refused at boot, because the fallback is `on` and a value nobody can read exactly would serve the console the operator wrote the variable to remove. See §11 for what the bare root serves with it off. |
@@ -113,8 +114,9 @@ new_env() (
 new_env scheduler.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET \
   CALNODE_PLATFORM_TOKEN CALNODE_SSO_SHARED_SECRET
 
-# Single-tenant: no platform API, so no token for it
-new_env scheduler-single.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET
+# Single-tenant: no platform token; add the one-time bootstrap capability
+new_env scheduler-single.env CALNODE_ENCRYPTION_KEY CALNODE_RECOVERY_SECRET \
+  CALNODE_BOOTSTRAP_TOKEN
 ```
 
 Start every later container with the same file, and keep a copy of it somewhere else.
@@ -139,7 +141,11 @@ and member avatars) are rows in the database like everything else (migration 000
 so they survive a restart and travel with a workspace's export. `DATA_DIR` is no longer
 read.
 
-Upstream's image, single-tenant on SQLite:
+This repository's current source, single-tenant on SQLite:
+
+```bash
+docker build -t calnode .
+```
 
 ```bash
 docker run -d -p 3000:3000 \
@@ -147,11 +153,11 @@ docker run -d -p 3000:3000 \
   --env-file scheduler-single.env \
   -e DATABASE_URL=sqlite:///data/calnode.db \
   -v calnode-data:/data \
-  ghcr.io/calnode/calnode:latest
+  calnode
 ```
 
-(Or swap in your own build: `docker build -t calnode .` from the repo root, then
-use `calnode` in place of the image name above.)
+Upstream's published image is separately versioned; follow the bootstrap guidance
+shipped with that image rather than assuming it contains this repository's controls.
 
 Put a TLS-terminating reverse proxy in front (Caddy/nginx/Traefik). **The proxy
 must forward the original `Host` header** — the CSRF check compares
@@ -167,7 +173,7 @@ Railway auto-detects the `Dockerfile` and builds it. Steps:
 2. **Add a volume** mounted at **`/data`** (Service → Settings → Volumes).
 3. **Set variables** (Service → Variables):
    - `BASE_URL=https://<your-domain>` (with scheme)
-   - `CALNODE_ENCRYPTION_KEY`, `CALNODE_RECOVERY_SECRET` (generate, keep safe)
+   - `CALNODE_ENCRYPTION_KEY`, `CALNODE_RECOVERY_SECRET`, `CALNODE_BOOTSTRAP_TOKEN` (generate, keep safe)
    - `DATABASE_URL=sqlite:///data/calnode.db`
    - (email / Google / Litestream as needed)
    - **Don't** set `PORT` — Railway injects `8080`, and the app honours it.
@@ -454,8 +460,12 @@ video rooms (§7) need no per-host account at all.
 
 ## 9. First run
 
-Open `https://<your-domain>/` → it redirects to `/admin/`. On a fresh database
-you'll be guided through **first-run setup** (create the owner account). Then:
+Copy `CALNODE_BOOTSTRAP_TOKEN` from the deployment secret store before opening the
+service. Open `https://<your-domain>/` → it redirects to `/admin/`. On a fresh
+database you'll be guided through **first-run setup**; enter that token to create
+the owner account. The same token cannot create another privileged user after the
+first transaction commits. Remove `CALNODE_BOOTSTRAP_TOKEN` and restart, which
+turns both bootstrap routes into 404s. Then:
 Settings → Email, → Google OAuth, → Branding (logo, business name), and create your
 first event type + availability.
 

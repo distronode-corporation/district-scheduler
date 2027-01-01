@@ -7,6 +7,7 @@
 	let name = $state('');
 	let email = $state('');
 	let password = $state('');
+	let bootstrapToken = $state('');
 	let timezone = $state(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
 	let submitting = $state(false);
 	let error = $state('');
@@ -28,7 +29,10 @@
 		try {
 			const res = await fetch('/v1/auth/claim', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${bootstrapToken}`
+				},
 				body: JSON.stringify({ name: name.trim(), email: email.trim().toLowerCase(), password, timezone })
 			});
 			const data = await res.json().catch(() => ({}));
@@ -65,6 +69,11 @@
 		{/if}
 
 		<form onsubmit={claim} class="space-y-4">
+			<div class="space-y-1.5">
+				<Label for="bootstrap-token">Bootstrap token</Label>
+				<Input id="bootstrap-token" type="password" autocomplete="off" bind:value={bootstrapToken} required minlength={32} />
+				<p class="text-xs text-muted-foreground">The CALNODE_BOOTSTRAP_TOKEN from your deployment environment</p>
+			</div>
 			<div class="space-y-1.5">
 				<Label for="name">Full name</Label>
 				<Input id="name" type="text" autocomplete="name" bind:value={name} required />

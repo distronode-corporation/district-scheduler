@@ -50,6 +50,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *db.DB, logger *sl
 	h.SetSecureCookie(cfg.CookieSecure)
 	h.SetEncKey(cfg.EncryptionKey)
 	h.SetSSOSecret(cfg.SSOSharedSecret)
+	h.SetBootstrapToken(cfg.BootstrapToken)
 	// ADMIN_SPA is a multi-tenant switch: a single-tenant instance has no other admin
 	// UI, so an operator who set it there is told it did nothing rather than being left
 	// to wonder why /admin/ still answers. AdminSPAEnabled is the only expression that
@@ -431,15 +432,18 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, logger *slog.Logger
 	// Records that the money of such a refund went back without Stripe.
 	mux.HandleFunc("POST /v1/platform/workspaces/{id}/refunds/{bookingId}/returned", h.Platform((*H).ReturnRefund))
 
-	// Bootstrap — public, once-only
-	mux.HandleFunc("POST /v1/setup", h.Platform((*H).Setup))
+	// Bootstrap — once-only and authorised by the out-of-band capability before
+	// the request reaches either first-user implementation.
+	mux.HandleFunc("POST /v1/setup", h.RequireBootstrap(h.Platform((*H).Setup)))
 
 	// Auth status (public — drives login page rendering).
 	mux.HandleFunc("GET /v1/auth/status", h.Scoped(handler.HostWorkspace, (*H).AuthStatus))
 
-	// First-user claim (public — only succeeds when no users exist).
+	// First-user claim. The limiter remains outside the capability check so token
+	// guesses are throttled too; RequireBootstrap still runs before tenant lookup,
+	// JSON parsing, password hashing or privileged writes.
 	claimRL := RateLimit(5, time.Minute)
-	mux.HandleFunc("POST /v1/auth/claim", claimRL(h.Scoped(handler.HostWorkspace, (*H).Claim)))
+	mux.HandleFunc("POST /v1/auth/claim", claimRL(h.RequireBootstrap(h.Scoped(handler.HostWorkspace, (*H).Claim))))
 
 	// Email + password login.
 	loginRL := RateLimit(10, time.Minute)

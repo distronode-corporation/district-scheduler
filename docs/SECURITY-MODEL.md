@@ -23,6 +23,7 @@ Related documents: [AUDIT.md](../AUDIT.md) (how to audit it yourself),
 | Admin authority: sessions, API keys, MCP OAuth tokens | They control every setting and booking in a workspace. |
 | Tenant separation (multi-tenant mode) | One workspace must never read or change another's rows. |
 | The encryption root: `CALNODE_ENCRYPTION_KEY` and `CALNODE_RECOVERY_SECRET` | They unwrap every encrypted column. |
+| The bootstrap capability: `CALNODE_BOOTSTRAP_TOKEN` | It authorizes the one transition from an empty single-tenant database to its first privileged user. |
 
 ## 2. Threat model
 
@@ -57,7 +58,8 @@ operator's own TLS proxy, and the security of the vendors' services themselves.
    every authenticated REST route sits behind it. The MCP endpoint (`/mcp`) has its own
    guard, an OAuth bearer token checked by `RequireBearerToken` and
    `MCPCallerMiddleware`. The manage page is authorized by an unguessable per-booking
-   token, not by a session.
+   token, not by a session. Before either first-user route reaches its privileged write,
+   `RequireBootstrap` independently requires the out-of-band bootstrap bearer.
 3. **Workspace to workspace (multi-tenant mode).** PostgreSQL row-level security under an
    application role that cannot bypass it is the boundary, not application code. See
    [MULTI_TENANT.md, "The isolation model"](MULTI_TENANT.md#the-isolation-model).
@@ -81,7 +83,8 @@ Saltzer and Schroeder's principles, with where each shows up:
   returns nothing rather than everything. Startup refuses `MULTI_TENANT` on SQLite, without
   a second admin DSN, or with two DSNs naming one role. Production
   refuses to start without `CALNODE_ENCRYPTION_KEY` (`internal/keyvault`). An unknown
-  `Host` is a 404, never a default tenant. When a selected conflict calendar cannot
+  `Host` is a 404, never a default tenant. Unset `CALNODE_BOOTSTRAP_TOKEN` makes both
+  first-user routes 404 even when the users table is empty. When a selected conflict calendar cannot
   be read, the booking itself fails closed: it is re-checked against the external calendars
   before it is created and refused if that check fails (the slot list stays visible, marked
   as incomplete). Outgoing SMTP upgrades with STARTTLS unless the operator

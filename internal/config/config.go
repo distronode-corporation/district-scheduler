@@ -92,6 +92,11 @@ type Config struct {
 	// provision workspaces does not advertise that it could.
 	PlatformToken string
 
+	// BootstrapToken is the out-of-band capability required by both HTTP paths
+	// that can create the first privileged user. Empty disables those paths; it
+	// never falls back to "the users table is empty" as authorization.
+	BootstrapToken string
+
 	// Email / SMTP
 	SMTPConnectHost string
 	SMTPConnectPort string
@@ -290,6 +295,7 @@ func Load() *Config {
 	cfg.EncryptionKey = os.Getenv("CALNODE_ENCRYPTION_KEY")
 	cfg.RecoverySecret = os.Getenv("CALNODE_RECOVERY_SECRET")
 	cfg.SSOSharedSecret = os.Getenv("CALNODE_SSO_SHARED_SECRET")
+	cfg.BootstrapToken = os.Getenv("CALNODE_BOOTSTRAP_TOKEN")
 	cfg.MetricsToken = os.Getenv("METRICS_TOKEN")
 	cfg.MetricsAllowUnauthenticatedFrom = splitCSV(getEnv("METRICS_ALLOW_UNAUTHENTICATED_FROM", ""))
 	// PUBLIC_BASE_URL overrides the booker-facing host (custom/vanity domain).
@@ -362,6 +368,13 @@ func (c *Config) Validate() error {
 	case c.MeetingRecording == "", strings.EqualFold(c.MeetingRecording, "on"), strings.EqualFold(c.MeetingRecording, "off"):
 	default:
 		return fmt.Errorf("MEETING_RECORDING: %q is not a valid value; use on or off", c.MeetingRecording)
+	}
+
+	// The bootstrap bearer crosses the instance-owner boundary. Empty is safe —
+	// both bootstrap routes are then absent — but a configured value must be long
+	// enough to be a generated capability rather than a guessable password.
+	if c.BootstrapToken != "" && len(c.BootstrapToken) < 32 {
+		return errors.New("CALNODE_BOOTSTRAP_TOKEN must be at least 32 characters; generate one with `openssl rand -hex 32`")
 	}
 
 	if !c.MultiTenant {

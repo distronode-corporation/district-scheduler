@@ -215,6 +215,44 @@ func TestCredentialScopedRoutesAuthenticateFirst(t *testing.T) {
 	t.Logf("checked %d credential-scoped routes", checked)
 }
 
+// Both ways to create the first privileged user must cross the same out-of-band
+// capability boundary. The handlers' users-empty transaction makes that capability
+// single-use; this source assertion prevents a new registration from bypassing it.
+func TestBootstrapRoutesRequireCapabilityFirst(t *testing.T) {
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatalf("read server.go: %v", err)
+	}
+
+	want := map[string]bool{
+		"POST /v1/setup":      false,
+		"POST /v1/auth/claim": false,
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		for pattern := range want {
+			if !strings.Contains(line, `mux.HandleFunc("`+pattern+`"`) {
+				continue
+			}
+			want[pattern] = true
+			authAt := strings.Index(line, "h.RequireBootstrap(")
+			if authAt < 0 {
+				t.Errorf("bootstrap route lacks RequireBootstrap:\n    %s", strings.TrimSpace(line))
+				continue
+			}
+			for _, scoped := range []string{"h.Platform(", "h.Scoped("} {
+				if scopeAt := strings.Index(line, scoped); scopeAt >= 0 && authAt > scopeAt {
+					t.Errorf("RequireBootstrap must wrap %s on %s:\n    %s", scoped, pattern, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+	for pattern, seen := range want {
+		if !seen {
+			t.Errorf("bootstrap route %q is no longer registered where the capability assertion can inspect it", pattern)
+		}
+	}
+}
+
 // TestPlatformRoutesAreTheIdentityHostSet pins the list against D11, which names
 // exactly which surfaces belong to BASE_URL rather than to a workspace's public
 // host. A route joining or leaving this set is a decision about which host serves
