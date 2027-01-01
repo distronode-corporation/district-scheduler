@@ -378,28 +378,34 @@ func TestCancelByToken_success(t *testing.T) {
 	}
 }
 
+// A body without a reason, or one that does not decode to its end, cancels without a reason.
 func TestCancelByToken_noReason(t *testing.T) {
-	h, database, apiKey, _ := setupWorkspaceWithDB(t)
-	slug, _ := seedEventTypeHTTP(t, h, apiKey)
+	for _, body := range []string{`{}`, `{"reason":"changed plans","reason":false}`} {
+		h, database, apiKey, _ := setupWorkspaceWithDB(t)
+		slug, _ := seedEventTypeHTTP(t, h, apiKey)
 
-	bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
-	tok := issueTestToken(t, database, bookingID)
+		bookingID := createBookingViaHTTP(t, h, slug, "2026-06-20T09:00:00Z")
+		tok := issueTestToken(t, database, bookingID)
 
-	req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/cancel", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.SetPathValue("token", tok)
-	rec := httptest.NewRecorder()
-	h.CancelByToken(rec, req)
+		req := httptest.NewRequest(http.MethodPost, "/manage/"+tok+"/cancel", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("token", tok)
+		rec := httptest.NewRecorder()
+		h.CancelByToken(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200 — body: %s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Status string `json:"status"`
-	}
-	json.Unmarshal(rec.Body.Bytes(), &resp)
-	if resp.Status != "cancelled" {
-		t.Errorf("status = %q; want cancelled", resp.Status)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 — body: %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Status             string `json:"status"`
+			CancellationReason string `json:"cancellation_reason"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Status != "cancelled" || resp.CancellationReason != "" {
+			t.Errorf("%s: status %q with reason %q; want cancelled with none", body, resp.Status, resp.CancellationReason)
+		}
 	}
 }
 

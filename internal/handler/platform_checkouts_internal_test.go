@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/stripe"
 )
 
@@ -93,7 +94,7 @@ func TestStartBookingCheckout_noLinkForABookingThatIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc.SetAPIBase(srv.URL)
-	url, err := h.startBookingCheckout(context.Background(), sc, "deleted", 2500, "cad", "Call", "et-pay", "a@example.com")
+	url, err := h.startBookingCheckout(context.Background(), sc, &booking.Booking{ID: "deleted"}, 2500, "cad", "Call", "et-pay", "a@example.com")
 	if url != "" || err == nil || !strings.Contains(err.Error(), "booking was deleted") {
 		t.Errorf("checkout = %q, %v; want no link and the missing booking", url, err)
 	}

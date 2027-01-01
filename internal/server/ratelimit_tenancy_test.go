@@ -145,10 +145,38 @@ func TestRateLimitKey_portIsNotPartOfTheBucket(t *testing.T) {
 	if bare != upper {
 		t.Errorf("keys differ by case: %q vs %q", bare, upper)
 	}
-	// ⚠️ The `ip:` namespace arrived with credential keys, which added a second kind of caller half.
-	// It is there so a credential hash can never collide with an address and so a key
-	// read out of a dump says which kind of caller it counts.
+	// The `ip:` namespace keeps anonymous keys distinct from canonical workspace/user
+	// keys and makes the kind of caller visible in a dump.
 	if bare != "book.acme.test|ip:203.0.113.7" {
 		t.Errorf("key = %q; want the workspace host and the client IP", bare)
+	}
+}
+
+// A CDN, then the operator's own proxy, then the server: both hops are trusted and both
+// passed the client's address on. Visitors of one workspace count apart, a client that
+// sends its own X-Forwarded-For counts under the address the CDN saw, and a server that
+// calls the public routes of two workspaces from one address has a count in each.
+func TestRateLimit_behindACDNAndAProxy(t *testing.T) {
+	const (
+		proxy  = "10.42.0.5:41000"
+		edge   = "173.245.48.10"
+		acme   = "book.acme.test"
+		globex = "book.globex.test"
+	)
+	probe := newLimiterProbe(t, true, []string{"10.42.0.0/16", "173.245.48.0/20"})
+	for _, step := range []struct {
+		name, host, forwardedFor string
+		want                     int
+	}{
+		{"a visitor", acme, "203.0.113.10, " + edge, http.StatusOK},
+		{"the same visitor again", acme, "203.0.113.10, " + edge, http.StatusTooManyRequests},
+		{"the same visitor with a header of its own", acme, "198.51.100.99, 203.0.113.10, " + edge, http.StatusTooManyRequests},
+		{"another visitor", acme, "198.51.100.20, " + edge, http.StatusOK},
+		{"a server, for the first workspace", acme, "192.0.2.10, " + edge, http.StatusOK},
+		{"the same server, for the second", globex, "192.0.2.10, " + edge, http.StatusOK},
+	} {
+		if got := probe.serve(step.host, proxy, step.forwardedFor); got != step.want {
+			t.Errorf("%s = %d; want %d", step.name, got, step.want)
+		}
 	}
 }

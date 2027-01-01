@@ -38,11 +38,11 @@ magic link), and every route says which of the two it uses.
 
 | key | meaning |
 |---|---|
-| `MULTI_TENANT` | `1`, `true`, `t`, `yes` is NOT accepted: the value is parsed with `strconv.ParseBool`, and anything it rejects (`yes`, `on`) silently means off |
+| `MULTI_TENANT` | `1`, `t` or `true` turns it on. The value is parsed with `strconv.ParseBool`, and anything it rejects (`yes`, `on`) silently means off |
 | `DATABASE_URL` / `DATABASE_ADMIN_URL` | the pair above |
 | `CALNODE_PLATFORM_TOKEN` | bearer for `/v1/platform/*`. Unset ⇒ those routes 404 |
 | `CALNODE_SSO_SHARED_SECRET` | HMAC key for the session hand-off. **Required** if Google or Microsoft login is configured: the callbacks hand off through it |
-| `TRUSTED_PROXY_CIDRS` | networks whose forwarded headers are believed. Unset behind a proxy makes each workspace a single rate-limit bucket |
+| `TRUSTED_PROXY_CIDRS` | networks whose forwarded headers are believed. Unset behind a proxy makes each workspace a single rate-limit bucket. The proxy has to pass `X-Forwarded-For` on, see [Rate-limit buckets](#rate-limit-buckets) |
 | `CALNODE_ENCRYPTION_KEY` | as before, and it must travel with any workspace moved between instances |
 | `BASE_URL` | the identity host (below) |
 | `PUBLIC_BASE_URL` | **ignored**; each workspace's `public_host` replaces it |
@@ -53,20 +53,12 @@ magic link), and every route says which of the two it uses.
 
 ### `METRICS_ALLOW_UNAUTHENTICATED_FROM`
 
-`GET /metrics` is bearer-gated on `METRICS_TOKEN` and answers **404** without it, which is
-right for a publicly reachable endpoint and wrong for the one caller that has to read it.
-A Prometheus collector cannot hold this kind of secret: Grafana Alloy's annotation
-autodiscovery sends **one** bearer token file to every target it scrapes, so pointing it
-at `METRICS_TOKEN` would present this instance's token to every other annotation-scraped
-pod on the cluster. Measured consequence before this existed: the scrape 404'd about
-**5,755 times a day** fleet-wide and the fork published no metrics in any region.
+`GET /metrics` is bearer-gated on `METRICS_TOKEN` and answers **404** without it. This
+setting is for a collector that cannot send that token.
 
-Set it to the networks the collector dials from and those requests are served without a
-bearer. On a Kubernetes origin that is the **cluster's pod CIDR** — the value the
-`district-scheduler` manifest passes is the pod network of the cluster the pod runs in
-(k3s default `10.42.0.0/16`; the manifest is the manager's to set). Everything else about
-the route is unchanged: the bearer still works, and outside these networks the answer is
-the 404 it always was.
+Set it to the networks the collector dials from, as a comma-separated list of CIDRs or
+single IP addresses, and those requests are served without a bearer. The bearer still
+works, and outside these networks the answer is still the 404.
 
 ⛔ **Matched against the TCP peer, never a forwarded header** — not `X-Forwarded-For`, not
 `CF-Connecting-IP`, and not the trusted-proxy-resolved client IP that
@@ -77,14 +69,12 @@ limiter can afford the opposite trade because the worst outcome of a forged valu
 a shared bucket.
 
 ⚠️ **So the endpoint must not be reachable THROUGH a proxy inside the allowed range**, or
-every request arrives wearing that proxy's address. On this fleet the scrape is a pod
-dialling the pod IP on `:3000` directly, and public traffic reaches the booking hosts
-through Caddy on the node, which is a different path.
+every request arrives wearing that proxy's address. Let the collector dial the instance
+directly, and keep the proxy's own address out of the list.
 
 An unparseable entry is logged and dropped rather than fatal, following
-`TRUSTED_PROXY_CIDRS`: the consequence is that that network cannot scrape anonymously,
-which is the safe direction. The boot log names the list when it is in use, so "why is
-`/metrics` answering without a token" is readable without reading the environment.
+`TRUSTED_PROXY_CIDRS`: that network cannot scrape anonymously, and the other entries stay
+in use. When every entry parses, the boot log names the list.
 
 ### `ADMIN_SPA`
 
@@ -95,7 +85,7 @@ booking pages, the embed widget, the LiveKit room and the whole `/v1` tree are u
 and the routes stay **registered** — the 404 is served through the same middleware chain
 as every other response, so request ids, logging and the security headers are unchanged.
 
-⚠️ **The bare root is the exception, and it changed in M9.** `GET /{$}` used to redirect
+⚠️ **The bare root is the exception.** `GET /{$}` used to redirect
 to `/admin/`, so with the console off it was a bare 404 — on a tenant's own public host,
 where a 404 says "no such path" and what is true is "the console that used to be here is
 gone". Trimming a booking link back to the domain is a thing people do, and it read as a
@@ -129,11 +119,9 @@ retried. The calendar connect round trip
 (`?next=/v1/calendar/connect?provider=…&return_to=…`) is unaffected, and so is any other
 explicit `next` that lands outside the console.
 
-⛔ **An explicit `next` under `/admin` is refused too, and this said the opposite until
-F6.** The old rule — "the caller said where to land" — read as deference and was a
-bypass: native clients send `next=/admin/` on every hand-off, so with the console off the
-guard fired for nobody, and the person got the exact failure it exists to prevent one
-step later, with the token spent and the session already seated. The comparison is on the
+⛔ **An explicit `next` under `/admin` is refused too.** A client that sends `next=/admin/`
+would otherwise pass the guard, and the person would land on the 404 with the token spent
+and the session already seated. The comparison is on the
 normalised path (percent-decoded, `..` resolved, case-sensitive because `ServeMux`
 matches bytes), so `/%61dmin/` is refused and `/admin/../book/x` is allowed — it lands
 outside the console, which is what the browser would do with it too.
@@ -166,23 +154,32 @@ Three layers, and each catches what the others cannot.
 1. **Row-level security.** Every tenant table has `ENABLE ROW LEVEL SECURITY` and one policy
    comparing `workspace_id` to `current_setting('app.workspace_id', true)`. An unset or empty
    setting matches no row, so an unbound statement is silently empty rather than silently global.
-   ⚠️ `FORCE ROW LEVEL SECURITY` is deliberately **not** used: it would apply the policy to the
-   table owner too, and in single-tenant mode the ordinary DSN *is* the owner — every existing
-   deployment whose DSN is not a superuser would go blind. `ENABLE` alone already isolates a
-   non-owner role, which is what the application role is.
+   ⚠️ Both `ENABLE` and `FORCE ROW LEVEL SECURITY` are set at boot (`db.EnableRLS`), and only
+   with `MULTI_TENANT`, never in the migration. `FORCE` applies the policy to the table owner
+   too, and in single-tenant mode the ordinary DSN *is* the owner: a deployment whose DSN is
+   not a superuser would go blind. `workspaces` and `refunds_returned_outside` are enabled
+   without `FORCE` (item 3).
 2. **Per-statement binding.** A handle from `OpenPair` carries a workspace. Before each statement
    it takes a pooled connection, runs `SELECT set_config('app.workspace_id', $1, false)`, runs the
    statement there, and releases the connection when the statement finishes. Nothing is pinned
    between statements, so a handle is safe to copy into a goroutine that outlives its request.
    ⛔ `Prepare` is refused on a bound handle: a prepared statement is re-prepared on whatever
    connection the pool hands it, which would run unbound — silently empty rather than an error.
-3. **Explicit predicates where there is no policy.** Four tables are exempt because they are not
-   per tenant: `workspaces`, `crypto_keystore`, `goose_db_version`, `oauth_clients`, plus
-   `sso_nonces` (a token id is global — the question "has this token been spent" must not depend on
-   which workspace it names). `refunds_returned_outside` names a workspace and still has no policy:
-   row-level security is on for it, so the application role neither reads nor writes it, and its rows
-   outlive the workspace. Anything reading those, and everything on the platform handle, names
-   its own `workspace_id` in every statement, because there is no policy behind it.
+3. **Explicit predicates where there is no policy.** Four tables have no `workspace_id` and no
+   row-level security, because they hold no tenant data: `crypto_keystore` (one wrapped key per
+   process), `goose_db_version` (migration bookkeeping), `oauth_clients` (a registration belongs
+   to the client application; the grant per tenant is in `oauth_access_tokens`) and `sso_nonces`
+   (a token id is global: the question "has this token been spent" must not depend on which
+   workspace it names). Statements on them use the table's own columns.
+   `workspaces`, the tenant root, has no `workspace_id` either, its `id` is the workspace: every
+   role may read it under a SELECT-only policy, and only the platform handle writes it.
+   `refunds_returned_outside` names a workspace and still has no policy: row-level security is on
+   for it, so the application role neither reads nor writes it, and its rows outlive the
+   workspace. It is looked up by the payment, not by the workspace.
+   The platform handle bypasses the policies, so there the statement itself has to keep to the
+   tenant: the platform API's handlers name `workspace_id`. What works for all tenants at once
+   does not, on purpose: the worker's queue and cleanups, and the lookups that find out the
+   tenant (below).
 
 ### The platform handle, and the one rule about it
 
@@ -292,16 +289,14 @@ The reasoning, per row:
   message on a password already sent. `server_url` is a bring-your-own-server
   field, so single-tenant keeps the narrow metadata-only block: a Nextcloud or Radicale on
   the operator's LAN is the intended configuration. Here the string is a tenant's and the
-  private network it reaches is the operator's — the pod network, the node's exporters, the
-  media plane — so every dial and every redirect hop goes through `netutil.ResolveSafe`, the
+  private network it reaches is the operator's, so every dial and every redirect hop goes through `netutil.ResolveSafe`, the
   guard webhook delivery already uses. ⛔ The error text is part of the fix: connect-success
   versus connect-failure, times a hostname the caller controls, is a port scan, so a refused
   dial produces the same sentence an unreachable server produces and names no address.
 - **A booking link is never renamed.** Upstream lets an event type's slug change until its
   first booking, because a booking is the first evidence the URL reached anyone. Here the
   platform is that evidence from the moment the event type exists: it addresses each
-  tenant's event types by slug and builds booking URLs from them (the voice agent books
-  `phone-consultation` by name), so a rename breaks booking with no booking row to have
+  tenant's event types by slug and builds booking URLs from them, so a rename breaks booking with no booking row to have
   warned about it. ⚠️ The refusal is on a CHANGE, not on the field: the embedded editor
   submits every field on every save, so the current slug (or a spelling slugify maps onto
   it) is accepted and ignored. The admin SPA still shows the field, because nothing it
@@ -317,23 +312,31 @@ directions, and fails on a `/v1/settings` route that is in neither table.
 
 ### Rate-limit buckets
 
-⛔ **In multi-tenant mode an authenticated request keys on its CREDENTIAL, not on its
-address.** The bucket is `(workspace host, caller)`, where the caller is a SHA-256 prefix of
-the `X-API-Key` header, the `Authorization: Bearer` value or the session cookie — whichever
-the request carries, in `RequireAuth`'s own precedence — and the resolved client IP when it
-carries none.
+In multi-tenant mode a request that `RequireAuth` has checked counts per **user**: the bucket
+is the workspace id and the user id, so all of a user's API keys and sessions share it. Every
+other request counts per **workspace host and resolved client IP**, with or without an API key, a
+bearer value or a session cookie. An IPv6 client counts per /64, on a single-tenant instance too.
 
 The address is the right identity for an anonymous booker and the wrong one for an API
 caller. A platform reaches every tenant host from a small number of egress addresses, so
-keyed on the address alone an entire region's authenticated traffic to one tenant shared a
-single 20-per-minute budget, and the busiest caller spent it on everyone else. That is the
-failure the `(workspace, IP)` pair was introduced to prevent, one dimension over.
+keyed on the address alone all of its authenticated traffic to one tenant would share a
+single budget, and the busiest caller would spend it for everyone else. That is why a rate
+limited route that needs a sign-in puts `RequireAuth` outside the limiter.
 
-The credential is hashed and read straight off the request: the limiter runs **before**
-`RequireAuth`, so it must not do a database read to decide whether to reject, and a raw
-bearer must not sit in a map key that outlives the request. It keys on what was
-**presented**, not on the user it resolves to, so an invalid key gets its own bucket rather
-than falling in with the anonymous ones. Single-tenant is unchanged: the client IP alone.
+The platform's own routes (sign-in with a provider, the session hand-off, OAuth registration and
+tokens) count by client address across all workspaces. The sign-in and hand-off handlers still
+enforce their own workspace checks. Starting a provider sign-in, its callback and the hand-off have a limit of 60 a minute
+each, so that an office behind one address can sign in at the same time. Each limiter remembers at most 10,000
+callers; when it is full, a new caller takes another one's place. Single-tenant is unchanged:
+the client IP alone.
+
+**Every proxy in front has to pass the client's address on.** With a CDN and then your own proxy,
+the header has to arrive as `X-Forwarded-For: <client>, <CDN address>`. Some proxies replace the
+header instead of adding to it. Caddy does that unless the sender is listed in the
+`trusted_proxies` of its `reverse_proxy` block, so list the CDN's ranges there as well as in
+`TRUSTED_PROXY_CIDRS`. If the client's address does not arrive, all visitors of a workspace share
+one bucket, a server that calls the public endpoints for that workspace shares it with them, and
+all sign-ins with a provider share one for the whole instance.
 
 ## The platform API
 
@@ -350,7 +353,7 @@ control plane from an instance that has none. A wrong token is 401.
   "defaults": {
     "embed_allowed_origins": ["https://acme.example"],
     "webhook": { "url": "https://hooks.acme.example/in", "secret": "<optional hex>",
-                 "fields": ["booking_id", "start_at"] },
+                 "fields": ["id", "start_at"] },
     "event_type": { "slug": "intro", "name": "Intro call", "duration_minutes": 30,
                     "min_notice_minutes": 60, "max_future_days": 60,
                     "availability": [{ "day_of_week": 1, "start_time": "09:00", "end_time": "17:00" }] },
@@ -368,7 +371,7 @@ Response: `{"api_key": "cno_…", "webhook_secret": "…"}` — **shown once**. 
 the workspace row, its `server_settings` row (`id = 1` per workspace, so existing `WHERE id = 1`
 reads need no change), the owner (with `iana_timezone = owner_timezone`, because availability is
 local `HH:MM` and defaulting the zone would move the workspace's hours), the first API key, the
-webhook subscribed to **every** event the codebase emits, the default event type, and the owner's
+webhook subscribed to every event except `booking.rsvp`, the default event type, and the owner's
 working hours. Either the tenant exists complete or it does not exist.
 
 `defaults.smtp.starttls` left out means on unless `tls` is true, the same default as
@@ -378,13 +381,10 @@ choice while `smtp_host` and `smtp_tls` stay the same.
 
 ⛔ **`defaults.event_type.availability` becomes the OWNER's working hours, not the event type's.**
 The rules are written as global rules (`event_type_id` NULL) belonging to the owner, despite where
-the field sits in the body; the name is the website client's and is kept. Slot generation offers
-the union of a host's global rules and the event type's own, and the District dashboard's Working
-Hours editor (and its overview) reads and writes global rules only, with no surface for
-per-event-type hours. Seeded against the event type, the defaults stacked invisibly under whatever
-the owner set there and could not be removed from it: a tenant that set 09:00-13:00 kept selling
-afternoons. The owner is created in the same transaction, so there are never existing global rules
-for these to collide with.
+the field sits in the body. Slot generation offers the union of a host's global rules and the event
+type's own, so hours seeded against the event type would stay on offer whatever the owner sets as
+their working hours. The owner is created in the same transaction, so there are never existing
+global rules for these to collide with.
 
 `defaults.embed_allowed_origins` and `defaults.stt_base_url` are per workspace and are READ: the public
 booking endpoints' CORS allowlist is the one stored for the workspace whose host the request names (an
@@ -528,7 +528,9 @@ deliver. After an outage, or with failed deliveries in the Stripe dashboard, res
 a payment whose event arrives after the delete has to be refunded in Stripe.
 
 A delete also ends the retries of a Zoom meeting that could not be deleted yet (`zoom.delete`
-jobs). It is not refused for that; such a meeting has to be deleted in Zoom.
+jobs), and of a reassigned booking's event on its former host's calendar, or an event that could
+not be saved (`calendar.delete` jobs). It is not refused for that; such a meeting has to be
+deleted in Zoom, and such an event in that calendar.
 
 ### The member API
 
@@ -711,11 +713,13 @@ and the delete then removes it. To move a workspace:
    the queued jobs of that workspace still run, on purpose: a payment is still recorded, and a
    refund still goes through.
 2. **Wait 45 minutes**, until every checkout that was open is over (above).
-3. **Export, and check the document before you delete.** A `stripe.refund` or `zoom.delete` job
-   that is `pending` or `running`, or a booking still at `refunding`, can finish between the
-   export and the delete, which then goes through while the document says it has not. Wait until
-   it is done, then export again. A `zoom.delete` job that `failed` can leave its meeting at Zoom:
-   check there, and delete it by hand if it still exists, because nothing will after the move.
+3. **Export, and check the document before you delete.** A `stripe.refund`, `zoom.delete` or
+   `calendar.delete` job that is `pending` or `running`, or a booking still at `refunding`, can
+   finish between the export and the delete, which then goes through while the document says it
+   has not. Wait until it is done, then export again. A `zoom.delete` job that `failed` can leave
+   its meeting at Zoom: check there, and delete it by hand if it still exists, because nothing
+   will after the move. The same goes for a failed `calendar.delete` job and the event its payload
+   names.
 4. **Delete at once.** Reminders and webhooks sent since the export are still queued in the
    document, and are sent again after the import.
 5. **Import** into the new instance. A new workspace is `active`; the document does not change that.
@@ -769,15 +773,15 @@ and nothing is disclosed either way. Single-tenant keeps the original verify-the
 |---|---|
 | **the data encryption key** | one wrapped DEK per process. An operator who can read the database can decrypt every workspace, and a workspace cannot move between instances without its key. The import fingerprint check makes the coupling loud rather than silent |
 | **the OAuth app credentials** | Google/Microsoft client id and secret identify the *instance* to the provider, not the tenant |
-| **rate-limit windows** | keyed `(workspace, credential-or-client-IP)` — see [Rate-limit buckets](#rate-limit-buckets) — but the counters live in one process |
+| **rate-limit windows** | keyed on the user, or on the workspace host and the client IP — see [Rate-limit buckets](#rate-limit-buckets) — but the counters live in one process |
 | **retention sweeps** | expired sessions, tokens and deliveries are purged globally: they are retention rules, not tenant logic |
 | **the security headers** | `nosniff`, `Referrer-Policy`, `Permissions-Policy` and conditional HSTS are set at the mux root for every response — see below. They describe the browser's relationship with this origin, which is a property of the deployment, not of the tenant whose host it happens to be |
 
 ## Response headers
 
 Every response from this instance carries four headers, set by one middleware at the mux
-root (M9) rather than by the handlers — which is where they used to live, so `/embed.js`,
-`/booking.css`, every JSON error and every 404 carried none at all:
+root rather than by the handlers, so `/embed.js`, `/booking.css`, every JSON error and
+every 404 carry them too:
 
 | header | value |
 |---|---|
@@ -805,10 +809,9 @@ header that browsers honour only over https, i.e. only where it was true anyway,
 requiring the allowlist would leave HSTS off on every deployment that has not set one.
 
 The public booking pages additionally set their own `Content-Security-Policy` and
-`X-Frame-Options: DENY` — those are per surface and unchanged. The strict policy now
-carries `'self'` in `script-src`, which it did not before M9: without it every same-origin
-script was refused, which is why Cloudflare's injected
-`/cdn-cgi/challenge-platform/scripts/jsd/main.js` was a console error on every booking page.
+`X-Frame-Options: DENY`; those are per surface. The strict policy carries `'self'` in
+`script-src`, so a same-origin script, such as one a CDN in front of the instance injects,
+is not refused.
 
 ## Operator checklist
 

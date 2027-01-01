@@ -14,7 +14,6 @@ import (
 	"github.com/calnode/calnode/internal/dbtime"
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
-	"github.com/disintegration/imaging"
 )
 
 // logoServePath is the served path for the workspace logo. The stored value carries a
@@ -202,10 +201,9 @@ func (h *Handler) UploadBrandingLogo(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	img, userMsg, err := decodeUploadedImage(file, "logo")
+	resized, userMsg, err := decodeUploadedImage(r.Context(), file, "logo", 600, 160)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "logo: read body", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+		h.writeUploadDecodeError(w, r, "logo", err)
 		return
 	}
 	if userMsg != "" {
@@ -213,11 +211,11 @@ func (h *Handler) UploadBrandingLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fit within 600×160, preserving aspect ratio; never upscale. Logos are not
-	// square, so we don't crop server-side (the client does any cropping) — the
-	// display height-constrains it to ~30px, and ~160px tall covers retina/larger
-	// page display while keeping the file small. BestCompression trims size further.
-	resized := imaging.Fit(img, 600, 160, imaging.Lanczos)
+	// decodeUploadedImage fitted it within 600×160, preserving aspect ratio and never
+	// upscaling. Logos are not square, so we don't crop server-side (the client does any
+	// cropping) — the display height-constrains it to ~30px, and ~160px tall covers
+	// retina/larger page display while keeping the file small. BestCompression trims
+	// size further.
 	var out bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := enc.Encode(&out, resized); err != nil {
@@ -272,10 +270,9 @@ func (h *Handler) UploadBrandingBanner(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	img, userMsg, err := decodeUploadedImage(file, "banner")
+	resized, userMsg, err := decodeUploadedImage(r.Context(), file, "banner", 1600, 800)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "banner: read body", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+		h.writeUploadDecodeError(w, r, "banner", err)
 		return
 	}
 	if userMsg != "" {
@@ -283,7 +280,6 @@ func (h *Handler) UploadBrandingBanner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resized := imaging.Fit(img, 1600, 800, imaging.Lanczos)
 	var out bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := enc.Encode(&out, resized); err != nil {

@@ -133,7 +133,7 @@ everything):
 - `get_meeting_notes(booking_id)` — the AI-generated Markdown notes for a booking's meeting.
 - `get_transcript(booking_id)` — the raw diarized transcript ("Speaker 0", "Speaker 1", …).
 
-**Webhooks** (register in **Settings → Webhooks**; booking-shaped payload, HMAC-SHA256
+**Webhooks** (register on the **Webhooks** page; booking-shaped payload, HMAC-SHA256
 signed):
 
 - `recording.completed` — a meeting's recording has finished and is in your bucket.

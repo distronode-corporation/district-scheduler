@@ -29,6 +29,7 @@ data-demo/
 .env
 .env.*
 !.env.example
+scheduler*.env
 
 # Go
 vendor/

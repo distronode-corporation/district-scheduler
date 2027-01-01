@@ -8,10 +8,10 @@ All notable changes to District Scheduler are recorded here. The format follows
 `ghcr.io/distronode-corporation/district-scheduler:edge` and `:sha-<short>`. Fork
 release tags (`vX.Y.Z`, which move `:latest` unless a newer release exists) are cut only on demand by the Release
 workflow, and there are no backports. The
-version headings below are therefore **upstream Calnode's**, kept so the two
-histories line up and so an entry can sit in the release it actually belongs to. Pin
-the digest of the image you tested. `[Unreleased]` is what `district` carries beyond
-upstream's newest release.
+headings `[0.9.1]`, `[0.10.0]` and `[0.10.1]` are this repository's own releases. From `[0.9.0]`
+down they are **upstream Calnode's**, kept so the two histories line up and so an entry
+can sit in the release it actually belongs to. Pin the digest of the image you tested.
+`[Unreleased]` is what `district` carries beyond its own newest release.
 
 **Pre-1.0 note:** while the `0.x` series lasts, a **minor** bump (e.g. `0.1` → `0.2`)
 may include breaking changes to the API, schema, or config. `1.0.0` will mark the
@@ -19,80 +19,91 @@ point at which the API and schema are declared stable.
 
 ## [Unreleased]
 
-### Fork
+## [0.10.1] - 2026-12-31
 
-Entries below are a mixture, and which is which decides where a patch should go:
+Rate limits count per signed-in user or per client address, and an image upload has a limit on the
+memory it may take.
 
-- **Fork-authored, merged upstream.** Written here, sent upstream, and merged there,
-  so they also appear in upstream's own changelog. Listed once, here, because on this
-  branch they have never been in a tagged release: duplicating an event type, the
-  empty-day and minimum-notice explanations, `TRUSTED_PROXY_CIDRS`, constraint
-  violations by error code, and the event-type creation fixes (all in upstream's
-  `[0.9.0]`), plus `FRAME_ANCESTORS` ([#40]) and the Zoom setup text ([#52]), which
-  merged upstream after 0.9.0 was tagged.
-- **Fork-authored, merged upstream since 0.9.0** (arrived back with the 2026-09-21 sync,
-  already present here): `fr-CA` ([#39]), sign-out-everywhere ([#41]), the disclosure
-  policy and Dependabot config ([#44]; this fork keeps its own `SECURITY.md` and
-  `dependabot.yml`), booker-address validation ([#45]), Microsoft calendars being
-  writable ([#55]) and moving or cancelling a CalDAV event as the account that holds it
-  ([#56]).
-- **Fork-authored, declined or superseded upstream.** `GET /metrics`, `STT_BASE_URL` and
-  the `booking.reminder` webhook event were offered in [#30], which was stacked on
-  PostgreSQL support and closed with it, so they stay fork-only; no fork pull request is
-  open upstream. Four were closed once upstream [#57] merged a different patch for the
-  same problem: the emailed password reset ([#53]), booking emails naming the booking's
-  host ([#50]; upstream #48), the booking-page honeypot ([#51]; upstream #33) and listing
-  every calendar on a CalDAV account ([#54]; upstream #42). The sync keeps this fork's
-  CalDAV listing (origin-pinned, selection-validated, no migration) and does not take
-  #42's `caldav_home_url` column; it takes #33's API field name (`hp_extra`) under this
-  fork's autofill-proof markup; and #48 and #50 were the same fix.
-- **Fork-only, and staying that way.** PostgreSQL support, `MULTI_TENANT` and
-  everything under it (the platform API, the signed session hand-off, `ADMIN_SPA`,
-  `MEETING_RECORDING`,
-  `PLATFORM_RETURN_ORIGINS`, the neutral tenant root, the booking link that cannot be
-  renamed), crash reporting (`SENTRY_DSN`), and the
-  `Dockerfile.district` image. PostgreSQL ([#29]) and `MULTI_TENANT` ([#31]) were
-  declined upstream in September 2026 on architectural grounds, so these will never
-  appear in an upstream changelog.
-- Anything carrying no note is upstream's, inherited.
+### Before you upgrade
 
-[#29]: https://github.com/Calnode/calnode/pull/29
-[#30]: https://github.com/Calnode/calnode/pull/30
-[#31]: https://github.com/Calnode/calnode/pull/31
-[#39]: https://github.com/Calnode/calnode/pull/39
-[#40]: https://github.com/Calnode/calnode/pull/40
-[#41]: https://github.com/Calnode/calnode/pull/41
-[#44]: https://github.com/Calnode/calnode/pull/44
-[#45]: https://github.com/Calnode/calnode/pull/45
-[#50]: https://github.com/Calnode/calnode/pull/50
-[#51]: https://github.com/Calnode/calnode/pull/51
-[#52]: https://github.com/Calnode/calnode/pull/52
-[#53]: https://github.com/Calnode/calnode/pull/53
-[#54]: https://github.com/Calnode/calnode/pull/54
-[#55]: https://github.com/Calnode/calnode/pull/55
-[#56]: https://github.com/Calnode/calnode/pull/56
-[#57]: https://github.com/Calnode/calnode/pull/57
+- **Several workspaces behind a CDN and a proxy of your own: check that the client's address
+  arrives.** The server needs `X-Forwarded-For: <client>, <CDN address>` and both networks in
+  `TRUSTED_PROXY_CIDRS`. Caddy replaces the header unless the CDN's ranges are in the
+  `trusted_proxies` of its `reverse_proxy` block. Without that, all visitors of a workspace count
+  as one client. That was so before, but now a server of yours that calls the public endpoints
+  for that workspace counts with them, and all sign-ins with a provider count as one client too.
+  docs/MULTI_TENANT.md ("Rate-limit buckets") has the details.
+- **An instance with one workspace too:** a limited route that needs a sign-in now checks the
+  sign-in first and counts afterwards, so a request without a valid one gets a 401, never a 429,
+  and does not use up the limit. IPv6 clients in one /64 share a count.
+- **There is no database change and no new setting.** You can go back to 0.10.0 by starting its
+  image again.
 
-### Merge queue and code scanning
+### Rate limits
 
-Fork-only.
+- **A limit on an instance with several workspaces counts per user after sign-in, and per
+  workspace host and client address before it.** All API keys and sessions of one user share one
+  count. On the public endpoints (slots, bookings, the assistant, manage links) an API key makes no
+  difference to the count.
+- **Sign-in with a provider, the session hand-off, and the MCP client registration and tokens count
+  per client address only.** Their rate limits apply across workspace hosts. Provider sign-in starts
+  and session hand-offs still validate the workspace host.
+- **Provider sign-in and the hand-off have more room.** Starting a sign-in, its callback and the
+  hand-off shared one limit of 10 a minute. Each now has 60 a minute of its own, so that an office
+  behind one address can sign in at the same time.
+- **An IPv6 client counts per /64,** on an instance with one workspace too.
+- **Each limit remembers at most 10,000 clients at a time.** When it is full, a new client takes
+  the place of another one, whose count starts again.
 
-- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
-  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
-  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
-  request is tested on the merged result. Docker publish's `build` job, which pull requests
-  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
-  signing and attesting moved to a separate `publish` job that runs only on a branch push
-  or a release tag. Scorecard and the SBOM still run only on the branch.
-- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
-  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
-  `security-extended` queries. Default setup does not analyse a pull request from a fork,
-  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
-  the workflow analyses it like any other. It takes over once default setup is turned off.
+### Image uploads
+
+- **An avatar, logo or banner is refused when opening it is expected to take more than 64 MB of
+  memory.** That is an estimate for one image, made from the start of the file before it is opened,
+  not a limit on the server: two can be open at once, resizing takes some more, and the server
+  itself needs memory too. Give a container room above that, 512 MB for example. The answer is the
+  same 400 as for more than 25 megapixels, and it names the size that would be accepted. The usual
+  JPEG of a camera or phone is still accepted up to 25 megapixels, an 8-bit PNG up to about 14, a
+  16-bit PNG or a lossless WebP up to about 7. A progressive JPEG takes several times more memory
+  and is accepted up to about 7.8 megapixels; the answer says that saving it as a baseline JPEG
+  helps.
+- **Two uploads are opened at the same time.** Another one waits up to five seconds and then gets a
+  503 with `Retry-After`.
+
+## [0.10.0] - 2026-12-26
+
+A refund or a calendar change that fails is tried again, up to ten times, a time that is offered
+can also be booked, and the emails a booker gets say what really happened.
+
+### Before you upgrade
+
+- **Database.** Migrations 00079 to 00082 run at the first start: two columns and an index for
+  refunds, a table for payments returned outside Stripe, and indexes on the tables that belong to
+  a booking. Start one new instance at a time.
+- **Stripe.** Add `refund.updated` and `refund.failed` to the events your Stripe webhook endpoint
+  sends (DEPLOY.md section 12).
+- **Old unfinished refunds are only listed.** Read the log lines `worker: refund due (report
+  only)` first, settle what should not be refunded, then set `REFUND_SWEEP_ENABLED=true`. Both
+  look back 7 days. The query under `REFUND_SWEEP_ENABLED` in DEPLOY.md finds older ones too.
+- **A refund that could not be completed stays failed.** It is not tried again by itself. DEPLOY.md
+  section 12 says how to start it again.
+- **Clients of the API:**
+  - `payment_status` can be `returned_outside_stripe`. Accept values you do not know, in
+    webhook receivers too.
+  - The `reason` sent when a booking is cancelled now reaches the booker. Do not put an
+    internal note there.
+  - `from` and `to` in `GET /v1/event-types/{slug}/slots` are days in the request's `tz`.
+  - More requests answer 409: creating, moving or reassigning a booking into another one's
+    buffer, the second of two reassignments at the same moment, transferring ownership to an
+    archived member or as the second of two transfers, and deleting a workspace that owes a
+    refund (`unfinished_refunds`) or has an open checkout (`open_checkouts`).
+  - `POST /v1/availability-rules` answers 400 for a time that is not `HH:MM` (`9:00` has to
+    be `09:00`), an end that is not after the start, and an unknown `event_type_id`.
+    `POST /v1/setup` answers 400 for an owner email that is not a bare address.
+- **Rolling back takes extra steps.** An older version does not know the new jobs for refunds,
+  Zoom meetings and calendar events, and fails them. Before you go back, stop the application
+  and follow DEPLOY.md section 12, or refunds can be lost.
 
 ### Availability and booking conflicts
-
-Fork-authored.
 
 - **Buffers are enforced when a booking is made, not only when times are listed.** A stale
   booking page, a direct API call or an assistant could still book a start inside the
@@ -100,7 +111,7 @@ Fork-authored.
   type's buffers inside the booking transaction, with the same rule the slots page uses:
   the buffers of the event type being booked count, not those of the booking already
   there. Reassigning a booking to a host with another booking inside the buffer now
-  answers 409. Existing bookings are not touched ([#123]).
+  answers 409. Existing bookings are not touched (#123).
 - **A negative buffer is refused, and one already stored counts as none.** It shrank the
   time checked, so two bookings of one host could overlap. An event type that already has
   one can still be saved without changing it. Saving it never writes the negative value
@@ -111,11 +122,11 @@ Fork-authored.
   east of UTC could be shown as free in the morning of the first day asked for, and one
   west of UTC in the late afternoon of the last, although their calendar was busy; the
   booking was then refused. The same window now covers a buffer that reaches in from just
-  outside those days ([#122]).
+  outside those days (#122).
 - **An all-day event on a CalDAV calendar blocks the host's day, not a UTC day.** For a
   host in California a day off used to block the end of the working day before it and leave
   the last hour of the day off open for booking; hosts east of UTC had the mirror of that.
-  Times without a timezone in a CalDAV event are read in the host's timezone too ([#133]).
+  Times without a timezone in a CalDAV event are read in the host's timezone too (#133).
   An event given as a start and a length in days or weeks ends at the same time of day when
   the clocks change in between.
 - **No slot is lost at a month boundary when the booker is far from the host.** `from` and
@@ -123,7 +134,7 @@ Fork-authored.
   read as the host's days, so for a New York host and a Tokyo booker the last afternoon of a
   month appeared in neither month. The response has the same fields; a request with `tz` no
   longer returns slots on days outside the range it asked for, and one without `tz` answers
-  as before ([#136]).
+  as before (#136).
 - **A day on which the clocks skip midnight starts at 01:00.** In Chile, Egypt and a few
   other places the last hour of the day before was counted to the wrong day once a year: it
   could be missing from its own day, or be offered although it was booked.
@@ -132,60 +143,32 @@ Fork-authored.
   every booking page of that host answer 500. Creating a rule now makes the same checks as
   changing one: both times are `HH:MM`, so `9:00` has to be `09:00`, and the end is after the
   start. An `event_type_id` that matches no event type answers 400 instead of 500. A rule
-  stored before this that cannot be read opens no hours and is named in the log ([#129]).
+  stored before this that cannot be read opens no hours and is named in the log (#129).
 - **A CalDAV event blocks its whole length in three more cases.** An event that gives its
   length before its start was read as having no length, or as one day if it was all-day.
   The pause between two alerts of a repeating reminder was taken for the length of the
   event. And a start or end inside the hour that the change to summer time skips, or that the
-  change back repeats, could be read an hour off ([#158]).
-
-[#122]: https://github.com/distronode-corporation/district-scheduler/issues/122
-[#123]: https://github.com/distronode-corporation/district-scheduler/issues/123
-[#129]: https://github.com/distronode-corporation/district-scheduler/issues/129
-[#133]: https://github.com/distronode-corporation/district-scheduler/issues/133
-[#136]: https://github.com/distronode-corporation/district-scheduler/issues/136
-[#158]: https://github.com/distronode-corporation/district-scheduler/issues/158
+  change back repeats, could be read an hour off (#158).
 
 ### Event types and team pages
-
-Fork-authored.
 
 - **A team's public page lists the event types its members host.** It listed only event
   types carrying the team's id, which only the demo data and a copy of such an event type
   have, so the page showed the members and nothing to book. The id no longer counts. Only
-  public, active event types appear, and an archived member does not count ([#131]).
+  public, active event types appear, and an archived member does not count (#131).
 - **A paid event type can still be edited after Stripe is disconnected.** The editor sends
   the price with every save, and any price was refused without Stripe, so such an event
   type could not be renamed or even switched off. Only a changed price is refused now
-  ([#127]).
-
-[#127]: https://github.com/distronode-corporation/district-scheduler/issues/127
-[#131]: https://github.com/distronode-corporation/district-scheduler/issues/131
+  (#127).
 
 ### CalDAV event text
-
-Fork-authored.
 
 - **A long event line no longer splits an accented letter or emoji.** Lines sent to a
   CalDAV server are folded at 75 octets, and a fold could fall inside a multi-octet UTF-8
   character, which a strict client shows as replacement characters or refuses. A fold now
-  moves back to the start of the character (RFC 5545 section 3.1) ([#118]).
-
-[#118]: https://github.com/distronode-corporation/district-scheduler/issues/118
-
-### Signed release tags
-
-Fork-only.
-
-- **Version tags are created and signed by a workflow.** The new Release workflow tags
-  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
-  and starts the image publish, which refuses a version tag that does not verify. The
-  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
-  section when there is one. docs/VERIFYING.md shows how to verify a tag.
+  moves back to the start of the character (RFC 5545 section 3.1) (#118).
 
 ### Booking side effects
-
-Fork-authored, not yet offered upstream.
 
 - **A slow or unreachable mail server no longer costs a booking its reminders, its webhook
   or its failure flag.** Creating, moving, cancelling or reassigning a booking did
@@ -196,7 +179,9 @@ Fork-authored, not yet offered upstream.
   email that waited is not sent when the booking was cancelled or moved meanwhile, and a
   reassigned booking that moves meanwhile gets its event at the new time (#130).
 - **`booking.created` carries the meeting link the calendar made.** It left out a generated
-  Google Meet or Teams link.
+  Google Meet or Teams link. When the calendar reconciler made the first host's event before
+  the confirmation did, the emails and the events the confirmation makes for the other hosts
+  have the link too (#161).
 - **A checkout nobody has paid for is no longer put on the calendar.** After five minutes
   the calendar reconciler created the event for it and invited the booker. Paying then
   created a second event and left the first one behind with nothing pointing at it. The
@@ -209,10 +194,41 @@ Fork-authored, not yet offered upstream.
   The later one could delete the wrong host's event, or leave one behind. It now works with
   the host it really replaces, and is refused with a 409 when another host got the booking
   first (#134).
+- **Deleting a workspace with many bookings is faster.** Attendees, answers and webhook
+  deliveries now have an index on their booking; without one, each deleted booking read all
+  three tables. Migration 00082 adds the indexes at the first start. On PostgreSQL an instance
+  that is still running can take bookings while they are built. Start one new instance at a
+  time.
+- **A calendar event that cannot be saved is removed again.** Its id is kept in two places,
+  written one after the other. When only one of the writes succeeded, or neither, the
+  calendar reconciler made a second event and the first stayed for good. The same happened
+  when two parts of the server made the event of one host at the same time. The id is now
+  written to both places or to none, and an event the booking does not have is deleted. One
+  case is left: when it is not known whether the save worked, and the deletion cannot be
+  queued either, the event stays (#161).
+- **A booking moved while its calendar events are being made or moved has them corrected.**
+  A calendar call that was under way during the change left that host's event at the old
+  time, and the calls for the other hosts used the old time as well. The booking is now read
+  again before each host's call, and an event that turns out to be late is corrected by the
+  reconciler. So is one that two moves changed at the same time, where the calendar may have
+  applied the older one last. An older version does not repeat a move that was under way when
+  this one stopped (#160).
+- **No reminder is sent once the meeting has started.** A reminder that was still queued
+  after an outage, or while the mail server was down, went out whenever its job ran, even
+  after the meeting. It is dropped now, and `booking.reminder` is not sent for it (#162).
+- **Deleting the old host's calendar event after a reassignment is tried again.** It was one
+  call, so when the calendar did not answer, or the process stopped first, the event stayed
+  on the old host's calendar and nothing knew of it any more. Reassigning now queues a
+  `calendar.delete` worker job in the same transaction. It makes up to ten attempts over
+  about 45 minutes, then ends as failed with the last error. It also fails when the
+  calendar is disconnected, or when new events now go to a calendar of another provider. An
+  older version does not know the job and fails it (#166).
+- **Moving a checkout nobody has paid for yet tells nobody.** The booker got an email about
+  the new time with a manage link, and `booking.rescheduled` was sent, for a booking that
+  had never been confirmed. The confirmation sent after the payment has the new time
+  (#163).
 
 ### Ownership transfer
-
-Fork-authored, not yet offered upstream.
 
 - **Ownership can no longer be transferred to an archived member.** An archived member cannot
   sign in, so the workspace was left with an owner nobody could use or restore.
@@ -224,8 +240,6 @@ Fork-authored, not yet offered upstream.
   says that the owner has changed and to reload (#168).
 
 ### Paid booking refunds
-
-Fork-authored, not yet offered upstream.
 
 - **A refund on cancellation is retried for about 45 minutes.** Cancelling a paid
   booking queues a `stripe.refund` worker job, in the transaction that claims the refund
@@ -297,8 +311,6 @@ Fork-authored, not yet offered upstream.
 
 ### Zoom meetings and workspace moves
 
-Fork-authored, not yet offered upstream.
-
 - **Deleting the Zoom meeting of a cancelled booking is retried.** It was one call, so when
   Zoom refused it, or the process stopped before it, the meeting stayed on the host's
   account and its link kept working. Cancelling now queues a `zoom.delete` worker job in the
@@ -317,6 +329,152 @@ Fork-authored, not yet offered upstream.
   while the export ran could be in one table and not in another, such as a refund job without
   its payment. docs/MULTI_TENANT.md, "Export, import, erasure", now says when to stop writes
   before a move (#151).
+
+### Stored email settings
+
+- **A stored Resend API key that cannot be read no longer gets SMTP settings saved beside
+  it.** When a single-tenant instance could not read the key at startup (for example after
+  the encryption key changed), it used the `EMAIL_SMTP_*` settings, as it should, but also
+  stored them. Now they serve that run only, and the stored email settings stay as they
+  were. `DEPLOY.md` described the order of stored and environment settings the wrong way
+  round and is corrected.
+- **A failed read of a workspace's settings is tried again instead of being remembered as not
+  configured.** On an instance with several workspaces, one failed read of the settings for
+  email, video or AI counted as "not configured" until the next restart. For email, a workspace
+  with a mail server of its own then sent through the shared one; without a shared one its
+  emails went nowhere and counted as sent. A failed read is now logged and stands for a second
+  at most, and calls at the same moment share one read. Emails go through the shared mail server
+  meanwhile, and without one they fail: a confirmation is then sent again once and a reminder up
+  to twice. During that time a booking does not announce an email, and a test email says that
+  the settings could not be read. A read that takes longer than five seconds counts as failed.
+  The same goes for settings that cannot be used, for example a stored key that cannot be opened:
+  the workspace's emails go out through the shared mail server until its own settings work again.
+- **A workspace's saved email settings are used at once on an instance with several workspaces.** The
+  server went on sending with those it had read before, until a restart.
+- **`email_sent` in the answer to a new or resent invite is true only when the mail server took the
+  email.** It said true whenever email was configured. The Members page then shows the link to pass
+  on by hand, and no longer gives missing SMTP settings as the only reason. The log names the kind
+  of failure and the invite, not the address.
+
+### Setup
+
+- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
+  so the owner can sign in through OAuth and magic links, and an invite to the same
+  address is recognised as a duplicate. An address that is not a bare address (a display
+  name, a list, a control or invisible character) is refused with 400 (#128). An
+  instance set up before this change keeps the owner address it stored: if it has
+  capitals, lowercase that `users.email` row by hand, after removing or renaming any
+  invited account that already holds the lowercased address (an invite to the owner's
+  address created one), since the address is unique within a workspace.
+
+### Cancellation reasons and email notices
+
+- **The reason a host types when cancelling reaches the booker.** It was dropped, and the
+  email said only who cancelled. It now says "Cancelled by <name>: <reason>", in one line of
+  at most 1,000 characters for the reason, and so do the API and the `booking.cancelled`
+  webhook. The name still comes from the signed-in account. The reasons a booker or an
+  assistant gives are cleaned the same way.
+- **For API clients: a `reason` sent to `POST /v1/bookings/{id}/cancel` now reaches the booker.**
+  It was accepted and ignored before. Do not put an internal note there.
+- **The pages no longer promise an email that is not sent.** The booking page, the embedded
+  widget and the manage page said that a confirmation email had been sent even when no mail
+  server was set up or the host had turned that email off. The answers to booking, moving
+  and cancelling carry the new `will_email_attendee`, and the sentence shows only when it is
+  true. The cancel question on the manage page promises an email to the booker and the host
+  only when both get one.
+- **Cancelling an archived member's bookings sends no reason.** The Members page sent "Host is
+  being archived", which the booker would now have read.
+
+### Email invite text
+
+- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
+  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
+  multi-octet UTF-8 character in an event type name, host name, location or translated
+  string, which a strict client shows as replacement characters or refuses. A fold now
+  moves back to the start of the character (RFC 5545 section 3.1).
+
+### Merge queue and code scanning
+
+- **CI is ready for a merge queue.** The workflows behind the required checks (`check` and
+  `postgres` in CI, `Deterministic claims guard` in Audit, `build` in Docker publish) also
+  run on `merge_group`, so once a merge queue is turned on for `district`, a queued pull
+  request is tested on the merged result. Docker publish's `build` job, which pull requests
+  and queue entries run, now builds with a read-only token and pushes nothing; pushing,
+  signing and attesting moved to a separate `publish` job that runs only on a branch push
+  or a release tag. Scorecard and the SBOM still run only on the branch.
+- **CodeQL moves to `.github/workflows/codeql.yml`**, an advanced setup with GitHub's
+  default setup's languages (actions, Go and JavaScript/TypeScript) and build modes, and the
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so a fork's pull request had no CodeQL results for the code scanning rule on `district`;
+  the workflow analyses it like any other. It takes over once default setup is turned off.
+
+## [0.9.1] - 2026-12-18
+
+What this repository carries beyond upstream's 0.9.0, up to its own release v0.9.1.
+
+### Fork
+
+Entries below are a mixture, and which is which decides where a patch should go:
+
+- **Fork-authored, merged upstream.** Written here, sent upstream, and merged there,
+  so they also appear in upstream's own changelog. Listed once, here, because on this
+  branch they have never been in a tagged release: duplicating an event type, the
+  empty-day and minimum-notice explanations, `TRUSTED_PROXY_CIDRS`, constraint
+  violations by error code, and the event-type creation fixes (all in upstream's
+  `[0.9.0]`), plus `FRAME_ANCESTORS` ([#40]) and the Zoom setup text ([#52]), which
+  merged upstream after 0.9.0 was tagged.
+- **Fork-authored, merged upstream since 0.9.0** (arrived back with the 2026-09-21 sync,
+  already present here): `fr-CA` ([#39]), sign-out-everywhere ([#41]), the disclosure
+  policy and Dependabot config ([#44]; this fork keeps its own `SECURITY.md` and
+  `dependabot.yml`), booker-address validation ([#45]), Microsoft calendars being
+  writable ([#55]) and moving or cancelling a CalDAV event as the account that holds it
+  ([#56]).
+- **Fork-authored, declined or superseded upstream.** `GET /metrics`, `STT_BASE_URL` and
+  the `booking.reminder` webhook event were offered in [#30], which was stacked on
+  PostgreSQL support and closed with it, so they stay fork-only; no fork pull request is
+  open upstream. Four were closed once upstream [#57] merged a different patch for the
+  same problem: the emailed password reset ([#53]), booking emails naming the booking's
+  host ([#50]; upstream #48), the booking-page honeypot ([#51]; upstream #33) and listing
+  every calendar on a CalDAV account ([#54]; upstream #42). The sync keeps this fork's
+  CalDAV listing (origin-pinned, selection-validated, no migration) and does not take
+  #42's `caldav_home_url` column; it takes #33's API field name (`hp_extra`) under this
+  fork's autofill-proof markup; and #48 and #50 were the same fix.
+- **Fork-only, and staying that way.** PostgreSQL support, `MULTI_TENANT` and
+  everything under it (the platform API, the signed session hand-off, `ADMIN_SPA`,
+  `MEETING_RECORDING`,
+  `PLATFORM_RETURN_ORIGINS`, the neutral tenant root, the booking link that cannot be
+  renamed), crash reporting (`SENTRY_DSN`), and the
+  `Dockerfile.district` image. PostgreSQL ([#29]) and `MULTI_TENANT` ([#31]) were
+  declined upstream in September 2026 on architectural grounds, so these will never
+  appear in an upstream changelog.
+- Anything carrying no note is upstream's, inherited.
+
+[#29]: https://github.com/Calnode/calnode/pull/29
+[#30]: https://github.com/Calnode/calnode/pull/30
+[#31]: https://github.com/Calnode/calnode/pull/31
+[#39]: https://github.com/Calnode/calnode/pull/39
+[#40]: https://github.com/Calnode/calnode/pull/40
+[#41]: https://github.com/Calnode/calnode/pull/41
+[#44]: https://github.com/Calnode/calnode/pull/44
+[#45]: https://github.com/Calnode/calnode/pull/45
+[#50]: https://github.com/Calnode/calnode/pull/50
+[#51]: https://github.com/Calnode/calnode/pull/51
+[#52]: https://github.com/Calnode/calnode/pull/52
+[#53]: https://github.com/Calnode/calnode/pull/53
+[#54]: https://github.com/Calnode/calnode/pull/54
+[#55]: https://github.com/Calnode/calnode/pull/55
+[#56]: https://github.com/Calnode/calnode/pull/56
+[#57]: https://github.com/Calnode/calnode/pull/57
+
+### Signed release tags
+
+Fork-only.
+
+- **Version tags are created and signed by a workflow.** The new Release workflow tags
+  `district`, signs the tag keyless with gitsign under its own GitHub Actions identity,
+  and starts the image publish, which refuses a version tag that does not verify. The
+  GitHub Release now always includes GitHub's generated notes, after the CHANGELOG
+  section when there is one. docs/VERIFYING.md shows how to verify a tag.
 
 ### Admin app on SvelteKit 3
 
@@ -338,30 +496,6 @@ Fork-authored, not yet offered upstream.
   development server that is exposed to the network; fixed in 8.3.7). Vite builds the app,
   locally and in the image's build stage, and serves it only on a developer's machine,
   where `pnpm dev` listens on localhost. The published image does not contain Vite.
-
-### Stored email settings
-
-Fork-authored, not yet offered upstream.
-
-- **A stored Resend API key that cannot be read no longer gets SMTP settings saved beside
-  it.** When a single-tenant instance could not read the key at startup (for example after
-  the encryption key changed), it used the `EMAIL_SMTP_*` settings, as it should, but also
-  stored them. Now they serve that run only, and the stored email settings stay as they
-  were. `DEPLOY.md` described the order of stored and environment settings the wrong way
-  round and is corrected.
-
-### Setup
-
-Fork-authored, not yet offered upstream.
-
-- **`POST /v1/setup` stores the owner's email lowercased and trimmed, as `/v1/claim` does**,
-  so the owner can sign in through OAuth and magic links, and an invite to the same
-  address is recognised as a duplicate. An address that is not a bare address (a display
-  name, a list, a control or invisible character) is refused with 400 (#128). An
-  instance set up before this change keeps the owner address it stored: if it has
-  capitals, lowercase that `users.email` row by hand, after removing or renaming any
-  invited account that already holds the lowercased address (an invite to the owner's
-  address created one), since the address is unique within a workspace.
 
 ### OpenSSF Best Practices, silver
 
@@ -407,18 +541,6 @@ Fork-only. Operators: the first item changes a default.
   (threat model and assurance case).
 - **Contributions carry a DCO sign-off**, checked on pull requests for the fork's own
   commits; `svelte-check` now fails on any warning, accessibility warnings included.
-
-### Email invite text
-
-Fork-authored, open upstream as [#337]; fork-only until it merges.
-
-- **A long line in a booking email's `.ics` invite no longer splits an accented letter or
-  emoji.** Invite lines are folded at 75 octets, and a fold could fall inside a
-  multi-octet UTF-8 character in an event type name, host name, location or translated
-  string, which a strict client shows as replacement characters or refuses. A fold now
-  moves back to the start of the character (RFC 5545 section 3.1).
-
-[#337]: https://github.com/Calnode/calnode/pull/337
 
 ### Upstream picks, 2026-11
 

@@ -561,6 +561,9 @@ func (w *Worker) processJob(ctx context.Context, workspaceID, typ, payload strin
 	}
 }
 
+// reminderNow is a variable so that a test can stand at the exact start of a meeting.
+var reminderNow = time.Now
+
 func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload string) error {
 	var p struct {
 		BookingID   string `json:"booking_id"`
@@ -614,6 +617,9 @@ func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload stri
 	if d.StartAt, parseErr = time.Parse(time.RFC3339Nano, startAt); parseErr != nil {
 		return fmt.Errorf("worker: reminder: parse start_at %q: %w", startAt, parseErr)
 	}
+	if !reminderNow().Before(d.StartAt) {
+		return nil // too late, after an outage or retries: the meeting has started
+	}
 	if d.EndAt, parseErr = time.Parse(time.RFC3339Nano, endAt); parseErr != nil {
 		return fmt.Errorf("worker: reminder: parse end_at %q: %w", endAt, parseErr)
 	}
@@ -666,8 +672,9 @@ func (w *Worker) sendReminder(ctx context.Context, deps TenantDeps, payload stri
 	// gone, and a retry would send a second one. Logged and dropped, the same trade every
 	// other webhook enqueue in the tree makes after a committed side effect.
 	//
-	// The early returns above are all "no reminder happened" — booking deleted, no longer
-	// confirmed, host has reminder emails off — so none of them fires this either.
+	// The early returns above are all "no reminder happened" (booking deleted, no longer
+	// confirmed, host has reminder emails off, meeting already started), so none of them
+	// fires this either.
 	// deps.Webhook, not w.svc: the subscriber lookup and the delivery row it writes
 	// are this workspace's, and the secret it will be signed with is this
 	// workspace's too (B5, deliverable 2).

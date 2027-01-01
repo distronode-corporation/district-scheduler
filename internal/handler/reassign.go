@@ -166,14 +166,6 @@ func (h *Handler) reassignSideEffects(b *booking.Booking, old booking.EventRef, 
 	readDone()
 	h.cancelOldHostEvent(b, old)
 	if payment == "pending" {
-		// Only an older version made an event for an unpaid checkout. Forget it: the new
-		// host never had it.
-		if old.EventID != "" {
-			if err := h.execLocal(`UPDATE bookings SET external_event_id = NULL
-				 WHERE id = ? AND external_event_id = ?`, b.ID, old.EventID); err != nil {
-				h.logger.Error("reassign: clear old event id", "error", err, "booking_id", b.ID)
-			}
-		}
 		return
 	}
 	h.createNewHostEvent(b, etName, orgName, orgEmail, orgLocale)
@@ -238,7 +230,16 @@ func (h *Handler) cancelOldHostEvent(b *booking.Booking, old booking.EventRef) {
 	ctx, cancel := networkCtx()
 	defer cancel()
 	if err := gc.CancelEvent(ctx, old.UserID, old.CalendarID, old.EventID, old.Provider); err != nil {
-		h.logger.Error("reassign: delete old calendar event", "error", err, "booking_id", b.ID)
+		h.logger.Error("reassign: delete old calendar event; the worker will try again", "error", err, "booking_id", b.ID)
+		return
+	}
+	dbCtx, done := localCtx()
+	defer done()
+	if can, err := h.canDeleteEvents(dbCtx, old.UserID, gc.EventProvider(dbCtx, old.UserID, old.EventID, old.Provider)); err != nil || !can {
+		return // does not count as deleted, so the job stays
+	}
+	if err := booking.EventDeleted(dbCtx, h.db, old); err != nil {
+		h.logger.Error("reassign: drop the queued deletion", "error", err, "booking_id", b.ID)
 	}
 }
 
@@ -254,12 +255,7 @@ func (h *Handler) createNewHostEvent(b *booking.Booking, etName, orgName, orgEma
 	if gc == nil {
 		return
 	}
-	load := func() (*booking.Booking, error) {
-		ctx, cancel := localCtx()
-		defer cancel()
-		return h.bookingSvc.Get(ctx, b.ID)
-	}
-	now, err := load()
+	now, err := h.currentBooking(b.ID)
 	if err != nil {
 		h.logger.Error("reassign: read the booking for its new event", "error", err, "booking_id", b.ID)
 		h.nudgeCalendarReconcile() // creates the missing event
@@ -284,35 +280,8 @@ func (h *Handler) createNewHostEvent(b *booking.Booking, etName, orgName, orgEma
 		h.logger.Error("reassign: create new calendar event", "error", err, "booking_id", now.ID)
 		return
 	}
-	if err := h.execLocal(
-		`UPDATE bookings SET external_event_id = ? WHERE id = ? AND host_id = ?`, newEventID, now.ID, now.HostID); err != nil {
-		h.logger.Error("reassign: persist new event id", "error", err, "booking_id", now.ID)
-	}
-	if err := h.execLocal(
-		`UPDATE booking_hosts SET external_event_id = ?, external_calendar_id = ?,
-		 external_provider = ?
-		 WHERE booking_id = ? AND is_primary = 1 AND user_id = ?`,
-		newEventID, newCalID, newProvider, now.ID, now.HostID); err != nil {
-		h.logger.Error("reassign: persist host event id", "error", err, "booking_id", now.ID)
-	}
-	// Read after the id is saved: a change from here on finds the event by itself.
-	after, err := load()
-	if err != nil {
-		h.logger.Error("reassign: read the booking after its new event", "error", err, "booking_id", now.ID)
-		return
-	}
-	switch {
-	case newEventID == "":
-	case after.HostID != now.HostID: // its id was not saved, so nothing else can remove it
-		calCtx, calDone := networkCtx()
-		defer calDone()
-		if err := gc.CancelEvent(calCtx, now.HostID, newCalID, newEventID, newProvider); err != nil {
-			h.logger.Error("reassign: delete an obsolete calendar event", "error", err, "booking_id", now.ID)
-		}
-	case after.Status == "cancelled":
-		h.nudgeCalendarReconcile() // removes the events of cancelled bookings
-	case !after.StartAt.Equal(now.StartAt) || !after.EndAt.Equal(now.EndAt):
-		h.setNeedsSync(now.ID, now.HostID, true)
-		h.nudgeCalendarReconcile()
+	if !h.keepHostEvent(gc, hostEvent{bookingID: now.ID, hostID: now.HostID, isPrimary: true,
+		eventID: newEventID, calendarID: newCalID, provider: newProvider, start: now.StartAt, end: now.EndAt}) {
+		h.nudgeCalendarReconcile() // makes the event the host is still missing, if any
 	}
 }

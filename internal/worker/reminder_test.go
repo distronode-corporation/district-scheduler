@@ -625,3 +625,45 @@ func TestWorker_reminderBrandingUsesTheJobWorkspaceHost(t *testing.T) {
 		})
 	}
 }
+
+// A reminder that is still queued when the meeting starts, after an outage or while the mail
+// server was down, is dropped: no email and no booking.reminder.
+func TestWorker_noReminderOnceTheMeetingHasStarted(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	worker.SetReminderNow(t, now)
+	for name, start := range map[string]time.Duration{"starts now": 0, "started": -time.Minute, "over": -2 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			database, svc := setup(t)
+			ctx := context.Background()
+			seedReminderBooking(t, database, "late", 24)
+			from := now.Add(start)
+			if _, err := database.ExecContext(ctx, `UPDATE bookings SET start_at = ?, end_at = ? WHERE id = 'bk-late'`,
+				from.Format(time.RFC3339), from.Add(30*time.Minute).Format(time.RFC3339)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := svc.Create(ctx, "host-01", "https://hook.example.test/x", []string{"booking.reminder"}); err != nil {
+				t.Fatal(err)
+			}
+			m := &captureMailer{}
+			worker.New(database, svc, slog.Default(), worker.WithMailer(m), worker.WithHTTPClient(&http.Client{})).Poll(ctx)
+
+			if len(m.sent) != 0 {
+				t.Error("a reminder was sent for a meeting that has started")
+			}
+			var deliveries int
+			if err := database.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries`).Scan(&deliveries); err != nil {
+				t.Fatal(err)
+			}
+			if deliveries != 0 {
+				t.Errorf("booking.reminder deliveries = %d; want 0", deliveries)
+			}
+			var status string
+			if err := database.QueryRow(`SELECT status FROM jobs WHERE id = 'job-late'`).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != "done" {
+				t.Errorf("job status = %q; want done, not a retry", status)
+			}
+		})
+	}
+}

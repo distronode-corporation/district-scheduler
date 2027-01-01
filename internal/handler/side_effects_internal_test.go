@@ -334,6 +334,97 @@ func TestDispatchBookingConfirmation_webhookHasTheGeneratedLink(t *testing.T) {
 	}
 }
 
+// TestDispatchBookingConfirmation_linkOfAnotherEvent: while the event is made, another part of the
+// server saves one for the same host. Ours is removed, and the emails and the webhook have the
+// link of the one that stays.
+func TestDispatchBookingConfirmation_linkOfAnotherEvent(t *testing.T) {
+	f := newHostMailFixture(t)
+	subscribe(t, f)
+	mustExec(t, f.h.db, `INSERT INTO calendar_connections
+		(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+		VALUES ('cc-1', 'u-hana', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+	p := &lateMeetCalendar{}
+	p.create = func() {
+		if err := f.h.saveHostEvent(hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "other",
+			provider: "google", link: "https://meet.example.com/other", start: f.b.StartAt, end: f.b.EndAt}); err != nil {
+			t.Error(err)
+		}
+	}
+	useCalendar(t, f, p)
+	in := confirmationInput()
+	in.LocationType = "google_meet"
+	f.h.dispatchBookingConfirmation(f.b, in)
+	if len(p.cancelled) != 1 || p.cancelled[0] != "ev-1" {
+		t.Errorf("events removed = %v; want ev-1", p.cancelled)
+	}
+	for _, to := range []string{bookerEmail, bookingHostEmail} {
+		if m := f.cap.find(to); m == nil || !strings.Contains(m.HTML, "https://meet.example.com/other") {
+			t.Errorf("the email to %s has no meeting link", to)
+		}
+	}
+	var payload string
+	if err := f.h.db.QueryRow(`SELECT payload FROM webhook_deliveries WHERE event = 'booking.created'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "https://meet.example.com/other") {
+		t.Errorf("booking.created has no meeting link: %s", payload)
+	}
+}
+
+// placeCalendar records the location each host's event gets.
+type placeCalendar struct {
+	lateMeetCalendar
+	places map[string]string
+}
+
+func (p *placeCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *placeCalendar) CreateEvent(ctx context.Context, host string, e calendar.CreateEventParams) (string, string, string, error) {
+	p.places[host] = e.Location
+	return p.lateMeetCalendar.CreateEvent(ctx, host, e)
+}
+
+// TestDispatchBookingConfirmation_otherHostsGetTheLink: when another part of the server made the
+// first host's event, before or while ours is made, the second host's event has its link too.
+func TestDispatchBookingConfirmation_otherHostsGetTheLink(t *testing.T) {
+	const link = "https://meet.example.com/other"
+	for name, during := range map[string]bool{"made before": false, "made meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			mustExec(t, f.h.db, `INSERT INTO calendar_connections
+				(id, user_id, provider, access_token_enc, calendar_id, check_conflicts, is_destination, created_at)
+				VALUES ('cc-1', 'u-hana', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z'),
+				       ('cc-2', 'u-nico', 'google', 'e', 'primary', 1, 1, '2026-01-01T00:00:00Z')`)
+			mustExec(t, f.h.db, `INSERT INTO booking_hosts (id, booking_id, user_id, is_primary) VALUES ('bh-2', 'b-1', 'u-nico', 0)`)
+			p := &placeCalendar{places: map[string]string{}}
+			useCalendar(t, f, p)
+			other := func() {
+				p.create = nil
+				if err := f.h.saveHostEvent(hostEvent{bookingID: "b-1", hostID: "u-hana", isPrimary: true, eventID: "other",
+					provider: "google", link: link, start: f.b.StartAt, end: f.b.EndAt}); err != nil {
+					t.Error(err)
+				}
+			}
+			if during {
+				p.create = other
+			} else {
+				other() // after f.b was read
+			}
+			in := confirmationInput()
+			in.LocationType = "google_meet"
+			f.h.dispatchBookingConfirmation(f.b, in)
+			if got := p.places["u-nico"]; got != link {
+				t.Errorf("the second host's event has location %q; want %q", got, link)
+			}
+		})
+	}
+}
+
+// lateMeetCalendar is slowCalendar under the name of a provider that makes meeting links.
+type lateMeetCalendar struct{ slowCalendar }
+
+func (p *lateMeetCalendar) ForDB(*db.DB) calendar.Provider { return p }
+func (p *lateMeetCalendar) Name() string                   { return "google" }
+
 // TestEnqueueReminder_dueNowWaitsForTheMeetingLink: a booking inside its reminder window gets
 // the reminder once the meeting link can be there, and before it starts.
 func TestEnqueueReminder_dueNowWaitsForTheMeetingLink(t *testing.T) {
@@ -558,6 +649,90 @@ func TestReassignBooking_sameHostKeepsTheEvent(t *testing.T) {
 				t.Errorf("emails to %v; want none", to)
 			}
 		})
+	}
+}
+
+// TestRescheduleSideEffects_unpaidHold (#163): a checkout nobody has paid for is moved without a
+// word to the booker or a subscriber, and without a reminder. Once paid, a reschedule does all
+// that. Either way an event an older version made for it moves along.
+func TestRescheduleSideEffects_unpaidHold(t *testing.T) {
+	for _, tc := range []struct {
+		payment string
+		want    int
+	}{{"pending", 0}, {"paid", 1}} {
+		t.Run(tc.payment, func(t *testing.T) {
+			f := newHostMailFixture(t)
+			subscribe(t, f)
+			mustExec(t, f.h.db, `UPDATE booking_hosts SET external_event_id = 'ev-0', external_provider = 'caldav' WHERE id = 'bh-1'`)
+			moved := 0
+			useCalendar(t, f, &fakeCalendar{update: func(context.Context) error { moved++; return nil }})
+			token, err := f.h.bookingSvc.IssueManageToken(context.Background(), "b-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// What counts is what the move found, not a payment that comes later: that one
+			// confirms the new time by itself.
+			f.b.PaymentStatus = tc.payment
+			mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'paid' WHERE id = 'b-1'`)
+
+			f.h.rescheduleSideEffects(*f.b, f.b.EventTypeID, f.b.StartAt.Add(-time.Hour), f.b.EndAt.Add(-time.Hour))
+
+			hooks := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = 'booking.rescheduled'`)
+			reminders := queryInt(t, f, `SELECT COUNT(*) FROM jobs WHERE type = 'reminder.send'`)
+			if hooks != tc.want || reminders != tc.want || (len(f.cap.recipients()) > 0) != (tc.want > 0) {
+				t.Errorf("webhooks = %d, reminders = %d, emails to %v; want %d of each", hooks, reminders, f.cap.recipients(), tc.want)
+			}
+			if moved != 1 {
+				t.Errorf("calendar events moved = %d; want 1", moved)
+			}
+			// No email carries a new manage link, so the old one has to keep working.
+			if _, err := f.h.bookingSvc.ValidateManageToken(context.Background(), token); (err == nil) != (tc.want == 0) {
+				t.Errorf("the earlier manage link: %v", err)
+			}
+		})
+	}
+}
+
+// TestStripeWebhook_paidAfterAMove (#163): a checkout is moved before it is paid, which tells
+// nobody, and then paid. The confirmation has the new time, and the reminder is queued for it.
+func TestStripeWebhook_paidAfterAMove(t *testing.T) {
+	f := newHostMailFixture(t)
+	subscribe(t, f)
+	mustExec(t, f.h.db, `UPDATE bookings SET payment_status = 'pending' WHERE id = 'b-1'`)
+	moved := f.b.StartAt.Add(2 * time.Hour)
+	b, err := f.h.bookingSvc.Reschedule(context.Background(), "b-1", moved, moved.Add(30*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.rescheduleSideEffects(*b, b.EventTypeID, f.b.StartAt, f.b.EndAt)
+	if n := queryInt(t, f, `SELECT (SELECT COUNT(*) FROM jobs) + (SELECT COUNT(*) FROM webhook_deliveries)`); n != 0 || len(f.cap.recipients()) != 0 {
+		t.Fatalf("before the payment: %d jobs and webhooks, emails to %v; want none", n, f.cap.recipients())
+	}
+
+	if code := deliverPaidFor(t, f.h, "b-1"); code != http.StatusOK {
+		t.Fatalf("payment answered %d; want 200", code)
+	}
+	for end := time.Now().Add(20 * time.Second); f.cap.find(bookerEmail) == nil && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond) // it is sent last, in the background
+	}
+	if f.cap.find(bookerEmail) == nil {
+		t.Fatalf("no confirmation; emails to %v", f.cap.recipients())
+	}
+	const layout = "20060102T150405Z"
+	if m := f.cap.find(bookerEmail); !strings.Contains(m.HTML, moved.Format(layout)) || strings.Contains(m.HTML, f.b.StartAt.Format(layout)) {
+		t.Errorf("the confirmation is not for %v:\n%s", moved, m.HTML)
+	}
+	var runAt string
+	if err := f.h.db.QueryRow(`SELECT run_at FROM jobs WHERE type = 'reminder.send'`).Scan(&runAt); err != nil {
+		t.Fatal(err)
+	}
+	if want := moved.Add(-24 * time.Hour).Format(time.RFC3339); runAt != want {
+		t.Errorf("reminder at %s; want %s", runAt, want)
+	}
+	for event, want := range map[string]int{"booking.created": 1, "booking.rescheduled": 0} {
+		if n := queryInt(t, f, `SELECT COUNT(*) FROM webhook_deliveries WHERE event = ?`, event); n != want {
+			t.Errorf("%s deliveries = %d; want %d", event, n, want)
+		}
 	}
 }
 

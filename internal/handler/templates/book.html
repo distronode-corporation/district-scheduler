@@ -388,7 +388,7 @@ body {
     var _ch3 = document.querySelector('#confirm-view h3');
     var _csub = document.querySelector('#confirm-view .sub');
     if (_ch3) _ch3.textContent = t('payment_received');
-    if (_csub) _csub.textContent = t('payment_confirmed_sub');
+    if (_csub) _csub.textContent = t(params.get('email') === '0' ? 'booking_confirmed' : 'payment_confirmed_sub');
     showView('confirm-view');
     // Fire the conversion event for paid bookings too (the form-submit path redirected to
     // Stripe before it could). transaction_id lets GA4/GTM dedupe on refresh.
@@ -770,6 +770,7 @@ body {
       }
 
       $('confirm-time').textContent = `${fmtDate(pickedDate)} · ${fmtTime(pickedSlot.start)}`;
+      document.querySelector('#confirm-view .sub').classList.toggle('hidden', !!booked && booked.will_email_attendee === false);
       showView('confirm-view');
 
       if (window.__CALNODE_DL && typeof calnodePush === 'function') {

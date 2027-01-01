@@ -277,6 +277,7 @@ func TestProof_everyWorkerJobTypeIsCoveredAndScoped(t *testing.T) {
 		"webhook.deliver":      "covered by internal/worker's TestWorker_webhookSignsWithItsOwnWorkspacesSecret, which asserts the per-workspace signing secret — a stronger claim than this suite can make over HTTP",
 		"notetaker.transcribe": "needs a recording file in object storage and a live STT endpoint. Its handler is h.JobNotetakerTranscribe, whose first statement is h = h.workspaceForJob(workspaceID) — before any row is read (B5) — and TestWorker_customHandlersReceiveTheWorkspace asserts that the workspace reaches it",
 		"notetaker.summarize":  "same: h.JobNotetakerSummarize, same workspaceForJob-first shape, same custom-handler test",
+		"calendar.delete":      "needs a host's calendar account. Its handler is h.JobDeleteCalendarEvent, same workspaceForJob-first shape, same custom-handler test",
 		"stripe.refund":        "needs the workspace's Stripe client. Its handler is h.JobStripeRefund, whose first statement is h = h.workspaceForJob(workspaceID), before any row is read or the Stripe client is loaded; same custom-handler test",
 		"zoom.delete":          "needs the workspace's Zoom app and a host's Zoom account. Its handler is h.JobDeleteZoomMeeting, same workspaceForJob-first shape, same custom-handler test",
 	}

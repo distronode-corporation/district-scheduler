@@ -647,7 +647,11 @@ Google Meet and Teams event types can opt into `allow_phone_call`. Their booking
   the primary.
 - **Reassign:** `ReassignHost` swaps the primary host (archive/resolve flow), moves
   the calendar event old→new, and keeps `booking_hosts` in sync so later
-  cancel/notify fan-out targets the right person.
+  cancel/notify fan-out targets the right person. The seat forgets the old host's event in
+  that transaction, so its deletion is queued there too, as a `calendar.delete` worker job
+  that names the event completely. The deletion made at once drops the job; otherwise the
+  job makes up to 10 attempts, also while the calendar is not connected, or one when it is not
+  clear which of the connected CalDAV accounts holds the event. The job leaves an event alone when the booking uses it.
 
 Side effects are **best-effort** (a mail/calendar failure must not roll back the
 committed booking) — which is why the reconciler (§11) exists.
@@ -877,7 +881,15 @@ as the desired state:
   to flagged events and clears the flag. So the reconciler covers create, cancel, AND
   time-drift — the last via an explicit flag, since drift can't be inferred from
   booking state without reading Google. Idempotent (re-applying the same time is a
-  no-op).
+  no-op). While a move is under way the column holds a mark with the second it began, and
+  whoever ends a move clears only its own mark: 0 if it was still there and the booking
+  has the time that was applied, 1 otherwise, so two moves at once are followed by
+  another, provided that both end. The reconciler asks for no further sweep after its own
+  moves, or two instances could keep each other busy. It leaves a mark younger than a minute
+  alone, also one up to a minute ahead (the clocks of two instances differ), and treats any
+  other as a move that a stopped process never ended. An event made
+  for a time the booking no longer has is flagged in the transaction that saves its id
+  (`host_event.go`).
 
 ---
 
@@ -1011,13 +1023,13 @@ as the desired state:
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
   `webhook.deliver` and `reminder.send`, and those `internal/server` registers from the handler
-  package: `notetaker.*`, `stripe.refund` (§21) and `zoom.delete` (§9). Also purges expired manage tokens +
-  sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
+  package: `notetaker.*`, `stripe.refund` (§21), `zoom.delete` and `calendar.delete` (§9).
+  Also purges expired manage tokens + sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
   reset to pending +1 min). Retry **backoff is a fixed two-step: 60s then 5 min**
-  (not exponential), `max_attempts` 3 (`stripe.refund` and `zoom.delete`: 10). Atomic claim via
-  `UPDATE … WHERE status='pending'` + RowsAffected.
+  (not exponential), `max_attempts` 3 (`stripe.refund`, `zoom.delete` and
+  `calendar.delete`: 10). Atomic claim via `UPDATE … WHERE status='pending'` + RowsAffected.
 - `internal/webhook`: enqueues `booking.created` / `.cancelled` / `.rescheduled` /
   `.reminder` plus the notetaker events `recording.completed` / `transcript.ready` /
   `notes.ready`
@@ -1036,7 +1048,7 @@ as the desired state:
   would deliver it twice for one reminder. Conversely an *enqueue* failure does **not** fail the
   job: the email has already gone and a retry would send a second one, so it is logged and
   dropped. `sendReminder`'s early returns (booking deleted, no longer confirmed, host has
-  reminder emails off) are all "no reminder happened", so none of them fires it either.
+  reminder emails off, meeting already started) are all "no reminder happened", so none of them fires it either.
   ⚠️ The event needs the **booking's** `host_id`, not the event type's owner — a rotation or a
   reassignment moves it, and `Enqueue` selects a subscriber's webhooks by that id.
 - **Per-webhook payload fields:** each webhook chooses which fields land in the `data`
@@ -1132,7 +1144,9 @@ Each account can set `booking_accent` in its profile. The default preserves the 
   first, because a client's own line in front of a proxy that adds a second one would
   otherwise be the only thing the walk saw. Headers from an **untrusted** peer are never read, which is what keeps the
   default un-weakenable by a header. Resolution happens once, in the outermost
-  middleware, and is carried in the request context.
+  middleware, and is carried in the request context. An IPv6 client counts per /64. With
+  several workspaces the bucket also names the workspace host, and after sign-in it is the
+  user instead (MULTI_TENANT.md, "Rate-limit buckets").
 
 ---
 
@@ -1678,9 +1692,10 @@ and nothing below is reachable.
 - **Row-level security is the boundary.** A `workspaces` table is the tenant root,
   every tenant table carries `workspace_id` with one policy comparing it to
   `current_setting('app.workspace_id', true)`, and an unset setting matches no row,
-  so an unbound statement is silently empty rather than silently global. `FORCE ROW
-  LEVEL SECURITY` is deliberately not used: it would confine the table owner too,
-  and single-tenant's ordinary DSN *is* the owner.
+  so an unbound statement is silently empty rather than silently global. `ENABLE`
+  and `FORCE ROW LEVEL SECURITY` are set at boot and only with `MULTI_TENANT`, never
+  in a migration: `FORCE` confines the table owner too, and single-tenant's ordinary
+  DSN *is* the owner.
 - **Binding is per statement**, not per connection: a bound handle takes a pooled
   connection, `set_config`s the workspace, runs the statement and releases it, so a
   handle is safe to copy into a goroutine that outlives its request. `Prepare` is
@@ -1712,3 +1727,74 @@ and nothing below is reachable.
 three layers, the whole environment, what a tenant credential cannot do and why per
 row, route classification, the SSO hand-off, export/import/erasure, and the operator
 checklist. §16 covers how the two shapes deploy.
+
+---
+
+## 26. External interfaces
+
+Everything another program or person can call, and everything the server calls. There
+is no OpenAPI file yet (see [ROADMAP.md](../ROADMAP.md)); the routes are registered in
+`internal/server/server.go`, and the request and response types are in `internal/handler`.
+
+**HTTP, in general.** One plain-HTTP listener on `$PORT` (3000 by default), meant to sit
+behind the operator's TLS proxy. The API is JSON, and its handlers answer an error with
+`{"error": "..."}`. A path or method that is not registered gets the router's plain-text
+404 or 405 instead; that includes the recording, notes and transcript routes with
+`MEETING_RECORDING=off`.
+A signed-in route takes an API key (`X-API-Key`, or `Authorization: Bearer cno_...`) or
+the `calnode_session` cookie, and then applies the caller's role (§6). In multi-tenant
+mode the credential or the host name picks the workspace (§25).
+
+**Public, no account or API key** (reading slots, booking, the assistant and the manage links are
+rate-limited per client IP):
+
+- Booking: `GET /v1/event-types/{slug}/public`, `/questions` and `/slots` (`from` and `to`
+  as `YYYY-MM-DD`, `tz` as an IANA zone), `POST /v1/bookings` (accepts an
+  `Idempotency-Key` header) and `POST /v1/event-types/{slug}/assistant` (§20).
+- Pages: `/book/{slug}`, `/u/{handle}`, `/team/{slug}`, `/room/{room}`, and
+  `/manage/{token}` with its `reschedule` and `cancel` posts, where the token in the link
+  is the credential. Images come from `/avatars/{userID}` and `/branding/*`.
+- The embed widget: `/embed.js` defines the `<calnode-booking slug="..." lang="...">`
+  element, `data-calnode-popup="<slug>"` on a button, and `window.Calnode.openPopup(slug,
+  lang)`. It fires a `calnode:booked` DOM event with the booking in `detail`.
+- The video room's own calls: `/v1/livekit/*`. They need the signed room token from the
+  join link, and the host's calls also check who the host is (§22).
+
+**Signed in** (`/v1/*`):
+
+- People and access: `users`, `invites`, `teams`, `api-keys`, `oauth/connections`.
+- Scheduling: `event-types` (with hosts and questions), `availability-rules`,
+  `availability-overrides`, `bookings` (list, read, cancel, reschedule, reassign, answers,
+  notes, transcript) and `recordings`.
+- Connections: `calendar`, `zoom`, `webhooks` (with their deliveries) and `settings/*`.
+- The admin UI at `/admin/` is a client of these same routes.
+
+**Sign-in**: `/v1/setup` for the first owner, and `/v1/auth/*` for password, magic link,
+Google, Microsoft and the signed hand-off from a platform (`/v1/auth/sso`).
+
+**Platform API**: `/v1/platform/*`, multi-tenant mode only, with its own bearer token.
+[MULTI_TENANT.md](MULTI_TENANT.md) documents each call.
+
+**MCP**: `/mcp` over HTTP, with an API key or an OAuth 2.1 access token
+(`/.well-known/oauth-*`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`), or
+`calnode mcp` over stdio. The tools are those in §19, plus `get_meeting_notes` and
+`get_transcript` unless `MEETING_RECORDING` is off.
+
+**Webhooks in**: `/v1/stripe/webhook`, `/v1/livekit/webhook` and
+`/v1/email/inbound/resend`, each checked by the sender's signature.
+
+**Webhooks out**: signed posts to the subscriber's URL for `booking.created`,
+`booking.cancelled`, `booking.rescheduled`, `booking.reminder`, `booking.rsvp`,
+`recording.completed`, `transcript.ready` and `notes.ready`. Headers, signature and
+payload are in §13.
+
+**Operations**: `/healthz`, `/readyz` and `/version` are open. `/metrics` (Prometheus
+text) answers 404 without `METRICS_TOKEN` or an allowed address. The command line has
+`mcp`, `reset-admin`, `rotate-key` and `recover-key`; with no subcommand the binary
+serves. Configuration is environment variables, listed in [DEPLOY.md](../DEPLOY.md) §1.
+
+**What the server calls**, each only when configured, except the database: SQLite or
+PostgreSQL; SMTP or Resend for email; Google, Microsoft and CalDAV calendars; Zoom;
+Stripe; LiveKit; S3-compatible storage and a speech-to-text service for recorded
+meetings; an OpenAI-compatible language model; Sentry for crash reports; and the
+subscribers' webhook URLs.

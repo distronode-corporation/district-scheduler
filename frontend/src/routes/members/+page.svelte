@@ -122,11 +122,12 @@
 			if (res.email_sent) {
 				toast.success(`Invite re-sent to ${res.email}`);
 			} else {
-				// No SMTP configured — surface the fresh link so the admin can send it manually.
+				// Not sent: email is not configured, or the mail server did not take it. Show the
+				// fresh link so the admin can send it by hand.
 				showInvite = true;
 				inviteResult = {
 					invite_url: res.invite_url, email: res.email, email_sent: false,
-					note: 'Email is not configured — copy this link and send it manually.'
+					note: 'The earlier link no longer works.'
 				};
 				toast.success(`New link generated for ${res.email}`);
 			}
@@ -204,7 +205,7 @@
 	async function cancelOne(bookingId: string) {
 		resolveBusy = true; resolveError = '';
 		try {
-			await api.post(`/v1/bookings/${bookingId}/cancel`, { reason: 'Host is being archived' });
+			await api.post(`/v1/bookings/${bookingId}/cancel`, {});
 			resolveBookings = resolveBookings.filter((b) => b.id !== bookingId);
 			await finishResolveIfDone();
 		} catch (e: any) { resolveError = e.message; }
@@ -215,7 +216,7 @@
 		resolveBusy = true; resolveError = '';
 		try {
 			for (const b of [...resolveBookings]) {
-				await api.post(`/v1/bookings/${b.id}/cancel`, { reason: 'Host is being archived' });
+				await api.post(`/v1/bookings/${b.id}/cancel`, {});
 			}
 			resolveBookings = [];
 			await finishResolveIfDone();
@@ -380,7 +381,7 @@
 				{#if inviteResult.email_sent}
 					<p class="mb-3 text-xs text-amber-700">An invite email has been sent to {inviteResult.email}.</p>
 				{:else}
-					<p class="mb-3 text-xs text-amber-700">SMTP is not configured — share this link directly with {inviteResult.email}.</p>
+					<p class="mb-3 text-xs text-amber-700">No email was sent. Copy this link and send it to {inviteResult.email} yourself.</p>
 				{/if}
 				<div class="flex items-center gap-2">
 					<code class="flex-1 overflow-x-auto rounded border bg-white px-2 py-1.5 text-xs font-mono text-gray-800">{inviteResult.invite_url}</code>
